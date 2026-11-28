@@ -1,0 +1,56 @@
+{
+  "outDir": "c52-r2-pre",
+  "writtenFiles": [
+    "summary.json",
+    "timeline.jsonl",
+    "providers.json",
+    "models.json",
+    "anomalies.json",
+    "resources.json",
+    "config-shape.json",
+    "README.md"
+  ],
+  "summary": {
+    "schemaVersion": 1,
+    "generatedAt": "2026-11-28T17:06:43.625Z",
+    "window": {
+      "since": "2026-11-28T14:57:00.000Z",
+      "until": "2026-11-28T15:29:10.000Z",
+      "firstEventAt": "2026-11-28T14:57:52.569Z",
+      "lastEventAt": "2026-11-28T15:29:04.904Z"
+    },
+    "counts": {
+      "ticks": 3,
+      "applies": 0,
+      "rollbacks": 0,
+      "freezes": 0,
+      "unfreezes": 0,
+      "providers": 25,
+      "models": 2297
+    },
+    "anomalyCount": 47,
+    "anomaliesBySeverity": {
+      "critical": 0,
+      "high": 39,
+      "warn": 7,
+      "info": 1
+    },
+    "scrubSummary": {
+      "stage1Applied": true,
+      "stage2VerifiedClean": true,
+      "redactedCount": 0
+    },
+    "healthSnapshot": {
+      "freezeActive": false,
+      "freezeReason": null,
+      "consentValid": true,
+      "activeConsentTargets": 0,
+      "latestTickMode": "observe"
+    },
+    "inboxSummary": {
+      "totalItems": 0,
+      "recentItems": []
+    }
+  },
+  "anomalyCount": 47
+}

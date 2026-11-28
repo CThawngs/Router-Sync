@@ -1,0 +1,11 @@
+PACK_TARBALL package=@routersync/adapter-sdk files=7 tarballBytes=4092 unpackedBytes=13205 maps=0 secrets=0 personalPaths=0
+PACK_TARBALL package=@routersync/core files=90 tarballBytes=131104 unpackedBytes=536388 maps=0 secrets=0 personalPaths=0
+PACK_TARBALL package=@routersync/adapter-9router files=3 tarballBytes=9775 unpackedBytes=38515 maps=0 secrets=0 personalPaths=0
+PACK_TARBALL package=@routersync/adapter-omniroute files=3 tarballBytes=7677 unpackedBytes=34173 maps=0 secrets=0 personalPaths=0
+PACK_TARBALL package=@routersync/sources files=29 tarballBytes=10546 unpackedBytes=44485 maps=0 secrets=0 personalPaths=0
+PACK_TARBALL package=@routersync/daemon files=63 tarballBytes=45921 unpackedBytes=176833 maps=0 secrets=0 personalPaths=0
+PACK_TARBALL package=@routersync/cli files=216 tarballBytes=487494 unpackedBytes=2031122 maps=0 secrets=0 personalPaths=0
+PACK_TARBALL package=@routersync/mcp-server files=25 tarballBytes=53743 unpackedBytes=230469 maps=0 secrets=0 personalPaths=0
+PACK_TOTALS packages=8 totalTarballBytes=750352 totalUnpackedBytes=3105190
+PACK_PUBLISH_DRY_RUN skipped=false verified=8
+PACK_CLEAN_SMOKE ok=true installMs=12845 nodeGyp=false version=0.1.0 doctorJson=true combosStale=0 verify=0 registryBytesMatch=true providerCount=14 farCwdDoctorOk=true
