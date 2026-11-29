@@ -33,6 +33,159 @@ import {
 export const APPLY_HISTORY_FILENAME = 'apply-history.json';
 export const MAX_APPLY_HISTORY_RECEIPTS = 500;
 
+export interface OrderedApplyHistoryReceipt {
+  receipt: ApplyHistoryReceipt;
+  ledgerIndex: number;
+  appliedAtMs: number;
+}
+
+/** Compare receipts by the deterministic apply-history ordering tuple. */
+export function compareOrderedApplyHistoryReceipts(
+  left: OrderedApplyHistoryReceipt,
+  right: OrderedApplyHistoryReceipt
+): number {
+  if (left.appliedAtMs !== right.appliedAtMs) {
+    return left.appliedAtMs - right.appliedAtMs;
+  }
+  return left.ledgerIndex - right.ledgerIndex;
+}
+
+/**
+ * Select the latest receipt for each logical target using
+ * `(appliedAtMs, ledgerIndex)`. Rollback state is intentionally not filtered
+ * here: callers must select the latest receipt before deciding what its
+ * rollback state means.
+ */
+export function selectLatestApplyHistoryReceipts(
+  receipts: readonly ApplyHistoryReceipt[],
+  logicalTargetFor: (receipt: ApplyHistoryReceipt) => string = (receipt) => receipt.target
+): OrderedApplyHistoryReceipt[] {
+  const latestByTarget = new Map<string, OrderedApplyHistoryReceipt>();
+
+  for (const [ledgerIndex, receipt] of receipts.entries()) {
+    const appliedAtMs = parseRemovalEvidenceTimestamp(receipt.appliedAt);
+    if (appliedAtMs === null) {
+      throw new ConsentValidationError(
+        'CONSENT_SCHEMA_INVALID',
+        'Apply receipt appliedAt must be a valid ISO-8601 timestamp.'
+      );
+    }
+
+    const logicalTarget = logicalTargetFor(receipt);
+    const candidate = { receipt, ledgerIndex, appliedAtMs };
+    const current = latestByTarget.get(logicalTarget);
+    if (!current || compareOrderedApplyHistoryReceipts(candidate, current) > 0) {
+      latestByTarget.set(logicalTarget, candidate);
+    }
+  }
+
+  return [...latestByTarget.values()].sort((left, right) =>
+    compareOrderedApplyHistoryReceipts(right, left)
+  );
+}
+
+/** A receipt is failed when the apply itself failed or its rollback was not verified. */
+export function applyHistoryReceiptIndicatesFailure(receipt: ApplyHistoryReceipt): boolean {
+  return !receipt.success || !receipt.readBackVerified || receipt.rollbackVerified === false;
+}
+
+/**
+ * A proposal-only receipt never touched the target state: it is a `propose`
+ * apply that removed nothing.
+ */
+export function applyHistoryReceiptIsProposalOnly(receipt: ApplyHistoryReceipt): boolean {
+  return receipt.appliedAtLevel === 'propose' && (receipt.removedModels?.length ?? 0) === 0;
+}
+
+/**
+ * A receipt belongs to the removal lineage when it changed (or attempted to
+ * change) the target state: an `auto-safe` apply, a receipt that removed
+ * models, or a receipt that was rolled back.
+ *
+ * A proposal-only receipt never touches the target, so it can neither mask a
+ * removal failure nor supersede one — not even after a rollback marked it
+ * `rolledBack`.
+ */
+export function applyHistoryReceiptIsRemovalLineage(receipt: ApplyHistoryReceipt): boolean {
+  if (applyHistoryReceiptIsProposalOnly(receipt)) return false;
+  return (
+    receipt.appliedAtLevel === 'auto-safe' ||
+    (receipt.removedModels?.length ?? 0) > 0 ||
+    receipt.rolledBack
+  );
+}
+
+export interface ApplyHistoryTargetFailure {
+  logicalTarget: string;
+  receipt: ApplyHistoryReceipt;
+  ledgerIndex: number;
+  appliedAtMs: number;
+}
+
+/**
+ * Select the logical targets that still carry an unsuperseded failure.
+ *
+ * A failed receipt is superseded only by a LATER receipt in the removal
+ * lineage that succeeded; a later proposal-only receipt never clears the
+ * failure because it changed nothing. Each logical target is counted at most
+ * once so one broken target cannot inflate the failure count.
+ */
+export function selectFailedApplyHistoryTargets(
+  receipts: readonly ApplyHistoryReceipt[],
+  logicalTargetFor: (receipt: ApplyHistoryReceipt) => string = (receipt) => receipt.target
+): ApplyHistoryTargetFailure[] {
+  const ordered = receipts.map((receipt, ledgerIndex) => {
+    const appliedAtMs = parseRemovalEvidenceTimestamp(receipt.appliedAt);
+    if (appliedAtMs === null) {
+      throw new ConsentValidationError(
+        'CONSENT_SCHEMA_INVALID',
+        'Apply receipt appliedAt must be a valid ISO-8601 timestamp.'
+      );
+    }
+    return { receipt, ledgerIndex, appliedAtMs };
+  });
+
+  const failuresByTarget = new Map<string, OrderedApplyHistoryReceipt[]>();
+  for (const entry of ordered) {
+    if (!applyHistoryReceiptIndicatesFailure(entry.receipt)) continue;
+    const logicalTarget = logicalTargetFor(entry.receipt);
+    const existing = failuresByTarget.get(logicalTarget);
+    if (existing) existing.push(entry);
+    else failuresByTarget.set(logicalTarget, [entry]);
+  }
+
+  const failedTargets: ApplyHistoryTargetFailure[] = [];
+  for (const [logicalTarget, failures] of failuresByTarget) {
+    const superseding = ordered.filter(
+      (entry) =>
+        logicalTargetFor(entry.receipt) === logicalTarget &&
+        applyHistoryReceiptIsRemovalLineage(entry.receipt) &&
+        !applyHistoryReceiptIndicatesFailure(entry.receipt)
+    );
+    const unsuperseded = failures.filter(
+      (failure) =>
+        !superseding.some(
+          (candidate) =>
+            candidate.appliedAtMs > failure.appliedAtMs ||
+            (candidate.appliedAtMs === failure.appliedAtMs && candidate.ledgerIndex > failure.ledgerIndex)
+        )
+    );
+    if (unsuperseded.length === 0) continue;
+    // Report the latest unsuperseded failure for the target.
+    const latest = unsuperseded.reduce((best, candidate) =>
+      candidate.appliedAtMs > best.appliedAtMs ||
+      (candidate.appliedAtMs === best.appliedAtMs && candidate.ledgerIndex > best.ledgerIndex)
+        ? candidate
+        : best
+    );
+    failedTargets.push({ logicalTarget, receipt: latest.receipt, ledgerIndex: latest.ledgerIndex, appliedAtMs: latest.appliedAtMs });
+  }
+
+  return failedTargets.sort((left, right) =>
+    compareOrderedApplyHistoryReceipts(right, left)
+  );
+}
+
 function isValidRemovedModelEvidence(item: unknown): item is RemovedModelReceiptEvidence {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
   const m = item as Record<string, unknown>;
@@ -64,7 +217,10 @@ function isValidRemovedModelEvidence(item: unknown): item is RemovedModelReceipt
       typeof m['officialShutdownDate'] === 'string') &&
     (m['syntheticNotice'] === undefined || typeof m['syntheticNotice'] === 'boolean') &&
     (m['detectionEvidenceId'] === undefined || (typeof m['detectionEvidenceId'] === 'string' && m['detectionEvidenceId'].length > 0)) &&
-    (m['detectionEpisodeId'] === undefined || (typeof m['detectionEpisodeId'] === 'string' && m['detectionEpisodeId'].length > 0))
+    (m['detectionEpisodeId'] === undefined || (typeof m['detectionEpisodeId'] === 'string' && m['detectionEpisodeId'].length > 0)) &&
+    (m['sourceUrl'] === undefined || (typeof m['sourceUrl'] === 'string' && m['sourceUrl'].length > 0)) &&
+    (m['sourceRecordId'] === undefined || (typeof m['sourceRecordId'] === 'string' && m['sourceRecordId'].length > 0)) &&
+    (m['sourceLineageId'] === undefined || (typeof m['sourceLineageId'] === 'string' && m['sourceLineageId'].length > 0))
   );
 }
 
@@ -125,6 +281,7 @@ function isValidReceiptShape(item: unknown): item is ApplyHistoryReceipt {
     r['target'].length >= 3 &&
     typeof r['planHash'] === 'string' &&
     typeof r['appliedAt'] === 'string' &&
+    parseRemovalEvidenceTimestamp(r['appliedAt']) !== null &&
     (r['appliedAtLevel'] === 'propose' || r['appliedAtLevel'] === 'auto-safe') &&
     (r['authorizedVia'] === 'standing-consent' ||
       r['authorizedVia'] === 'approval-token' ||
@@ -201,6 +358,20 @@ export function readApplyHistory(explicitStateDir?: string | undefined): ReadApp
       };
     }
 
+    const receiptIds = new Set<string>();
+    for (const receipt of receiptsRaw) {
+      const receiptId = (receipt as ApplyHistoryReceipt).receiptId;
+      if (receiptIds.has(receiptId)) {
+        return {
+          present: true,
+          valid: false,
+          errorCode: 'CONSENT_SCHEMA_INVALID',
+          receipts: [],
+        };
+      }
+      receiptIds.add(receiptId);
+    }
+
     const canonicalPayload = canonicalJsonStringify({
       version: 1,
       updatedAt: parsed['updatedAt'],
@@ -248,6 +419,12 @@ export function appendApplyReceipt(
   const stateDir = resolveControlStateDir(explicitStateDir);
   const allowSyntheticFixture = options.allowSyntheticFixture === true &&
     isPathInsideDir(resolveDeepCanonicalPath(stateDir), resolveDeepCanonicalPath(os.tmpdir()));
+  if (parseRemovalEvidenceTimestamp(input.appliedAt) === null) {
+    throw new ConsentValidationError(
+      'CONSENT_SCHEMA_INVALID',
+      'Apply receipt appliedAt must be a valid ISO-8601 timestamp.'
+    );
+  }
   for (const evidence of input.removedModels ?? []) {
     if (
       !isValidRemovedModelEvidence(evidence) ||
@@ -261,9 +438,15 @@ export function appendApplyReceipt(
       );
     }
   }
-  const signingKey = ensureConsentSigningKey(stateDir);
   const existing = readApplyHistory(stateDir);
-  const baseReceipts = existing.valid ? existing.receipts : [];
+  if (existing.present && !existing.valid) {
+    throw new ConsentValidationError(
+      existing.errorCode ?? 'CONSENT_HMAC_INVALID',
+      `Apply history ledger (<stateDir>/apply-history.json) failed integrity verification (${existing.errorCode ?? 'CONSENT_HMAC_INVALID'}).`
+    );
+  }
+  const signingKey = ensureConsentSigningKey(stateDir);
+  const baseReceipts = existing.receipts;
 
   const receipt: ApplyHistoryReceipt = {
     receiptId:
@@ -309,8 +492,8 @@ export function appendApplyReceipt(
  * Marks matching non-rolled-back receipt(s) in `<stateDir>/apply-history.json` as
  * `rolledBack: true` and re-signs the file with HMAC-SHA256.
  *
- * When rolling back to an earlier snapshot/backup ref, also invalidates all
- * subsequent chronologically appended receipts in the same target scope (and
+ * When rolling back to an earlier snapshot/backup ref, also invalidates every
+ * receipt recorded from that ref onward in the append-only ledger (and
  * receipts at or after `appliedAtOrAfter` when rolling back to a manual pre-pilot
  * snapshot that has no direct apply receipt).
  *
@@ -370,40 +553,65 @@ export function markApplyReceiptRolledBack(
   };
 
   const normRef = normalizedRef ? normPathOrRef(normalizedRef) : undefined;
-  const firstScopedExactIdx = normRef
-    ? existing.receipts.findIndex(
-        (r) => matchesScope(r) && normPathOrRef(r.snapshotOrBackupRef) === normRef
+  const orderedReceipts = existing.receipts.map((receipt, ledgerIndex) => {
+    const appliedAtMs = parseRemovalEvidenceTimestamp(receipt.appliedAt);
+    if (appliedAtMs === null) {
+      throw new ConsentValidationError(
+        'CONSENT_SCHEMA_INVALID',
+        'Apply receipt appliedAt must be a valid ISO-8601 timestamp.'
+      );
+    }
+    return { receipt, ledgerIndex, appliedAtMs };
+  });
+  const scopedExactReceipts = normRef
+    ? orderedReceipts.filter(
+        (entry) =>
+          matchesScope(entry.receipt) &&
+          normPathOrRef(entry.receipt.snapshotOrBackupRef) === normRef
       )
-    : -1;
-  const firstAnyExactIdx = normRef
-    ? existing.receipts.findIndex((r) => normPathOrRef(r.snapshotOrBackupRef) === normRef)
-    : -1;
+    : [];
+  const anyExactReceipts = normRef
+    ? orderedReceipts.filter(
+        (entry) => normPathOrRef(entry.receipt.snapshotOrBackupRef) === normRef
+      )
+    : [];
+  /**
+   * The ledger is append-only and HMAC-signed, so its order is the authoritative
+   * sequence of operations. `appliedAt` is self-reported and may be synthetic
+   * (isolated fixtures) or skewed, therefore the rollback window follows the
+   * ledger order instead of the receipt timestamp.
+   *
+   * The pivot is the FIRST receipt that used the snapshot/backup ref: restoring
+   * that ref invalidates every apply recorded from that point onward.
+   */
+  const pivot = scopedExactReceipts[0] ?? anyExactReceipts[0];
 
   let updatedCount = 0;
   let finalReceipts = existing.receipts;
 
   if (normRef) {
-    const pivotIdx = firstScopedExactIdx >= 0 ? firstScopedExactIdx : firstAnyExactIdx;
-    if (pivotIdx >= 0) {
-      finalReceipts = existing.receipts.map((r, idx) => {
-        if (r.rolledBack || !matchesScope(r)) return r;
-        const appliedMs = Date.parse(r.appliedAt);
-        const afterCutoff = hasCutoff && Number.isFinite(appliedMs) && appliedMs > cutoffMs;
-        if (idx >= pivotIdx || afterCutoff) {
+    if (pivot) {
+      finalReceipts = orderedReceipts.map((orderedReceipt) => {
+        const receipt = orderedReceipt.receipt;
+        if (receipt.rolledBack || !matchesScope(receipt)) return receipt;
+        const atOrAfterPivot = orderedReceipt.ledgerIndex >= pivot.ledgerIndex;
+        const afterCutoff =
+          hasCutoff && orderedReceipt.appliedAtMs > cutoffMs;
+        if (atOrAfterPivot || afterCutoff) {
           updatedCount += 1;
-          return markRestored(r);
+          return markRestored(receipt);
         }
-        return r;
+        return receipt;
       });
     } else if (hasCutoff) {
-      finalReceipts = existing.receipts.map((r) => {
-        if (r.rolledBack || !matchesScope(r)) return r;
-        const appliedMs = Date.parse(r.appliedAt);
+      finalReceipts = existing.receipts.map((receipt) => {
+        if (receipt.rolledBack || !matchesScope(receipt)) return receipt;
+        const appliedMs = Date.parse(receipt.appliedAt);
         if (Number.isFinite(appliedMs) && appliedMs >= cutoffMs) {
           updatedCount += 1;
-          return markRestored(r);
+          return markRestored(receipt);
         }
-        return r;
+        return receipt;
       });
     }
   } else {

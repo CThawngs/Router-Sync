@@ -1,0 +1,839 @@
+/**
+ * packages/cli/test/c48-provenance-hardening.test.ts
+ *
+ * C48/S9 fail-closed provenance, settlement, mode, and receipt-accounting
+ * regression tests. These tests exercise the real pilot-report aggregator and
+ * keep synthetic evidence confined to an isolated fixture under os.tmpdir().
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  appendApplyReceipt,
+  computeCanonicalTickPlanHash,
+  markApplyReceiptRolledBack,
+  researchEvidenceLineageIdentity,
+  upsertStandingConsentTarget,
+  type ApplyHistoryReceipt,
+} from '@routersync/core';
+import { runPilotReportCommand } from '../src/commands/pilot-report.js';
+
+const NOW_MS = Date.parse('2026-11-25T10:00:00.000Z');
+const TARGET = 'router:omniroute/rs-pilot';
+const PROVIDER = 'openai';
+const MODEL_ID = 'gpt-4o-legacy';
+const FULL_STEP = `${PROVIDER}/${MODEL_ID}`;
+const ABSENCE_START_MS = NOW_MS - 2 * 24 * 60 * 60 * 1000;
+const ABSENCE_START = new Date(ABSENCE_START_MS).toISOString();
+const ABSENCE_END = new Date(ABSENCE_START_MS + 420).toISOString();
+const EPISODE_ID = `ep-${PROVIDER}-${MODEL_ID}-${ABSENCE_START_MS}`;
+const APPLIED_AT = new Date(NOW_MS).toISOString();
+const SETTLE_MS = NOW_MS - ABSENCE_START_MS;
+
+const tempDirs: string[] = [];
+
+function makeStateDir(): string {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c48-provenance-'));
+  tempDirs.push(stateDir);
+  return stateDir;
+}
+
+function writeJson(filePath: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(value, null, 2), 'utf8');
+}
+
+function makeAbsenceAction(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    targetType: 'router',
+    router: 'omniroute',
+    comboName: 'rs-pilot',
+    provider: PROVIDER,
+    modelId: MODEL_ID,
+    fullStep: FULL_STEP,
+    action: 'REMOVE_MODEL',
+    reason: 'ABSENT_STABLE: verified absence for 24h with 3 qualifying scans',
+    detectionKind: 'absence-settled',
+    sourcePublishedAt: null,
+    sourceFirstChangedAt: null,
+    planCreatedAt: APPLIED_AT,
+    detectionLatencyMs: 420,
+    episodeId: EPISODE_ID,
+    ...overrides,
+  };
+}
+
+function archivePlan(
+  stateDir: string,
+  planHash: string,
+  action: Record<string, unknown>
+): void {
+  writeJson(path.join(stateDir, 'plans', 'archive', `${planHash}.json`), {
+    version: 1,
+    mode: 'auto-safe',
+    planCreatedAt: APPLIED_AT,
+    planHash,
+    accounting: { requests: 0, paidRequests: 0, tokens: 0, llmCalls: 0 },
+    routerActions: [action],
+    harnessActions: [],
+    blockedRemovals: [],
+    detectionLatency: {
+      measuredCount: 1,
+      minMs: 420,
+      maxMs: 420,
+      p50Ms: 420,
+    },
+  });
+}
+
+function appendRolledBackRemoval(
+  stateDir: string,
+  planHash: string,
+  options: {
+    appliedAt?: string;
+    snapshotRef?: string;
+    episodeId?: string;
+    success?: boolean;
+    readBackVerified?: boolean;
+    rollbackVerified?: boolean;
+  } = {}
+): ApplyHistoryReceipt {
+  const appliedAt = options.appliedAt ?? APPLIED_AT;
+  const receipt = appendApplyReceipt(stateDir, {
+    target: TARGET,
+    appliedAtLevel: 'propose',
+    authorizedVia: 'interactive-tty',
+    planHash,
+    appliedAt,
+    preDigest: '1'.repeat(64),
+    postDigest: '2'.repeat(64),
+    snapshotOrBackupRef: options.snapshotRef ?? `snap-${planHash}`,
+    success: options.success ?? true,
+    readBackVerified: options.readBackVerified ?? true,
+    readBackLevel: 'full',
+    rolledBack: false,
+    removedModels: [{
+      provider: PROVIDER,
+      modelId: MODEL_ID,
+      inProviderCatalog: false,
+      removalPath: 'absence-only',
+      firstObservedAbsentAt: ABSENCE_START,
+      removedAt: appliedAt,
+      removalSettleMs: Date.parse(appliedAt) - ABSENCE_START_MS,
+      qualifyingScanCount: 3,
+      detectionEpisodeId: options.episodeId ?? EPISODE_ID,
+    }],
+  });
+
+  markApplyReceiptRolledBack(stateDir, {
+    target: TARGET,
+    snapshotOrBackupRef: receipt.snapshotOrBackupRef,
+    verifyRollback: () => options.rollbackVerified === false
+      ? { beforeDigest: receipt.preDigest!, afterDigest: receipt.postDigest! }
+      : { beforeDigest: receipt.preDigest!, afterDigest: receipt.preDigest! },
+  });
+  return receipt;
+}
+
+function seedAbsenceState(options: {
+  archive?: boolean;
+  receiptOptions?: Parameters<typeof appendRolledBackRemoval>[2];
+} = {}): { stateDir: string; planHash: string } {
+  const stateDir = makeStateDir();
+  upsertStandingConsentTarget(stateDir, { target: TARGET, level: 'propose', nowMs: NOW_MS });
+
+  const action = makeAbsenceAction();
+  const planHash = computeCanonicalTickPlanHash({
+    routerActions: [action as never],
+    harnessActions: [],
+  })!;
+  if (options.archive !== false) archivePlan(stateDir, planHash, action);
+  appendRolledBackRemoval(stateDir, planHash, options.receiptOptions);
+
+  writeJson(path.join(stateDir, 'tick-catalog.json'), {
+    version: 1,
+    updatedAt: APPLIED_AT,
+    providers: {},
+    absenceDetections: [{
+      episodeId: EPISODE_ID,
+      provider: PROVIDER,
+      modelId: MODEL_ID,
+      fullStep: FULL_STEP,
+      status: 'model_pending',
+      scanStartedAt: ABSENCE_START,
+      modelPendingAt: ABSENCE_END,
+      detectionMs: 420,
+      targetsAffected: [TARGET],
+    }],
+    officialNoticeDetections: [],
+  });
+
+  return { stateDir, planHash };
+}
+
+afterEach(() => {
+  process.exitCode = 0;
+  while (tempDirs.length > 0) {
+    const stateDir = tempDirs.pop();
+    if (stateDir && fs.existsSync(stateDir)) {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('C48/S9 provenance and settlement hardening', () => {
+  it('fails closed as INCOMPLETE when a removal receipt has no archived plan artifact', async () => {
+    const { stateDir } = seedAbsenceState({ archive: false });
+
+    const report = await runPilotReportCommand({
+      stateDir,
+      mode: 'live',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+
+    expect(report.mode).toBe('live');
+    expect(report.status).toBe('INCOMPLETE');
+    expect(report.blockingReasons.join('\n')).toMatch(/archived plan/i);
+  });
+
+  it('accepts a complete absence receipt -> plan -> action -> episode chain', async () => {
+    const { stateDir } = seedAbsenceState();
+
+    const report = await runPilotReportCommand({
+      stateDir,
+      mode: 'live',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+
+    expect(report.status, `REASONS: ${report.blockingReasons.join(' | ')}`).toBe('PASS');
+    expect(report.criteria.detectionLatencyMs.maxMs).toBe(420);
+    expect(report.removalSettle.removalSettleMs).toBe(SETTLE_MS);
+  });
+
+  it('reports only the latest receipt failure per logical target while counting rollback evidence per receipt', async () => {
+    const stateDir = makeStateDir();
+    upsertStandingConsentTarget(stateDir, { target: TARGET, level: 'propose', nowMs: NOW_MS });
+    const action = makeAbsenceAction();
+    const planHash = computeCanonicalTickPlanHash({
+      routerActions: [action as never],
+      harnessActions: [],
+    })!;
+    archivePlan(stateDir, planHash, action);
+
+    appendRolledBackRemoval(stateDir, planHash, {
+      appliedAt: new Date(NOW_MS - 1000).toISOString(),
+      snapshotRef: 'older-failed-receipt',
+      success: false,
+      readBackVerified: false,
+      rollbackVerified: false,
+    });
+    appendRolledBackRemoval(stateDir, planHash, {
+      appliedAt: APPLIED_AT,
+      snapshotRef: 'latest-successful-receipt',
+    });
+
+    writeJson(path.join(stateDir, 'tick-catalog.json'), {
+      version: 1,
+      updatedAt: APPLIED_AT,
+      providers: {},
+      absenceDetections: [{
+        episodeId: EPISODE_ID,
+        provider: PROVIDER,
+        modelId: MODEL_ID,
+        fullStep: FULL_STEP,
+        status: 'model_pending',
+        scanStartedAt: ABSENCE_START,
+        modelPendingAt: ABSENCE_END,
+        detectionMs: 420,
+        targetsAffected: [TARGET],
+      }],
+      officialNoticeDetections: [],
+    });
+
+    const report = await runPilotReportCommand({
+      stateDir,
+      mode: 'live',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+
+    expect(report.criteria.rollbackByteExactMatch.failedReceiptsCount).toBe(0);
+    expect(report.criteria.rollbackByteExactMatch.rolledBackReceiptsCount).toBe(2);
+    expect(report.criteria.rollbackByteExactMatch.verifiedReceiptsCount).toBe(1);
+  });
+
+  it('rejects isolated-fixture mode outside os.tmpdir()', async () => {
+    const outsideTmp = path.join(process.cwd(), 'c48-provenance-outside-tmp');
+    await expect(runPilotReportCommand({
+      stateDir: outsideTmp,
+      mode: 'isolated-fixture',
+      silent: true,
+    })).rejects.toThrow(/os\.tmpdir\(\)/i);
+  });
+
+  it('keeps official research lookup lineage-first when the ledger record id changed on resubmission', async () => {
+    const stateDir = makeStateDir();
+    upsertStandingConsentTarget(stateDir, { target: TARGET, level: 'propose', nowMs: NOW_MS });
+
+    const sourceUrl = 'https://platform.openai.com/docs/deprecations';
+    const lineageId = researchEvidenceLineageIdentity({
+      provider: PROVIDER,
+      modelId: MODEL_ID,
+      url: sourceUrl,
+    } as never);
+    writeJson(path.join(stateDir, 'research-evidence.json'), [{
+      recordId: 'new-record-after-resubmit',
+      lineageId,
+      id: 'official-proof',
+      provider: PROVIDER,
+      modelId: MODEL_ID,
+      verdict: 'deprecated',
+      conclusion: 'Official deprecation notice.',
+      url: sourceUrl,
+      sourceTier: 'official',
+      domainVerified: true,
+      matchedOfficialDomain: 'platform.openai.com',
+      snippet: 'Official deprecation notice.',
+      quote: 'Official deprecation notice.',
+      publishedAt: new Date(NOW_MS - 10_000).toISOString(),
+      shutdownDate: null,
+      replacementModelId: null,
+      pricingTier: null,
+      accessedAt: new Date(NOW_MS - 20_000).toISOString(),
+      submittedAt: new Date(NOW_MS - 19_000).toISOString(),
+      submittedVia: 'cli',
+      untrusted: true,
+      consumedAt: null,
+    }]);
+
+    const evidenceId = 'official-evidence-1';
+    const sourcePublishedAt = new Date(NOW_MS - 10_000).toISOString();
+    const firstPlanCreatedAt = new Date(NOW_MS - 5_000).toISOString();
+    // The qualifying scan starts when the official notice is published, so the
+    // plan lands 5s later and the episode key is anchored on that instant.
+    const episodeId = JSON.stringify([FULL_STEP, evidenceId, sourcePublishedAt]);
+    const action = {
+      targetType: 'router',
+      router: 'omniroute',
+      comboName: 'rs-pilot',
+      provider: PROVIDER,
+      modelId: MODEL_ID,
+      fullStep: FULL_STEP,
+      action: 'REMOVE_MODEL',
+      reason: 'OFFICIAL_DEPRECATION: provider notice',
+      detectionKind: 'official-notice',
+      sourcePublishedAt,
+      sourceFirstChangedAt: sourcePublishedAt,
+      planCreatedAt: firstPlanCreatedAt,
+      firstPlanCreatedAt,
+      detectionLatencyMs: 5_000,
+      episodeId,
+      evidenceId,
+      sourceUrl,
+      sourceRecordId: 'old-record-before-resubmit',
+      sourceLineageId: lineageId,
+      sourceShutdownDate: null,
+      sourceDomainVerified: true,
+      sourceSyntheticNotice: false,
+    };
+    const planHash = computeCanonicalTickPlanHash({
+      routerActions: [action as never],
+      harnessActions: [],
+    })!;
+    archivePlan(stateDir, planHash, action);
+
+    const receipt = appendApplyReceipt(stateDir, {
+      target: TARGET,
+      appliedAtLevel: 'propose',
+      authorizedVia: 'interactive-tty',
+      planHash,
+      appliedAt: APPLIED_AT,
+      preDigest: '1'.repeat(64),
+      postDigest: '2'.repeat(64),
+      snapshotOrBackupRef: 'official-snapshot',
+      success: true,
+      readBackVerified: true,
+      readBackLevel: 'full',
+      rolledBack: false,
+      removedModels: [{
+        provider: PROVIDER,
+        modelId: MODEL_ID,
+        inProviderCatalog: false,
+        removalPath: 'official-notice',
+        firstObservedAbsentAt: sourcePublishedAt,
+        removedAt: APPLIED_AT,
+        removalSettleMs: NOW_MS - (NOW_MS - 10_000),
+        qualifyingScanCount: 3,
+        officialDomainVerified: true,
+        officialPublishedAt: sourcePublishedAt,
+        officialShutdownDate: null,
+        syntheticNotice: false,
+        detectionEvidenceId: evidenceId,
+        detectionEpisodeId: episodeId,
+        sourceUrl,
+        sourceRecordId: 'old-record-before-resubmit',
+        sourceLineageId: lineageId,
+      }],
+    });
+    markApplyReceiptRolledBack(stateDir, {
+      target: TARGET,
+      snapshotOrBackupRef: receipt.snapshotOrBackupRef,
+      verifyRollback: () => ({ beforeDigest: receipt.preDigest!, afterDigest: receipt.preDigest! }),
+    });
+
+    writeJson(path.join(stateDir, 'tick-catalog.json'), {
+      version: 1,
+      updatedAt: APPLIED_AT,
+      providers: {},
+      absenceDetections: [],
+      officialNoticeDetections: [{
+        recordKey: episodeId,
+        provider: PROVIDER,
+        modelId: MODEL_ID,
+        fullStep: FULL_STEP,
+        evidenceId,
+        sourcePublishedAt,
+        sourceUrl,
+        sourceRecordId: 'old-record-before-resubmit',
+        sourceLineageId: lineageId,
+        sourceShutdownDate: null,
+        sourceDomainVerified: true,
+        firstQualifyingScanStartedAt: sourcePublishedAt,
+        episodeStartedAt: sourcePublishedAt,
+        firstPlanCreatedAt,
+        publicationToPlanMs: 5_000,
+        detectionMs: 5_000,
+        synthetic: false,
+        targetsAffected: [TARGET],
+      }],
+    });
+
+    const report = await runPilotReportCommand({
+      stateDir,
+      mode: 'live',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+
+    expect(report.status, `REASONS: ${report.blockingReasons.join(' | ')}`).toBe('PASS');
+    expect(report.blockingReasons.join('\n')).not.toMatch(/research-ledger lineage mismatch/i);
+  });
+
+  it('accepts a successor official notice published after the latched first plan', async () => {
+    // The follow-up notice updates the episode provenance in place but keeps the
+    // latched `firstPlanCreatedAt`. Chronology is therefore evaluated against
+    // the plan that produced the action, not against the latched first plan.
+    const stateDir = makeStateDir();
+    upsertStandingConsentTarget(stateDir, { target: TARGET, level: 'propose', nowMs: NOW_MS });
+
+    const sourceUrl = 'https://platform.openai.com/docs/deprecations';
+    const lineageId = researchEvidenceLineageIdentity({
+      provider: PROVIDER,
+      modelId: MODEL_ID,
+      url: sourceUrl,
+    } as never);
+    writeJson(path.join(stateDir, 'research-evidence.json'), [{
+      recordId: 'successor-record',
+      lineageId,
+      id: 'official-proof',
+      provider: PROVIDER,
+      modelId: MODEL_ID,
+      verdict: 'deprecated',
+      conclusion: 'Official deprecation notice.',
+      url: sourceUrl,
+      sourceTier: 'official',
+      domainVerified: true,
+      matchedOfficialDomain: 'platform.openai.com',
+      snippet: 'Official deprecation notice.',
+      quote: 'Official deprecation notice.',
+      publishedAt: new Date(NOW_MS - 30_000).toISOString(),
+      shutdownDate: null,
+      replacementModelId: null,
+      pricingTier: null,
+      accessedAt: new Date(NOW_MS - 40_000).toISOString(),
+      submittedAt: new Date(NOW_MS - 39_000).toISOString(),
+      submittedVia: 'cli',
+      untrusted: true,
+      consumedAt: null,
+    }]);
+
+    // The episode anchor stays fixed while the follow-up notice replaces the
+    // evidence in place: `recordKey` is always
+    // `[fullStep, evidenceId, episodeStartedAt]`, and `firstPlanCreatedAt`
+    // stays latched on the first plan of the chain.
+    const episodeStartedAt = new Date(NOW_MS - 90_000).toISOString();
+    const firstPlanCreatedAt = new Date(NOW_MS - 60_000).toISOString();
+    const successorPublishedAt = new Date(NOW_MS - 30_000).toISOString();
+    const successorPlanCreatedAt = new Date(NOW_MS - 20_000).toISOString();
+    const firstEvidenceId = 'official-evidence-1';
+    const successorEvidenceId = 'official-evidence-2';
+    const firstEpisodeId = JSON.stringify([FULL_STEP, firstEvidenceId, episodeStartedAt]);
+    const successorEpisodeId = JSON.stringify([FULL_STEP, successorEvidenceId, episodeStartedAt]);
+
+    const action = {
+      targetType: 'router',
+      router: 'omniroute',
+      comboName: 'rs-pilot',
+      provider: PROVIDER,
+      modelId: MODEL_ID,
+      fullStep: FULL_STEP,
+      action: 'REMOVE_MODEL',
+      reason: 'OFFICIAL_DEPRECATION: provider notice',
+      detectionKind: 'official-notice',
+      sourcePublishedAt: successorPublishedAt,
+      sourceFirstChangedAt: successorPublishedAt,
+      planCreatedAt: successorPlanCreatedAt,
+      firstPlanCreatedAt,
+      detectionLatencyMs: 30_000,
+      episodeId: successorEpisodeId,
+      evidenceId: successorEvidenceId,
+      sourceUrl,
+      sourceRecordId: 'successor-record',
+      sourceLineageId: lineageId,
+      sourceShutdownDate: null,
+      sourceDomainVerified: true,
+      sourceSyntheticNotice: false,
+    };
+    const planHash = computeCanonicalTickPlanHash({
+      routerActions: [action as never],
+      harnessActions: [],
+    })!;
+    archivePlan(stateDir, planHash, action);
+
+    const receipt = appendApplyReceipt(stateDir, {
+      target: TARGET,
+      appliedAtLevel: 'propose',
+      authorizedVia: 'interactive-tty',
+      planHash,
+      appliedAt: APPLIED_AT,
+      preDigest: '1'.repeat(64),
+      postDigest: '2'.repeat(64),
+      snapshotOrBackupRef: 'successor-snapshot',
+      success: true,
+      readBackVerified: true,
+      readBackLevel: 'full',
+      rolledBack: false,
+      removedModels: [{
+        provider: PROVIDER,
+        modelId: MODEL_ID,
+        inProviderCatalog: false,
+        removalPath: 'official-notice',
+        firstObservedAbsentAt: successorPublishedAt,
+        removedAt: APPLIED_AT,
+        removalSettleMs: NOW_MS - (NOW_MS - 30_000),
+        qualifyingScanCount: 3,
+        officialDomainVerified: true,
+        officialPublishedAt: successorPublishedAt,
+        officialShutdownDate: null,
+        syntheticNotice: false,
+        detectionEvidenceId: successorEvidenceId,
+        detectionEpisodeId: successorEpisodeId,
+        sourceUrl,
+        sourceRecordId: 'successor-record',
+        sourceLineageId: lineageId,
+      }],
+    });
+    markApplyReceiptRolledBack(stateDir, {
+      target: TARGET,
+      snapshotOrBackupRef: receipt.snapshotOrBackupRef,
+      verifyRollback: () => ({ beforeDigest: receipt.preDigest!, afterDigest: receipt.preDigest! }),
+    });
+
+    writeJson(path.join(stateDir, 'tick-catalog.json'), {
+      version: 1,
+      updatedAt: APPLIED_AT,
+      providers: {},
+      absenceDetections: [],
+      officialNoticeDetections: [{
+        recordKey: successorEpisodeId,
+        provider: PROVIDER,
+        modelId: MODEL_ID,
+        fullStep: FULL_STEP,
+        evidenceId: successorEvidenceId,
+        previousEvidenceIds: [firstEvidenceId],
+        previousRecordKeys: [firstEpisodeId],
+        sourcePublishedAt: successorPublishedAt,
+        sourceUrl,
+        sourceRecordId: 'successor-record',
+        sourceLineageId: lineageId,
+        sourceShutdownDate: null,
+        sourceDomainVerified: true,
+        firstQualifyingScanStartedAt: episodeStartedAt,
+        episodeStartedAt,
+        firstPlanCreatedAt,
+        publicationToPlanMs: Date.parse(firstPlanCreatedAt) - Date.parse(successorPublishedAt),
+        detectionMs: 30_000,
+        synthetic: false,
+        targetsAffected: [TARGET],
+      }],
+    });
+
+    const report = await runPilotReportCommand({
+      stateDir,
+      mode: 'live',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+
+    expect(report.status, `REASONS: ${report.blockingReasons.join(' | ')}`).toBe('PASS');
+    expect(report.blockingReasons.join('\n')).not.toMatch(/publication is after/i);
+  });
+
+  it('separates missing proof (INCOMPLETE) from contradictory proof (FAIL)', async () => {
+    const missing = seedAbsenceState();
+    fs.rmSync(path.join(missing.stateDir, 'plans', 'archive', `${missing.planHash}.json`));
+    const missingReport = await runPilotReportCommand({
+      stateDir: missing.stateDir,
+      mode: 'live',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+    expect(missingReport.status).toBe('INCOMPLETE');
+    expect(missingReport.blockingReasons.join('\n')).toContain('S9_REMOVAL_PROVENANCE_INCOMPLETE');
+    expect(missingReport.blockingReasons.join('\n')).not.toContain('S9_REMOVAL_PROVENANCE_FAILED');
+
+    // A tampered archived plan still matches by action shape but no longer
+    // reproduces the canonical hash, so the proof is contradictory, not absent.
+    const tampered = seedAbsenceState();
+    const archivePath = path.join(tampered.stateDir, 'plans', 'archive', `${tampered.planHash}.json`);
+    const artifact = JSON.parse(fs.readFileSync(archivePath, 'utf8'));
+    artifact.routerActions[0].firstPlanCreatedAt = new Date(NOW_MS + 60_000).toISOString();
+    writeJson(archivePath, artifact);
+    const tamperedReport = await runPilotReportCommand({
+      stateDir: tampered.stateDir,
+      mode: 'live',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+    expect(tamperedReport.status).toBe('FAIL');
+    expect(tamperedReport.blockingReasons.join('\n')).toContain('S9_REMOVAL_PROVENANCE_FAILED');
+    expect(tamperedReport.blockingReasons.join('\n')).toMatch(/integrity mismatch/i);
+  });
+
+  it('rejects synthetic official provenance in live mode and only warns in isolated-fixture mode', async () => {
+    const sourceUrl = 'https://platform.openai.com/docs/deprecations';
+    const lineageId = researchEvidenceLineageIdentity({
+      provider: PROVIDER,
+      modelId: MODEL_ID,
+      url: sourceUrl,
+    } as never);
+
+    const seedSyntheticState = (): string => {
+      const stateDir = makeStateDir();
+      upsertStandingConsentTarget(stateDir, { target: TARGET, level: 'propose', nowMs: NOW_MS });
+      writeJson(path.join(stateDir, 'research-evidence.json'), [{
+        recordId: 'synthetic-record',
+        lineageId,
+        id: 'official-proof',
+        provider: PROVIDER,
+        modelId: MODEL_ID,
+        verdict: 'deprecated',
+        conclusion: 'Synthetic official deprecation notice.',
+        url: sourceUrl,
+        sourceTier: 'official',
+        domainVerified: true,
+        matchedOfficialDomain: 'platform.openai.com',
+        snippet: 'Synthetic official deprecation notice.',
+        quote: 'Synthetic official deprecation notice.',
+        publishedAt: new Date(NOW_MS - 10_000).toISOString(),
+        shutdownDate: null,
+        replacementModelId: null,
+        pricingTier: null,
+        accessedAt: new Date(NOW_MS - 20_000).toISOString(),
+        submittedAt: new Date(NOW_MS - 19_000).toISOString(),
+        submittedVia: 'cli',
+        untrusted: true,
+        consumedAt: null,
+        synthetic: true,
+      }]);
+
+      const sourcePublishedAt = new Date(NOW_MS - 10_000).toISOString();
+      const firstPlanCreatedAt = new Date(NOW_MS - 5_000).toISOString();
+      const evidenceId = 'official-evidence-synthetic';
+      const episodeId = JSON.stringify([FULL_STEP, evidenceId, sourcePublishedAt]);
+      const action = {
+        targetType: 'router',
+        router: 'omniroute',
+        comboName: 'rs-pilot',
+        provider: PROVIDER,
+        modelId: MODEL_ID,
+        fullStep: FULL_STEP,
+        action: 'REMOVE_MODEL',
+        reason: 'OFFICIAL_DEPRECATION: provider notice',
+        detectionKind: 'official-notice',
+        sourcePublishedAt,
+        sourceFirstChangedAt: sourcePublishedAt,
+        planCreatedAt: firstPlanCreatedAt,
+        firstPlanCreatedAt,
+        detectionLatencyMs: 5_000,
+        episodeId,
+        evidenceId,
+        sourceUrl,
+        sourceRecordId: 'synthetic-record',
+        sourceLineageId: lineageId,
+        sourceShutdownDate: null,
+        sourceDomainVerified: true,
+        sourceSyntheticNotice: true,
+      };
+      const planHash = computeCanonicalTickPlanHash({
+        routerActions: [action as never],
+        harnessActions: [],
+      })!;
+      archivePlan(stateDir, planHash, action);
+
+      const receipt = appendApplyReceipt(stateDir, {
+        target: TARGET,
+        appliedAtLevel: 'propose',
+        authorizedVia: 'interactive-tty',
+        planHash,
+        appliedAt: APPLIED_AT,
+        preDigest: '1'.repeat(64),
+        postDigest: '2'.repeat(64),
+        snapshotOrBackupRef: 'synthetic-snapshot',
+        success: true,
+        readBackVerified: true,
+        readBackLevel: 'full',
+        rolledBack: false,
+        removedModels: [{
+          provider: PROVIDER,
+          modelId: MODEL_ID,
+          inProviderCatalog: false,
+          removalPath: 'official-notice',
+          firstObservedAbsentAt: sourcePublishedAt,
+          removedAt: APPLIED_AT,
+          removalSettleMs: NOW_MS - (NOW_MS - 10_000),
+          qualifyingScanCount: 3,
+          officialDomainVerified: true,
+          officialPublishedAt: sourcePublishedAt,
+          officialShutdownDate: null,
+          syntheticNotice: true,
+          detectionEvidenceId: evidenceId,
+          detectionEpisodeId: episodeId,
+          sourceUrl,
+          sourceRecordId: 'synthetic-record',
+          sourceLineageId: lineageId,
+        }],
+      }, { allowSyntheticFixture: true });
+      markApplyReceiptRolledBack(stateDir, {
+        target: TARGET,
+        snapshotOrBackupRef: receipt.snapshotOrBackupRef,
+        verifyRollback: () => ({ beforeDigest: receipt.preDigest!, afterDigest: receipt.preDigest! }),
+      });
+
+      writeJson(path.join(stateDir, 'tick-catalog.json'), {
+        version: 1,
+        updatedAt: APPLIED_AT,
+        providers: {},
+        absenceDetections: [],
+        officialNoticeDetections: [{
+          recordKey: episodeId,
+          provider: PROVIDER,
+          modelId: MODEL_ID,
+          fullStep: FULL_STEP,
+          evidenceId,
+          sourcePublishedAt,
+          sourceUrl,
+          sourceRecordId: 'synthetic-record',
+          sourceLineageId: lineageId,
+          sourceShutdownDate: null,
+          sourceDomainVerified: true,
+          firstQualifyingScanStartedAt: sourcePublishedAt,
+          episodeStartedAt: sourcePublishedAt,
+          firstPlanCreatedAt,
+          publicationToPlanMs: 5_000,
+          detectionMs: 5_000,
+          synthetic: true,
+          targetsAffected: [TARGET],
+        }],
+      });
+      return stateDir;
+    };
+
+    const liveStateDir = seedSyntheticState();
+    const liveReport = await runPilotReportCommand({
+      stateDir: liveStateDir,
+      mode: 'live',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+    expect(liveReport.status).toBe('FAIL');
+    expect(liveReport.blockingReasons.join('\n')).toMatch(/SYNTHETIC/i);
+
+    const fixtureStateDir = seedSyntheticState();
+    const fixtureReport = await runPilotReportCommand({
+      stateDir: fixtureStateDir,
+      mode: 'isolated-fixture',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+    expect(fixtureReport.status).not.toBe('FAIL');
+    expect(fixtureReport.warnings.join('\n')).toMatch(/SYNTHETIC/i);
+  });
+
+  it('dedupes removals by logical target + provider + model + evidence lineage and keeps rolled-back evidence', async () => {
+    const stateDir = makeStateDir();
+    upsertStandingConsentTarget(stateDir, { target: TARGET, level: 'propose', nowMs: NOW_MS });
+    const action = makeAbsenceAction();
+    const planHash = computeCanonicalTickPlanHash({
+      routerActions: [action as never],
+      harnessActions: [],
+    })!;
+    archivePlan(stateDir, planHash, action);
+
+    // Two receipts describe the same logical removal: same target, provider,
+    // model and evidence lineage. The later receipt wins the dedupe, but the
+    // rolled-back receipt still counts as rollback evidence.
+    appendRolledBackRemoval(stateDir, planHash, {
+      appliedAt: new Date(NOW_MS - 1000).toISOString(),
+      snapshotRef: 'rolled-back-evidence',
+    });
+    appendRolledBackRemoval(stateDir, planHash, {
+      appliedAt: APPLIED_AT,
+      snapshotRef: 'latest-duplicate',
+    });
+
+    writeJson(path.join(stateDir, 'tick-catalog.json'), {
+      version: 1,
+      updatedAt: APPLIED_AT,
+      providers: {},
+      absenceDetections: [{
+        episodeId: EPISODE_ID,
+        provider: PROVIDER,
+        modelId: MODEL_ID,
+        fullStep: FULL_STEP,
+        status: 'model_pending',
+        scanStartedAt: ABSENCE_START,
+        modelPendingAt: ABSENCE_END,
+        detectionMs: 420,
+        targetsAffected: [TARGET],
+      }],
+      officialNoticeDetections: [],
+    });
+
+    const report = await runPilotReportCommand({
+      stateDir,
+      mode: 'live',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+
+    expect(report.removalSettle.removedModelCount).toBe(1);
+    expect(report.criteria.rollbackByteExactMatch.rolledBackReceiptsCount).toBe(2);
+    expect(report.criteria.rollbackByteExactMatch.verifiedReceiptsCount).toBe(2);
+    expect(report.criteria.rollbackByteExactMatch.failedReceiptsCount).toBe(0);
+  });
+});

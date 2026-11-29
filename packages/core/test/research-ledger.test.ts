@@ -20,6 +20,8 @@ import {
   verifyProviderSourceDomain,
   appendResearchEvidence,
   loadResearchEvidence,
+  readResearchEvidenceStrict,
+  researchEvidenceLineageIdentity,
 } from '../src/index.js';
 
 describe('C45-WP3 Part 1: Official Provider Domain Registry & Sanitized Evidence Ledger', () => {
@@ -234,6 +236,128 @@ describe('C45-WP3 Part 1: Official Provider Domain Registry & Sanitized Evidence
         })
       );
       expect(fs.existsSync(path.join(tmpDir, 'research-evidence.json'))).toBe(false);
+    });
+
+    it('keeps a stable lineage across resubmissions while the submission record ID changes', () => {
+      const first = appendResearchEvidence(tmpDir, {
+        provider: 'openai',
+        modelId: 'gpt-4o-legacy',
+        verdict: 'deprecated',
+        url: 'https://platform.openai.com/docs/deprecations',
+        quote: 'Initial official deprecation excerpt.',
+        submittedAt: '2026-11-28T01:00:00.000Z',
+        submittedVia: 'cli',
+      });
+      const resubmitted = appendResearchEvidence(tmpDir, {
+        provider: 'openai',
+        modelId: 'gpt-4o-legacy',
+        verdict: 'deprecated',
+        url: 'https://platform.openai.com/docs/deprecations',
+        quote: 'Updated official deprecation excerpt.',
+        submittedAt: '2026-11-28T02:00:00.000Z',
+        submittedVia: 'cli',
+      });
+      const differentUrl = appendResearchEvidence(tmpDir, {
+        provider: 'openai',
+        modelId: 'gpt-4o-legacy',
+        verdict: 'deprecated',
+        url: 'https://platform.openai.com/docs/deprecations#follow-up',
+        quote: 'Follow-up official deprecation excerpt.',
+        submittedAt: '2026-11-28T03:00:00.000Z',
+        submittedVia: 'cli',
+      });
+
+      expect(resubmitted.recordId).not.toBe(first.recordId);
+      expect(resubmitted.lineageId).toBe(first.lineageId);
+      expect(differentUrl.lineageId).not.toBe(first.lineageId);
+      expect(researchEvidenceLineageIdentity(resubmitted)).toBe(first.lineageId);
+    });
+
+    it('rejects a malformed present ledger as a whole and preserves its bytes on append', () => {
+      const ledgerPath = path.join(tmpDir, 'research-evidence.json');
+      const malformed = JSON.stringify([
+        {
+          recordId: 'record-valid',
+          id: 'openai/gpt-4o-legacy',
+          provider: 'openai',
+          modelId: 'gpt-4o-legacy',
+          verdict: 'deprecated',
+          conclusion: 'Deprecated',
+          url: 'https://platform.openai.com/docs/deprecations',
+          sourceTier: 'official',
+          domainVerified: true,
+          matchedOfficialDomain: 'openai.com',
+          snippet: 'Official excerpt',
+          quote: 'Official excerpt',
+          publishedAt: null,
+          shutdownDate: null,
+          replacementModelId: null,
+          pricingTier: null,
+          accessedAt: '2026-11-28',
+          submittedAt: '2026-11-28T01:00:00.000Z',
+          submittedVia: 'cli',
+          untrusted: true,
+          consumedAt: null,
+        },
+        { id: 'broken-record' },
+      ]);
+      fs.writeFileSync(ledgerPath, malformed, 'utf8');
+
+      const result = readResearchEvidenceStrict(tmpDir);
+
+      expect(result).toMatchObject({ present: true, valid: false, records: [] });
+      expect(result.errorCode).toBe('SCHEMA_VALIDATION_ERROR');
+      expect(() =>
+        appendResearchEvidence(tmpDir, {
+          provider: 'openai',
+          modelId: 'gpt-4o-legacy',
+          verdict: 'deprecated',
+          url: 'https://platform.openai.com/docs/deprecations',
+          quote: 'Official excerpt',
+          submittedAt: '2026-11-28T02:00:00.000Z',
+          submittedVia: 'cli',
+        })
+      ).toThrowError(ResearchValidationError);
+      expect(fs.readFileSync(ledgerPath, 'utf8')).toBe(malformed);
+    });
+
+    it('derives lineage for a legacy record without a stored lineage ID', () => {
+      const legacyRecord = {
+        recordId: 'legacy-record',
+        id: 'openai/gpt-4o-legacy',
+        provider: 'openai',
+        modelId: 'gpt-4o-legacy',
+        verdict: 'deprecated' as const,
+        conclusion: 'Deprecated',
+        url: 'https://platform.openai.com/docs/deprecations',
+        sourceTier: 'official' as const,
+        domainVerified: true,
+        matchedOfficialDomain: 'openai.com',
+        snippet: 'Official excerpt',
+        quote: 'Official excerpt',
+        publishedAt: null,
+        shutdownDate: null,
+        replacementModelId: null,
+        pricingTier: null,
+        accessedAt: '2026-11-28',
+        submittedAt: '2026-11-28T01:00:00.000Z',
+        submittedVia: 'cli' as const,
+        untrusted: true as const,
+        consumedAt: null,
+      };
+      fs.writeFileSync(
+        path.join(tmpDir, 'research-evidence.json'),
+        JSON.stringify([legacyRecord]),
+        'utf8'
+      );
+
+      const result = readResearchEvidenceStrict(tmpDir);
+
+      expect(result.valid).toBe(true);
+      expect(result.records).toHaveLength(1);
+      expect(result.records[0]?.lineageId).toBe(
+        researchEvidenceLineageIdentity(legacyRecord)
+      );
     });
 
     it('deduplicates unconsumed identical submissions in place instead of growing unboundedly', () => {

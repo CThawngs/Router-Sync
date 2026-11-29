@@ -53,6 +53,8 @@ import {
   validateInvariants,
   verifyAndConsumePersistentApprovalToken,
   verifyPersistentApprovalToken,
+  type CanonicalTickHarnessActionInput,
+  type CanonicalTickRouterActionInput,
   type ComboRule,
   type ParsedTargetScope,
 } from '@routersync/core';
@@ -73,24 +75,21 @@ import {
   type TickCatalogFile,
 } from './state.js';
 
-interface TickRouterActionShape {
+/**
+ * Plan action shapes.
+ *
+ * The canonical hash binds the removal provenance (detection episode, research
+ * evidence identity, source URL and publication/plan chronology), so the shape
+ * mirrors the core canonical input types instead of dropping those fields.
+ */
+interface TickRouterActionShape extends CanonicalTickRouterActionInput {
   targetType?: string;
-  router: string;
-  comboName: string;
-  provider: string;
-  modelId: string;
   fullStep?: string;
-  action: 'ADD_MODEL' | 'ENABLE_MODEL' | 'REMOVE_MODEL' | string;
   reason?: string;
 }
 
-interface TickHarnessActionShape {
+interface TickHarnessActionShape extends CanonicalTickHarnessActionInput {
   targetType?: string;
-  harnessId: string;
-  configPath: string;
-  providerId: string;
-  modelId: string;
-  action: 'ADD_MODEL' | 'REMOVE_MODEL' | string;
   reason?: string;
 }
 

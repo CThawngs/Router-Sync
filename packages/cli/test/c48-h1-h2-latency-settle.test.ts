@@ -1282,9 +1282,14 @@ describe('CTO official-notice clock', () => {
       passed: expectedDetection <= 60_000,
     });
     expect(report.status, report.blockingReasons.join('\n')).toBe(
-      expectedDetection <= 60_000 ? 'PASS' : 'FAIL'
+      withoutPublication
+        ? 'INCOMPLETE'
+        : expectedDetection <= 60_000 ? 'PASS' : 'FAIL'
     );
     if (withoutPublication) {
+      // A vendor notice without a research-ledger record carries no proof of
+      // publication. Missing proof is `INCOMPLETE`, never a silent `PASS`.
+      expect(report.blockingReasons.join('\n')).toContain('S9_REMOVAL_PROVENANCE_INCOMPLETE');
       expect(report.blockingReasons.join('\n')).not.toContain('S9_OFFICIAL_DETECTION_INCOMPLETE');
     }
     if (repeat && !restartsAfterGap) {
@@ -2863,7 +2868,7 @@ describe('C48-H2: 5-Case Isolated Fixture Rehearsal in os.tmpdir()', () => {
       silent: true,
       json: true,
     });
-    expect(failedReport.status).toBe('FAIL');
+    expect(failedReport.status, failedReport.blockingReasons.join('\n')).toBe('FAIL');
     expect(failedReport.blockingReasons.join('\n')).toContain('S9_CRITERION_2_FAILED');
   }, 60_000);
 

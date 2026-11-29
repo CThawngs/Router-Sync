@@ -41,6 +41,7 @@ import {
   readFreezeState,
   readStandingConsent,
   resolveControlStateDir,
+  selectLatestApplyHistoryReceipts,
 } from '@routersync/core';
 import {
   AGENT_APP_ADAPTERS,
@@ -1175,27 +1176,37 @@ function terminalizeAppsRemovals(
       if (seenGroups.has(groupKey)) continue;
       seenGroups.add(groupKey);
 
-      let latestRolledBackIdx = -1;
-      let latestActiveIdx = -1;
-      history.receipts.forEach((cand, idx) => {
-        if (!cand.success || !cand.readBackVerified || !aliasSet.has(cand.target)) return;
-        const matchesModel = (cand.removedModels ?? []).some((rm) => {
-          if (rm.provider !== episode.provider || rm.modelId !== episode.modelId) return false;
-          if ('recordKey' in episode) {
-            return appsEpisodeMatchesOfficialProof(episode, rm.detectionEvidenceId, rm.detectionEpisodeId);
+      const matchingReceipts = history.receipts.filter((candidate) => {
+        if (!candidate.success || !candidate.readBackVerified) return false;
+        if (!aliasSet.has(candidate.target)) return false;
+        return (candidate.removedModels ?? []).some((removedModel) => {
+          if (
+            removedModel.provider !== episode.provider ||
+            removedModel.modelId !== episode.modelId
+          ) {
+            return false;
           }
-          return rm.detectionEpisodeId === episode.episodeId;
+          if ('recordKey' in episode) {
+            return appsEpisodeMatchesOfficialProof(
+              episode,
+              removedModel.detectionEvidenceId,
+              removedModel.detectionEpisodeId
+            );
+          }
+          return removedModel.detectionEpisodeId === episode.episodeId;
         });
-        if (!matchesModel) return;
-        if (cand.rolledBack) latestRolledBackIdx = idx;
-        else latestActiveIdx = idx;
       });
+      const latestReceipt = selectLatestApplyHistoryReceipts(
+        matchingReceipts,
+        (candidate) =>
+          `${groupKey}\0${episode.provider}\0${episode.modelId}`
+      )[0];
 
-      if (latestRolledBackIdx > latestActiveIdx) {
+      if (latestReceipt?.receipt.rolledBack === true) {
         allTargetsSettled = false;
         break;
       }
-      if (latestActiveIdx >= 0 && latestActiveIdx > latestRolledBackIdx) {
+      if (latestReceipt) {
         continue;
       }
       if (!isSiblingVerifiedAbsentLive(aliasSet, episode)) {
@@ -1628,16 +1639,17 @@ export async function runAppsRollbackCommand(options: AppsRollbackCommandOptions
       : []
   );
   const candidates = historyBefore.valid
-    ? historyBefore.receipts
-        .filter(
+    ? selectLatestApplyHistoryReceipts(
+        historyBefore.receipts.filter(
           (receipt) =>
             receipt.target === target &&
             !receipt.rolledBack &&
             receipt.success &&
             receipt.readBackVerified &&
             /^[0-9a-f]{64}$/i.test(receipt.preDigest ?? '')
-        )
-        .reverse()
+        ),
+        (receipt) => receipt.receiptId
+      ).map((entry) => entry.receipt)
     : [];
   const inferredReceipt =
     options.expectedPreSha256 !== undefined

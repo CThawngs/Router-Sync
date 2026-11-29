@@ -57,6 +57,7 @@ export type ResearchPricingTier = z.infer<typeof ResearchPricingTierSchema>;
 
 export interface ResearchEvidenceRecord {
   recordId: string;
+  lineageId: string;
   id: string;
   provider: string;
   modelId: string;
@@ -82,6 +83,7 @@ export interface ResearchEvidenceRecord {
 
 export const ResearchEvidenceRecordSchema = z.object({
   recordId: z.string().min(1),
+  lineageId: z.string().min(1).optional(),
   id: z.string().min(1),
   provider: z.string().min(1),
   modelId: z.string().min(1),
@@ -289,19 +291,117 @@ function resolveProviderAndModel(input: AppendResearchEvidenceInput): {
   };
 }
 
+export type ResearchEvidenceLineageInput = Pick<
+  ResearchEvidenceRecord,
+  'provider' | 'modelId' | 'url'
+> & {
+  lineageId?: string | undefined;
+};
+
+export interface ReadResearchEvidenceResult {
+  present: boolean;
+  valid: boolean;
+  records: ResearchEvidenceRecord[];
+  errorCode?: 'SCHEMA_VALIDATION_ERROR' | undefined;
+  errorMessage?: string | undefined;
+}
+
+/** Stable lineage identity for the canonical provider/model/source URL claim. */
+export function researchEvidenceLineageIdentity(
+  record: ResearchEvidenceLineageInput
+): string {
+  const canonicalProvider = canonicalizeResearchProvider(record.provider);
+  const canonicalModelId = record.modelId.trim();
+  let normalizedUrl = record.url.trim();
+  try {
+    normalizedUrl = new URL(normalizedUrl).toString();
+  } catch {
+    // Legacy partial records may contain a malformed URL. Keep the helper total;
+    // the strict reader rejects those records separately.
+  }
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify([canonicalProvider, canonicalModelId, normalizedUrl]))
+    .digest('hex');
+}
+
+export function readResearchEvidenceStrict(stateDir: string): ReadResearchEvidenceResult {
+  const filePath = path.join(stateDir, RESEARCH_EVIDENCE_FILENAME);
+  if (!fs.existsSync(filePath)) {
+    return { present: false, valid: true, records: [] };
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+  } catch {
+    return {
+      present: true,
+      valid: false,
+      records: [],
+      errorCode: 'SCHEMA_VALIDATION_ERROR',
+      errorMessage: 'Research evidence ledger is not valid JSON.',
+    };
+  }
+  if (!Array.isArray(raw)) {
+    return {
+      present: true,
+      valid: false,
+      records: [],
+      errorCode: 'SCHEMA_VALIDATION_ERROR',
+      errorMessage: 'Research evidence ledger root must be an array.',
+    };
+  }
+
+  const records: ResearchEvidenceRecord[] = [];
+  for (const item of raw) {
+    const parsed = ResearchEvidenceRecordSchema.safeParse(item);
+    if (!parsed.success) {
+      return {
+        present: true,
+        valid: false,
+        records: [],
+        errorCode: 'SCHEMA_VALIDATION_ERROR',
+        errorMessage: 'Research evidence ledger contains an invalid record.',
+      };
+    }
+    const expectedLineageId = researchEvidenceLineageIdentity(parsed.data);
+    if (
+      parsed.data.lineageId !== undefined &&
+      parsed.data.lineageId !== expectedLineageId
+    ) {
+      return {
+        present: true,
+        valid: false,
+        records: [],
+        errorCode: 'SCHEMA_VALIDATION_ERROR',
+        errorMessage: 'Research evidence ledger contains a lineage mismatch.',
+      };
+    }
+    records.push({ ...parsed.data, lineageId: expectedLineageId });
+  }
+
+  return { present: true, valid: true, records };
+}
+
 export function loadResearchEvidence(stateDir: string): ResearchEvidenceRecord[] {
   const filePath = path.join(stateDir, RESEARCH_EVIDENCE_FILENAME);
   if (!fs.existsSync(filePath)) return [];
   try {
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
     if (!Array.isArray(raw)) return [];
-    return raw.filter(
-      (item): item is ResearchEvidenceRecord =>
-        item !== null &&
-        typeof item === 'object' &&
-        typeof (item as Record<string, unknown>)['id'] === 'string' &&
-        typeof (item as Record<string, unknown>)['url'] === 'string'
-    );
+    return raw.flatMap((item): ResearchEvidenceRecord[] => {
+      if (
+        item === null ||
+        typeof item !== 'object' ||
+        typeof (item as Record<string, unknown>)['id'] !== 'string' ||
+        typeof (item as Record<string, unknown>)['url'] !== 'string'
+      ) {
+        return [];
+      }
+      const partial = item as ResearchEvidenceRecord;
+      return [{ ...partial, lineageId: researchEvidenceLineageIdentity(partial) }];
+    });
   } catch {
     return [];
   }
@@ -430,9 +530,15 @@ export function appendResearchEvidence(
     )
     .digest('hex')
     .slice(0, 16);
+  const lineageId = researchEvidenceLineageIdentity({
+    provider: canonicalProvider,
+    modelId: cleanModelId,
+    url: domainCheck.normalizedUrl,
+  });
 
   const nextRecord: ResearchEvidenceRecord = {
     recordId,
+    lineageId,
     id: compositeId,
     provider: canonicalProvider,
     modelId: cleanModelId,
@@ -456,12 +562,27 @@ export function appendResearchEvidence(
     ...(input.synthetic === true ? { synthetic: true } : {}),
   };
 
-  const existing = loadResearchEvidence(stateDir);
+  const strictExisting = readResearchEvidenceStrict(stateDir);
+  if (strictExisting.present && !strictExisting.valid) {
+    throw new ResearchValidationError(
+      'SCHEMA_VALIDATION_ERROR',
+      strictExisting.errorMessage ?? 'Research evidence ledger failed integrity verification.'
+    );
+  }
+  const existing = strictExisting.records;
   const identity = researchEvidenceIdentity(nextRecord);
   const matching = existing.filter((entry) => researchEvidenceIdentity(entry) === identity);
-  if (nextRecord.synthetic === true || matching.some((entry) => entry.synthetic === true)) {
+  const sameLineage = existing.filter(
+    (entry) => researchEvidenceLineageIdentity(entry) === nextRecord.lineageId
+  );
+  if (
+    nextRecord.synthetic === true ||
+    matching.some((entry) => entry.synthetic === true) ||
+    sameLineage.some((entry) => entry.synthetic === true)
+  ) {
     nextRecord.synthetic = true;
     for (const entry of matching) entry.synthetic = true;
+    for (const entry of sameLineage) entry.synthetic = true;
   }
   const dupIdx = existing.findIndex(
     (entry) => entry.consumedAt === null && matching.includes(entry)

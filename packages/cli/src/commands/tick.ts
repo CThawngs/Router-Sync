@@ -50,6 +50,7 @@ import {
   loadHarnessMatrix,
   loadResearchEvidence,
   researchEvidenceIdentity,
+  researchEvidenceLineageIdentity,
   loadResearchQueue,
   locateRouterDb,
   openBetterSqlite3,
@@ -173,6 +174,11 @@ export interface OfficialNoticeDetectionRecord extends DetectionLifecycle {
   previousEvidenceIds?: string[] | undefined;
   previousRecordKeys?: string[] | undefined;
   sourcePublishedAt: string | null;
+  sourceUrl?: string | null | undefined;
+  sourceRecordId?: string | null | undefined;
+  sourceLineageId?: string | null | undefined;
+  sourceShutdownDate?: string | null | undefined;
+  sourceDomainVerified?: boolean | undefined;
   firstQualifyingScanStartedAt: string;
   episodeStartedAt?: string | undefined;
   firstPlanCreatedAt: string | null;
@@ -308,6 +314,15 @@ export interface TickActionLatencyFields {
   firstQualifyingScanStartedAt?: string | undefined;
   firstPlanCreatedAt?: string | null | undefined;
   publicationToPlanMs?: number | null | undefined;
+  /** Canonical source URL of the research-ledger record backing this action. */
+  sourceUrl?: string | null | undefined;
+  /** Current research-ledger record id (`recordId` changes on resubmission). */
+  sourceRecordId?: string | null | undefined;
+  /** Stable lineage id derived from canonical provider + model + normalized URL. */
+  sourceLineageId?: string | null | undefined;
+  sourceShutdownDate?: string | null | undefined;
+  sourceDomainVerified?: boolean | undefined;
+  sourceSyntheticNotice?: boolean | undefined;
 }
 
 export interface TickRouterPlanAction extends TickActionLatencyFields {
@@ -2192,7 +2207,14 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       publishedAt: string | null,
       synthetic: boolean,
       effectiveAtMs: number,
-      legacyRecordId?: string
+      legacyRecordId?: string,
+      provenance?: {
+        sourceUrl?: string | null | undefined;
+        sourceRecordId?: string | null | undefined;
+        sourceLineageId?: string | null | undefined;
+        sourceShutdownDate?: string | null | undefined;
+        sourceDomainVerified?: boolean | undefined;
+      } | undefined
     ): OfficialNoticeDetectionRecord | undefined => {
       const fullStep = `${provider}/${modelId}`;
       const scanStartedAtMs = qualifyingScanStarts.get(provider);
@@ -2230,6 +2252,13 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         primary.firstQualifyingScanStartedAt = new Date(anchorMs).toISOString();
         primary.evidenceId = evidenceId;
         primary.sourcePublishedAt = publishedAt;
+        primary.sourceUrl = provenance?.sourceUrl ?? primary.sourceUrl ?? null;
+        primary.sourceRecordId = provenance?.sourceRecordId ?? primary.sourceRecordId ?? null;
+        primary.sourceLineageId = provenance?.sourceLineageId ?? primary.sourceLineageId ?? null;
+        primary.sourceShutdownDate =
+          provenance?.sourceShutdownDate ?? primary.sourceShutdownDate ?? null;
+        primary.sourceDomainVerified =
+          provenance?.sourceDomainVerified ?? primary.sourceDomainVerified ?? false;
         const keyAnchor = primary.episodeStartedAt ?? primary.firstQualifyingScanStartedAt;
         const nextRecordKey = JSON.stringify([fullStep, evidenceId, keyAnchor]);
         primary.recordKey = nextRecordKey;
@@ -2290,6 +2319,11 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         episodeStartedAt: startedIso,
         evidenceId, fullStep, provider, modelId, synthetic,
         sourcePublishedAt: publishedAt,
+        sourceUrl: provenance?.sourceUrl ?? null,
+        sourceRecordId: provenance?.sourceRecordId ?? null,
+        sourceLineageId: provenance?.sourceLineageId ?? null,
+        sourceShutdownDate: provenance?.sourceShutdownDate ?? null,
+        sourceDomainVerified: provenance?.sourceDomainVerified ?? false,
         firstQualifyingScanStartedAt,
         firstPlanCreatedAt: null,
         publicationToPlanMs: null,
@@ -2319,6 +2353,12 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         firstQualifyingScanStartedAt: notice.firstQualifyingScanStartedAt,
         firstPlanCreatedAt: notice.firstPlanCreatedAt,
         publicationToPlanMs: notice.publicationToPlanMs,
+        sourceUrl: notice.sourceUrl ?? null,
+        sourceRecordId: notice.sourceRecordId ?? null,
+        sourceLineageId: notice.sourceLineageId ?? null,
+        sourceShutdownDate: notice.sourceShutdownDate ?? null,
+        sourceDomainVerified: notice.sourceDomainVerified ?? false,
+        sourceSyntheticNotice: notice.synthetic,
       };
     };
     // Helper: evaluate WP3 Part 4 removal eligibility for one (prefix, modelId)
@@ -2377,7 +2417,14 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             sourcePublishedAt: ev.official.publishedAt ?? null,
             officialNotice: latchOfficialScan(prefix, modelId, researchEvidenceIdentity(ev.official),
               ev.official.publishedAt, isSyntheticNotice(ev.official),
-              Math.max(shutdownMs ?? 0, Date.parse(ev.official.submittedAt)), ev.official.recordId),
+              Math.max(shutdownMs ?? 0, Date.parse(ev.official.submittedAt)), ev.official.recordId,
+              {
+                sourceUrl: ev.official.url,
+                sourceRecordId: ev.official.recordId,
+                sourceLineageId: researchEvidenceLineageIdentity(ev.official),
+                sourceShutdownDate: ev.official.shutdownDate ?? null,
+                sourceDomainVerified: Boolean(ev.official.sourceTier === 'official' && ev.official.domainVerified),
+              }),
             sourceFirstChangedAt: firstAbsentAt,
             replacementModelId: ev.official.replacementModelId ?? null,
           };
@@ -2399,7 +2446,23 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             reason: `OFFICIAL_L3_DEPRECATION (${verifyRec.l3.url ?? 'l3'})`,
             sourcePublishedAt: null,
             officialNotice: latchOfficialScan(prefix, modelId,
-              JSON.stringify([verifyRec.l3.url, verifyRec.l3.noticeDate]), null, false, shutdownMs),
+              JSON.stringify([verifyRec.l3.url, verifyRec.l3.noticeDate]), null, false, shutdownMs,
+              undefined,
+              {
+                sourceUrl: verifyRec.l3.url ?? null,
+                // Vendor L3 notices are not research-ledger records: the record id stays
+                // empty so `pilot-report` treats this as missing proof, not as a pass.
+                sourceRecordId: null,
+                sourceLineageId: verifyRec.l3.url
+                  ? researchEvidenceLineageIdentity({
+                      provider: canonicalizeResearchProvider(prefix),
+                      modelId,
+                      url: verifyRec.l3.url,
+                    })
+                  : null,
+                sourceShutdownDate: verifyRec.l3.noticeDate ?? null,
+                sourceDomainVerified: isOfficialUrlForProvider(prefix, verifyRec.l3.url),
+              }),
             sourceFirstChangedAt: firstAbsentAt,
             replacementModelId: null,
           };
@@ -3164,14 +3227,23 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       detectionLatency,
     };
     atomicWriteFileSync(tickPlanPath, JSON.stringify(tickPlan, null, 2));
+    // Immutable per-plan artifact: `pilot-report` joins receipts -> plan -> action
+    // through this file because `tick-plan.json` is overwritten on every tick.
+    const planArchiveDir = path.join(path.dirname(tickPlanPath), 'archive');
+    fs.mkdirSync(planArchiveDir, { recursive: true });
+    atomicWriteFileSync(
+      path.join(planArchiveDir, `${planHash}.json`),
+      JSON.stringify(tickPlan, null, 2)
+    );
 
     const autoSafeWebhookAlerts: ActionableWebhookAlert[] = [];
     const removalEvidence = (
-      provider: string,
-      modelId: string,
-      reason: string,
+      action: TickRouterPlanAction | TickHarnessPlanAction,
       appliedIso: string
     ): RemovedModelReceiptEvidence => {
+      const provider = action.targetType === 'router' ? action.provider : action.providerId;
+      const modelId = action.modelId;
+      const reason = action.reason;
       // Use the same provider catalog persisted for this tick, before a later scan
       // can overwrite the evidence used for this removal.
       const entry = catalogState.providers[provider];
@@ -3188,19 +3260,13 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       const qualifyingScanCount = entry?.absenceCounts?.[modelId] ?? 0;
 
       if (removalPath === 'official-notice') {
-        const ev = findEvidenceForModel(provider, modelId);
-        const verifyRec = verifyRecordsByStep.get(`${provider}/${modelId}`);
-        const isLedgerOfficial = reason.startsWith('OFFICIAL_DEPRECATION') && Boolean(ev.official);
-        const officialDomainVerified = isLedgerOfficial
-          ? Boolean(ev.official!.sourceTier === 'official' && ev.official!.domainVerified)
-          : isOfficialUrlForProvider(provider, verifyRec?.l3.url);
-        const officialPublishedAt = isLedgerOfficial ? ev.official!.publishedAt : null;
-        const officialShutdownDate = isLedgerOfficial
-          ? (ev.official!.shutdownDate ?? null)
-          : (verifyRec?.l3.noticeDate ?? null);
-        const syntheticNotice = isLedgerOfficial
-          ? isSyntheticNotice(ev.official!)
-          : false;
+        // Proof comes from the plan action that was hashed into `planHash`.
+        // Re-querying the research ledger here could bind a receipt to a newer
+        // record than the plan it was executed from.
+        const officialPublishedAt = action.sourcePublishedAt ?? null;
+        const officialShutdownDate = action.sourceShutdownDate ?? null;
+        const syntheticNotice = action.sourceSyntheticNotice === true;
+        const officialDomainVerified = action.sourceDomainVerified === true;
         const firstObservedAbsentAt =
           entry?.firstAbsentAt?.[modelId] ?? officialPublishedAt ?? appliedIso;
         const removalSettleMs =
@@ -3220,6 +3286,11 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           officialPublishedAt,
           officialShutdownDate,
           syntheticNotice,
+          ...(action.evidenceId ? { detectionEvidenceId: action.evidenceId } : {}),
+          ...(action.episodeId ? { detectionEpisodeId: action.episodeId } : {}),
+          ...(action.sourceUrl ? { sourceUrl: action.sourceUrl } : {}),
+          ...(action.sourceRecordId ? { sourceRecordId: action.sourceRecordId } : {}),
+          ...(action.sourceLineageId ? { sourceLineageId: action.sourceLineageId } : {}),
         };
       }
 
@@ -3237,6 +3308,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         removedAt: appliedIso,
         removalSettleMs,
         qualifyingScanCount,
+        ...(action.evidenceId ? { detectionEvidenceId: action.evidenceId } : {}),
+        ...(action.episodeId ? { detectionEpisodeId: action.episodeId } : {}),
       };
     };
 
@@ -3309,19 +3382,14 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             autoSafeCircuitTripped = true;
           } else {
             for (const action of pendingRemovals) {
-              const provider = action.targetType === 'router' ? action.provider : action.providerId;
-              const proof = removalEvidence(provider, action.modelId, action.reason, writeStartedIso);
+              const proof = removalEvidence(action, writeStartedIso);
               const scanCount = proof.qualifyingScanCount;
               if (deriveRemovalSettlementMs(proof, writeStartedIso, { allowSyntheticFixture: allowSyntheticNoticeFixture }) === null ||
                   scanCount === undefined || !Number.isSafeInteger(scanCount) || scanCount < 0) {
                 autoSafeCircuitTripped = true;
                 break;
               }
-              removalProofs.set(action, {
-                ...proof,
-                ...(action.evidenceId ? { detectionEvidenceId: action.evidenceId } : {}),
-                ...(action.episodeId ? { detectionEpisodeId: action.episodeId } : {}),
-              });
+              removalProofs.set(action, proof);
             }
           }
           if (autoSafeCircuitTripped) {

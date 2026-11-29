@@ -122,6 +122,12 @@ export interface RemovedModelReceiptEvidence {
   syntheticNotice?: boolean | undefined;
   detectionEvidenceId?: string | undefined;
   detectionEpisodeId?: string | undefined;
+  /** Canonical source URL of the research-ledger record backing this removal. */
+  sourceUrl?: string | undefined;
+  /** Current research-ledger record id (`recordId` changes on resubmission). */
+  sourceRecordId?: string | undefined;
+  /** Stable lineage id derived from canonical provider + model + normalized URL. */
+  sourceLineageId?: string | undefined;
 }
 
 export interface ApplyHistoryReceipt {

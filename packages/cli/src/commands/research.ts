@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import {
   OutboundGuardError,
+  RESEARCH_EVIDENCE_FILENAME,
   ResearchValidationError,
   appendResearchEvidence,
   containsSecretLikeContent,
@@ -383,6 +384,12 @@ export async function runResearchCommand(options: ResearchOptions): Promise<void
     }
 
     const sDir = options.stateDir ?? (process.env['ROUTERSYNC_STATE_DIR'] || path.join(process.cwd(), '.routersync'));
+    const ledgerPath = path.join(sDir, RESEARCH_EVIDENCE_FILENAME);
+    if (path.resolve(filePath) === path.resolve(ledgerPath)) {
+      throw new Error(
+        `Schema validation error: input file must not be the research evidence ledger (${ledgerPath}).`
+      );
+    }
     const maxCap = resolveMaxWeeklySessionsFromConfig(options.configPath);
 
     let sessionGate;
