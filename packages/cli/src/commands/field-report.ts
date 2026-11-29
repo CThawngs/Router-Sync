@@ -30,6 +30,10 @@ import {
 } from '@routersync/core';
 import { expandTilde } from '../config/loader.js';
 import {
+  buildNormalizedModelIdSet,
+  catalogContainsModelId,
+} from '../sync/step-exists.js';
+import {
   detectFieldAnomalies,
   type FieldAnomalyEntry,
   type FieldCatalogSnapshot,
@@ -1275,6 +1279,16 @@ export async function runFieldReportCommand(
     }
   }
 
+  const scannedNormSetByTickAndProvider = parsedTicks.map((tick) => {
+    const byProv = new Map<string, Set<string>>();
+    for (const pObs of tick.providers) {
+      if (!pObs.unverifiable && pObs.scanned && pObs.ok && pObs.scannedModels !== null) {
+        byProv.set(pObs.providerId, buildNormalizedModelIdSet(pObs.scannedModels));
+      }
+    }
+    return byProv;
+  });
+
   const modelsList: FieldModelSummary[] = [];
   for (const [providerId, modelSet] of [...knownModelsByProvider.entries()].sort((a, b) =>
     a[0].localeCompare(b[0])
@@ -1296,9 +1310,13 @@ export async function runFieldReportCommand(
             timelineId: evtId,
           });
         } else if (pObs.scanned && pObs.ok && pObs.scannedModels !== null) {
+          const normScannedSet = scannedNormSetByTickAndProvider[idx]?.get(providerId);
           observations.push({
             timestamp: tick.startedAt,
-            status: pObs.scannedModels.includes(modelId) ? 'present' : 'absent',
+            status:
+              normScannedSet && catalogContainsModelId(normScannedSet, modelId)
+                ? 'present'
+                : 'absent',
             timelineId: evtId,
           });
         }

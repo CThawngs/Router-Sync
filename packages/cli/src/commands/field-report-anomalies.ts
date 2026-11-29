@@ -15,6 +15,11 @@
  *  8. `COMBO_MODEL_MISSING_FROM_CATALOGS`
  */
 
+import {
+  buildNormalizedModelIdSet,
+  catalogContainsModelId,
+} from '../sync/step-exists.js';
+
 export type FieldAnomalyCode =
   | 'MODEL_FLAPPING'
   | 'PROVIDER_ERROR_OR_UNVERIFIABLE_HIGH'
@@ -386,10 +391,14 @@ export function detectFieldAnomalies(input: DetectFieldAnomaliesInput): FieldAno
     const routerSnap = input.routerModelIds[providerId];
     if (!routerSnap) continue;
 
-    const provSet = new Set(provSnap.ids);
-    const routerSet = new Set(routerSnap.ids);
-    const onlyInProvider = provSnap.ids.filter((id) => !routerSet.has(id)).sort();
-    const onlyInRouter = routerSnap.ids.filter((id) => !provSet.has(id)).sort();
+    const provSet = buildNormalizedModelIdSet(provSnap.ids);
+    const routerSet = buildNormalizedModelIdSet(routerSnap.ids);
+    const onlyInProvider = provSnap.ids
+      .filter((id) => !catalogContainsModelId(routerSet, id))
+      .sort();
+    const onlyInRouter = routerSnap.ids
+      .filter((id) => !catalogContainsModelId(provSet, id))
+      .sort();
 
     if (onlyInProvider.length > 0 || onlyInRouter.length > 0) {
       anomalies.push({
@@ -412,6 +421,19 @@ export function detectFieldAnomalies(input: DetectFieldAnomaliesInput): FieldAno
   }
 
   // 8. COMBO_MODEL_MISSING_FROM_CATALOGS: active combo references model absent from all catalogs
+  const provNormSets = new Map<string, Set<string>>();
+  for (const [prefix, provSnap] of Object.entries(input.providerCatalogIds)) {
+    if (provSnap && provSnap.verified !== false) {
+      provNormSets.set(prefix, buildNormalizedModelIdSet(provSnap.ids));
+    }
+  }
+  const routerNormSets = new Map<string, Set<string>>();
+  for (const [prefix, routerSnap] of Object.entries(input.routerModelIds)) {
+    if (routerSnap) {
+      routerNormSets.set(prefix, buildNormalizedModelIdSet(routerSnap.ids));
+    }
+  }
+
   for (const combo of input.combos) {
     const missingSteps: string[] = [];
     for (const fullStep of combo.models) {
@@ -420,14 +442,14 @@ export function detectFieldAnomalies(input: DetectFieldAnomaliesInput): FieldAno
       const prefix = fullStep.slice(0, slashIdx);
       const modelId = fullStep.slice(slashIdx + 1);
 
-      const provSnap = input.providerCatalogIds[prefix];
-      if (!provSnap || provSnap.verified === false) {
+      const provNormSet = provNormSets.get(prefix);
+      if (!provNormSet) {
         // Never flag unscanned or unverifiable providers as missing catalog models
         continue;
       }
-      const inProv = provSnap.ids.includes(modelId);
-      const routerSnap = input.routerModelIds[prefix];
-      const inRouter = routerSnap ? routerSnap.ids.includes(modelId) : false;
+      const inProv = catalogContainsModelId(provNormSet, modelId);
+      const routerNormSet = routerNormSets.get(prefix);
+      const inRouter = routerNormSet ? catalogContainsModelId(routerNormSet, modelId) : false;
 
       if (!inProv && !inRouter) {
         missingSteps.push(fullStep);
