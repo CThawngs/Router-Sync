@@ -72,40 +72,46 @@ export const FIELD_REPORT_BUNDLE_FILES = [
 ] as const;
 
 /**
- * OP-01 cross-frame carry. Reads the last frame's verification status from a
- * sibling report directory's summary.json, so a provider that becomes
+ * OP-01 cross-frame carry. Reads the most recently generated sibling frame's
+ * verification status from its summary.json, so a provider that becomes
  * verifiable exactly at a frame boundary or build cutover still fires the
- * gate. No extra bundle file is written: the 8-file ceiling is unchanged.
- * A missing or unreadable prior frame simply means "no prior status".
+ * gate. Frames are ordered by the `generatedAt` timestamp inside summary.json,
+ * never by folder name (`ngay-9` sorts after `ngay-10`, and a different name
+ * may be the real previous frame). Frames with a missing, malformed or
+ * timestamp-less summary.json are skipped. No extra bundle file is written:
+ * the 8-file ceiling is unchanged.
  */
 function readPriorVerificationStatus(outDir: string): Record<string, boolean> {
   const parent = path.dirname(outDir);
   const currentName = path.basename(outDir);
-  let siblingNames: string[];
+  let entries: fs.Dirent[];
   try {
-    siblingNames = fs
-      .readdirSync(parent, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name !== currentName)
-      .map((entry) => entry.name)
-      .sort()
-      .reverse();
+    entries = fs.readdirSync(parent, { withFileTypes: true });
   } catch {
     return {};
   }
-  for (const name of siblingNames) {
-    const summaryPath = path.join(parent, name, 'summary.json');
+  const candidates: Array<{ generatedAt: number; latestStatus: Record<string, boolean> }> = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === currentName) continue;
+    const summaryPath = path.join(parent, entry.name, 'summary.json');
     if (!fs.existsSync(summaryPath)) continue;
     try {
       const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8')) as {
+        generatedAt?: string;
         verificationStatusChanges?: { latestStatus?: Record<string, boolean> };
       };
       const latest = summary.verificationStatusChanges?.latestStatus;
-      if (latest && typeof latest === 'object') return latest;
+      const generatedAt =
+        typeof summary.generatedAt === 'string' ? Date.parse(summary.generatedAt) : Number.NaN;
+      if (latest && typeof latest === 'object' && Number.isFinite(generatedAt)) {
+        candidates.push({ generatedAt, latestStatus: latest });
+      }
     } catch {
       continue;
     }
   }
-  return {};
+  candidates.sort((a, b) => b.generatedAt - a.generatedAt);
+  return candidates.length > 0 ? candidates[0]!.latestStatus : {};
 }
 
 const FORBIDDEN_RUNTIME_FILENAMES = new Set(['bots.json', 'routines.json']);

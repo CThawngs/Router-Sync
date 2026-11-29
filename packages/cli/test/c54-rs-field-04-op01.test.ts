@@ -215,4 +215,101 @@ describe('C54 RS-FIELD-04 / OP-01 verification status change gate', () => {
     const diskFiles = fs.readdirSync(path.join(tmpDir, 'frame-b')).sort();
     expect(diskFiles.length).toBe(8);
   });
+
+  it('picks the previous frame by generatedAt, not by folder name', async () => {
+    const makePrior = (
+      caseDir: string,
+      name: string,
+      generatedAt: string,
+      status: boolean
+    ): void => {
+      const dir = path.join(tmpDir, caseDir, name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'summary.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          generatedAt,
+          verificationStatusChanges: { latestStatus: { 'synth-z': status } },
+        }),
+        'utf8'
+      );
+    };
+
+    const runCurrent = async (caseDir: string): Promise<{ changed: string[]; flag: boolean }> => {
+      const root = path.join(tmpDir, caseDir);
+      const stateDir = path.join(root, 'state');
+      const outDir = path.join(root, 'frame-current');
+      fs.mkdirSync(stateDir, { recursive: true });
+      const timestamp = '2026-11-30T01:00:00.000Z';
+      const telemetry = {
+        startedAt: timestamp,
+        providers: [
+          {
+            providerId: 'synth-z',
+            scanned: true,
+            ok: true,
+            status: 200,
+            label: 'OK',
+            unverifiable: false,
+            scannedModels: ['synth-model-z'],
+            routerModels: null,
+          },
+        ],
+      };
+      fs.writeFileSync(
+        path.join(stateDir, 'tick.log'),
+        `${timestamp} mode=observe field_telemetry=${JSON.stringify(telemetry)}\n`,
+        'utf8'
+      );
+      await runFieldReportCommand({
+        out: outDir,
+        stateDir,
+        env: {},
+        nowMs: Date.parse('2026-11-30T02:00:00.000Z'),
+        silent: true,
+      });
+      const summary = JSON.parse(
+        fs.readFileSync(path.join(outDir, 'summary.json'), 'utf8')
+      ) as {
+        verificationStatusChanges: {
+          changedProviderIds: string[];
+          requiresAbsentCrossCheck: boolean;
+        };
+      };
+      return {
+        changed: summary.verificationStatusChanges.changedProviderIds,
+        flag: summary.verificationStatusChanges.requiresAbsentCrossCheck,
+      };
+    };
+
+    // Mutation guard: sorting by folder name picks `ngay-9` (unverifiable=true)
+    // and turns the flag on, so this case fails if the timestamp fix is removed.
+    makePrior('case-a', 'ngay-9', '2026-11-29T09:00:00.000Z', true);
+    makePrior('case-a', 'ngay-10', '2026-11-29T10:00:00.000Z', false);
+    makePrior('case-a', 'ngay-11', '2026-11-29T11:00:00.000Z', false);
+    const caseA = await runCurrent('case-a');
+    expect(caseA.changed).toEqual([]);
+    expect(caseA.flag).toBe(false);
+
+    // A differently named folder can be the real previous frame by timestamp.
+    makePrior('case-b', 'ngay-9', '2026-11-29T09:00:00.000Z', false);
+    makePrior('case-b', 'kiem-tra-prefix', '2026-11-29T12:00:00.000Z', true);
+    makePrior('case-b', 'ngay-11', '2026-11-29T11:00:00.000Z', false);
+    const caseB = await runCurrent('case-b');
+    expect(caseB.changed).toEqual(['synth-z']);
+    expect(caseB.flag).toBe(true);
+
+    // Missing or malformed prior summaries are skipped, not fatal.
+    makePrior('case-c', 'ngay-9', '2026-11-29T09:00:00.000Z', true);
+    fs.mkdirSync(path.join(tmpDir, 'case-c', 'broken'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'case-c', 'broken', 'summary.json'),
+      '{not json',
+      'utf8'
+    );
+    const caseC = await runCurrent('case-c');
+    expect(caseC.changed).toEqual(['synth-z']);
+    expect(caseC.flag).toBe(true);
+  });
 });
