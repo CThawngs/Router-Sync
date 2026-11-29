@@ -78,3 +78,9 @@ Keep the read-only cadence running. Tier-1 promotion requires three consecutive 
 - Primary precision figure is unique-model `80.00% (12/15)`; combo-level `11.11% (2/18)` is the affected-combo radius (`16/18` combos), reported separately.
 - Daily coverage table gained two columns: verification-status changes (providers) and ticks actual/expected. Historical rows are `n/a (pre-OP-01)`; the gate PR #94 (`4d4de05`) is pending review/merge.
 - H2 near-match scan: `34` candidate models, `3` hand-checked as two different models, `31` without independent identity evidence → no `RS-FIELD-05`. `UNVERIFIABLE != ABSENT` unchanged. Tier-1 remains `BLOCKED`.
+
+## C55 addendum — J1 closeout, J2 carry, J3 continuity
+
+- J1: the `31` remaining cases resolved to `6 KHAC_MODEL / 25 KHONG_XAC_MINH_DUOC / 0 CUNG_MODEL` (full set `9 / 25 / 0`); no `RS-FIELD-05`. Cross-check done by CEO, **not** independent QA — Data-AI and QA threads failed on an unsupported model (`gpt-6.2-sol` on Codex/ChatGPT) before any tool call. Only one official catalog GET succeeded (`475` entries); a second endpoint returned `403`.
+- J2: PR #94 advanced to `f33d822` with cross-frame verification carry (prior status from the previous sibling `summary.json`, `latestStatus` exported, 8-file ceiling intact). Local tests `5/5 + 5/5 + 6/6`, lint/typecheck clean. CTO/QA/Engineer RACI blocked by the same model issue; PR **not merged**, no fake approval recorded.
+- J3: observe loop untouched; first `30/11` tick at `00:13 giờ Việt Nam (UTC+7)`, `1` actual vs `~2` expected, `tokens = 0`, `applies = 0`. Clean-day counter `0/3`. Tier-1 **not eligible**. Notion: not synced.
