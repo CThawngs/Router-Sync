@@ -84,3 +84,9 @@ Keep the read-only cadence running. Tier-1 promotion requires three consecutive 
 - J1: the `31` remaining cases resolved to `6 KHAC_MODEL / 25 KHONG_XAC_MINH_DUOC / 0 CUNG_MODEL` (full set `9 / 25 / 0`); no `RS-FIELD-05`. Cross-check done by CEO, **not** independent QA — Data-AI and QA threads failed on an unsupported model (`gpt-6.2-sol` on Codex/ChatGPT) before any tool call. Only one official catalog GET succeeded (`475` entries); a second endpoint returned `403`.
 - J2: PR #94 advanced to `f33d822` with cross-frame verification carry (prior status from the previous sibling `summary.json`, `latestStatus` exported, 8-file ceiling intact). Local tests `5/5 + 5/5 + 6/6`, lint/typecheck clean. CTO/QA/Engineer RACI blocked by the same model issue; PR **not merged**, no fake approval recorded.
 - J3: observe loop untouched; first `30/11` tick at `00:13 giờ Việt Nam (UTC+7)`, `1` actual vs `~2` expected, `tokens = 0`, `applies = 0`. Clean-day counter `0/3`. Tier-1 **not eligible**. Notion: not synced.
+
+## C56 addendum — in-combo priority, frame selection, model gate
+
+- K1: the `3` in-combo cases (`M05`, `M11`, `M14`) remain `KHONG_XAC_MINH_DUOC`; `0 CUNG_MODEL`, no `RS-FIELD-05`. Their G1 label changed `CHET_THAT -> CHUA_XAC_MINH` and they now block Tier-1. The `2` previously proven in-combo cases keep `CHET_THAT`; `22` out-of-combo cases queued. CEO cross-check only, not independent QA.
+- K2: PR #94 advanced to `ab6e0d6` — prior frame selected by `generatedAt`, not folder name; malformed frames skipped; 8-file ceiling intact. Tests `6/6 + 6/6`, lint/typecheck clean. CTO/QA still blocked, PR not merged.
+- K3: no owner model-config change observed; the four roles remain unreachable (invalid thread models `gpt-5.6-sol` / `gpt-6.2-sol` on Codex/ChatGPT, no keys recorded). No RACI approval claimed. `0/3` clean days, Tier-1 **not eligible**. Notion: not synced.
