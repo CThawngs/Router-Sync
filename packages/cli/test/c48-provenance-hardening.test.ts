@@ -9,12 +9,14 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   appendApplyReceipt,
   computeCanonicalTickPlanHash,
+  isPathInsideDir,
   markApplyReceiptRolledBack,
   researchEvidenceLineageIdentity,
+  resolveDeepCanonicalPath,
   upsertStandingConsentTarget,
   type ApplyHistoryReceipt,
 } from '@routersync/core';
@@ -216,6 +218,45 @@ describe('C48/S9 provenance and settlement hardening', () => {
     expect(report.removalSettle.removalSettleMs).toBe(SETTLE_MS);
   });
 
+  it('keeps a removal receipt without settlement evidence INCOMPLETE with a machine-readable reason', async () => {
+    const stateDir = makeStateDir();
+    upsertStandingConsentTarget(stateDir, { target: TARGET, level: 'propose', nowMs: NOW_MS });
+    const action = makeAbsenceAction();
+    const planHash = computeCanonicalTickPlanHash({
+      routerActions: [action as never],
+      harnessActions: [],
+    })!;
+    archivePlan(stateDir, planHash, action);
+
+    // The MCP `apply_plan` surface signs receipts without `removedModels`, so
+    // such a removal carries no C48 settlement evidence at all.
+    appendApplyReceipt(stateDir, {
+      target: TARGET,
+      appliedAtLevel: 'auto-safe',
+      authorizedVia: 'approval-token',
+      planHash,
+      appliedAt: APPLIED_AT,
+      preDigest: '3'.repeat(64),
+      postDigest: '4'.repeat(64),
+      snapshotOrBackupRef: `snap-${planHash}`,
+      success: true,
+      readBackVerified: true,
+      readBackLevel: 'full',
+      rolledBack: false,
+    });
+
+    const report = await runPilotReportCommand({
+      stateDir,
+      mode: 'live',
+      falseRemovals: 0,
+      unplannedInterventions: 0,
+      silent: true,
+    });
+
+    expect(report.status).toBe('INCOMPLETE');
+    expect(report.blockingReasons.join('\n')).toMatch(/S9_RECEIPT_SETTLEMENT_EVIDENCE_MISSING/);
+  });
+
   it('reports only the latest receipt failure per logical target while counting rollback evidence per receipt', async () => {
     const stateDir = makeStateDir();
     upsertStandingConsentTarget(stateDir, { target: TARGET, level: 'propose', nowMs: NOW_MS });
@@ -270,12 +311,29 @@ describe('C48/S9 provenance and settlement hardening', () => {
   });
 
   it('rejects isolated-fixture mode outside os.tmpdir()', async () => {
-    const outsideTmp = path.join(process.cwd(), 'c48-provenance-outside-tmp');
-    await expect(runPilotReportCommand({
-      stateDir: outsideTmp,
-      mode: 'isolated-fixture',
-      silent: true,
-    })).rejects.toThrow(/os\.tmpdir\(\)/i);
+    // The checkout may itself live inside os.tmpdir() (scratch clones, temp
+    // workspaces). Point os.tmpdir() at a fresh isolated directory so the
+    // "outside" path below is guaranteed to be outside it on every platform.
+    const canonicalRepo = resolveDeepCanonicalPath(process.cwd());
+    const canonicalTmp = resolveDeepCanonicalPath(os.tmpdir());
+    const repoInsideTmp = isPathInsideDir(canonicalRepo, canonicalTmp);
+    if (repoInsideTmp) {
+      const isolatedTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c48-provenance-tmp-'));
+      tempDirs.push(isolatedTmp);
+      vi.stubEnv('TMPDIR', isolatedTmp);
+      vi.stubEnv('TEMP', isolatedTmp);
+      vi.stubEnv('TMP', isolatedTmp);
+    }
+    try {
+      const outsideTmp = path.join(process.cwd(), 'c48-provenance-outside-tmp');
+      await expect(runPilotReportCommand({
+        stateDir: outsideTmp,
+        mode: 'isolated-fixture',
+        silent: true,
+      })).rejects.toThrow(/os\.tmpdir\(\)/i);
+    } finally {
+      if (repoInsideTmp) vi.unstubAllEnvs();
+    }
   });
 
   it('keeps official research lookup lineage-first when the ledger record id changed on resubmission', async () => {

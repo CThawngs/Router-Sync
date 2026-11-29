@@ -25,6 +25,7 @@ import {
   deriveRemovalSettlementMs,
   COMPLETED_DETECTION_RETENTION_MS,
   MAX_DETECTION_RECORDS,
+  applyHistoryReceiptIsProposalOnly,
   parseRemovalEvidenceTimestamp,
   isPathInsideDir,
   parseTargetScope,
@@ -45,6 +46,7 @@ import { expandTilde } from '../config/loader.js';
 import { RouterSyncConfigSchema, type RouterSyncConfig } from '../config/schema.js';
 import {
   verifyRemovalProvenance,
+  archivedPlanRemovesTarget,
   type PilotArchivedPlanArtifact,
   type PilotProvenanceVerification,
   type PilotReportMode,
@@ -1664,11 +1666,17 @@ export async function runPilotReportCommand(
   const archiveDir = path.join(stateDir, 'plans', 'archive');
   const archivedPlans = new Map<string, PilotArchivedPlanArtifact>();
   const unreadableArchivedPlans = new Map<string, string>();
-  for (const entry of provenanceEntries) {
-    if (archivedPlans.has(entry.planHash) || unreadableArchivedPlans.has(entry.planHash)) continue;
-    const fileName = archiveFileNameForPlanHash(entry.planHash);
+  // Load the archived plan of every receipt that could have applied a removal,
+  // including receipts that carry no settlement evidence at all.
+  const planHashesToLoad = new Set(provenanceEntries.map((entry) => entry.planHash));
+  for (const { receipt } of orderedRelevantReceipts) {
+    if ((receipt.removedModels ?? []).length === 0) planHashesToLoad.add(receipt.planHash);
+  }
+  for (const planHash of planHashesToLoad) {
+    if (archivedPlans.has(planHash) || unreadableArchivedPlans.has(planHash)) continue;
+    const fileName = archiveFileNameForPlanHash(planHash);
     if (fileName === null) {
-      unreadableArchivedPlans.set(entry.planHash, 'plan hash is not a valid archive file name');
+      unreadableArchivedPlans.set(planHash, 'plan hash is not a valid archive file name');
       continue;
     }
     const artifactPath = path.join(archiveDir, fileName);
@@ -1679,7 +1687,7 @@ export async function runPilotReportCommand(
         throw new Error('archived plan must be a JSON object.');
       }
       const artifact = parsed as Record<string, unknown>;
-      archivedPlans.set(entry.planHash, {
+      archivedPlans.set(planHash, {
         planHash: typeof artifact['planHash'] === 'string' ? artifact['planHash'] : undefined,
         planCreatedAt: typeof artifact['planCreatedAt'] === 'string' ? artifact['planCreatedAt'] : undefined,
         routerActions: Array.isArray(artifact['routerActions'])
@@ -1691,10 +1699,28 @@ export async function runPilotReportCommand(
       });
     } catch (err) {
       unreadableArchivedPlans.set(
-        entry.planHash,
+        planHash,
         err instanceof Error ? err.message : String(err)
       );
     }
+  }
+
+  // A receipt that applied a removal but carries no settlement evidence cannot
+  // satisfy the C48 settlement proof. The MCP `apply_plan` surface signs
+  // receipts without `removedModels`; such a removal is invisible to the
+  // settlement accounting, so the sign-off stays INCOMPLETE (missing proof)
+  // instead of silently passing.
+  for (const { receipt } of orderedRelevantReceipts) {
+    if (applyHistoryReceiptIsProposalOnly(receipt)) continue;
+    if (!receipt.success || receipt.rolledBack) continue;
+    if ((receipt.removedModels ?? []).length > 0) continue;
+    const artifact = archivedPlans.get(receipt.planHash);
+    if (!artifact) continue;
+    if (!archivedPlanRemovesTarget(artifact, receipt.target, routerAliases)) continue;
+    incompleteReasons.push(
+      `S9_RECEIPT_SETTLEMENT_EVIDENCE_MISSING: receipt ${receipt.receiptId} applied a removal for ` +
+      `${receipt.target} without C48 settlement evidence (removedModels).`
+    );
   }
 
   const provenanceVerification: PilotProvenanceVerification = verifyRemovalProvenance({

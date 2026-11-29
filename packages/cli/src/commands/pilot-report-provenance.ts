@@ -203,6 +203,30 @@ function findOfficialDetection(
 }
 
 /**
+ * Does the archived plan remove a model for the given target?
+ *
+ * The sign-off uses this to detect receipts that applied a removal without
+ * carrying the C48 settlement evidence. The MCP `apply_plan` surface signs
+ * receipts without `removedModels`, so such a removal would otherwise be
+ * invisible to the settlement accounting.
+ */
+export function archivedPlanRemovesTarget(
+  artifact: PilotArchivedPlanArtifact,
+  target: string,
+  routerTargetAliases: ReadonlySet<string> | undefined
+): boolean {
+  const actions = [
+    ...(artifact.routerActions ?? []),
+    ...(artifact.harnessActions ?? []),
+  ];
+  return actions.some(
+    (action) =>
+      readStringField(action, 'action') === 'REMOVE_MODEL' &&
+      matchesTargetScope(action, target, routerTargetAliases)
+  );
+}
+
+/**
  * Verify the receipt -> plan -> action -> detection -> research-ledger chain.
  *
  * The function is pure and read-only: it never mutates state and never throws

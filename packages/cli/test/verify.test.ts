@@ -454,6 +454,34 @@ describe('Round C4c1 Verification Engine & Wire-Up', () => {
       }
     });
 
+    it.skipIf(process.platform === 'linux')(
+      'research submit rejects a case-variant path to the research evidence ledger',
+      async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-research-ledger-case-'));
+        const ledgerPath = path.join(tmpDir, 'research-evidence.json');
+        const caseVariantPath = path.join(tmpDir, 'RESEARCH-EVIDENCE.JSON');
+        fs.writeFileSync(
+          ledgerPath,
+          JSON.stringify({
+            id: 'test-provider/test-model',
+            conclusion: 'test',
+            url: 'https://official-docs.example.com/deprecations',
+          }),
+          'utf8'
+        );
+
+        try {
+          await expect(
+            runResearchCommand({ subcommand: 'submit', file: caseVariantPath, stateDir: tmpDir })
+          ).rejects.toThrow(/must not be the research evidence ledger/);
+          // The ledger bytes must stay untouched by the rejected submission.
+          expect(fs.readFileSync(ledgerPath, 'utf8')).not.toContain('"untrusted"');
+        } finally {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }
+    );
+
     it('research submit rejects invalid schema with missing URL or ID', async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-research-bad-'));
       const testJson = path.join(tmpDir, 'bad.json');
