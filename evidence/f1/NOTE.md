@@ -53,12 +53,12 @@ Keep the read-only cadence running. Tier-1 promotion requires three consecutive 
 
 ## C53 addendum — ground-truth audit, `RS-FIELD-04` closure, offline replay, clean baseline, and daily coverage
 
-- **G1 ground-truth audit & mandatory verdict (`có gỡ nhầm, đã mở vé`):**
+- **G1 ground-truth audit & mandatory verdict (`có báo vắng nhầm, chưa có model nào bị gỡ`):**
   - QA independent random sample (`>= 30%`, `seed = 20261129`) verified `19/19 = 100%` agreement with Data-AI.
   - Group 1 (`COMBO_MODEL_MISSING_FROM_CATALOGS`, strict combo safety): `2` `CHET_THAT`, `16` `CON_SONG_BAO_DONG_GIA`, `0` `KHONG_XAC_MINH_DUOC` -> precision `11.11% (2/18)` (step-level `64.44% [29/45]`; unique models `80.00% [4/5]`).
   - Group 2 (`PROVIDER_ERROR_OR_UNVERIFIABLE_HIGH`): `0 / 0 / 16` -> `N/A (0/0)` (`KHONG_XAC_MINH_DUOC` reported separately).
   - Group 3 (`ABSENT` inside combos, `15` unique models): `12` `CHET_THAT`, `3` `CON_SONG_BAO_DONG_GIA`, `0` `KHONG_XAC_MINH_DUOC` -> `80.00% (12/15)`; overall deduplicated (`31` items): `80.00% (12/15)`.
-  - **Escalation & Wave 3 Closure of `RS-FIELD-04` (HIGH):** Provider `P09` returned live model IDs prefixed with `^models/`, causing `3` live combo-referenced models (`M02, M03, M04`) to register as `ABSENT` and contaminating `16/18` combo anomalies (`C01..C16`) -> verdict **`có gỡ nhầm, đã mở vé`**.
+  - **Escalation & Wave 3 Closure of `RS-FIELD-04` (HIGH):** Provider `P09` returned live model IDs prefixed with `^models/`, causing `3` live combo-referenced models (`M02, M03, M04`) to register as `ABSENT` and contaminating `16/18` combo anomalies (`C01..C16`) -> verdict **`có báo vắng nhầm, chưa có model nào bị gỡ`**.
   - **PR #92 (`fix/c53-rs-field-04-models-prefix`):** Final PR HEAD `2220db0a24dad43813e643bebc155691dfacb716` passed QA (`108/108` test files, `1055/1055` tests, `4/4` adversarial mutations killed, `4/4` repo guards `0`), CTO `APPROVE`, PR CI `18/18 PASS`. Post-fix offline replay verified `CON_SONG_BAO_DONG_GIA = 0`, `missingStepOccurrences: 45 -> 29`, `PRESENT: 1274 -> 1310`, `UNVERIFIABLE: 906 -> 906`, `ABSENT: 117 -> 81`, `inCombos: 15 -> 12` (`networkCalls = 0`, `routersyncWrites = 0`). Squash-merged to `main` at `2026-11-29T10:51:53Z` (`17:51:53 giờ Việt Nam (UTC+7)`), merge SHA `855fce0bb69b48d459fe14658a5ddc5d43107308`; `main` CI Run `46254391552`: `completed / success` (`attempt: 1`).
   - **PR #93 (`docs/c53-g2-field-findings`, `FIELD-FINDINGS.md`):** QA `PASS` + CTO `APPROVE`, HEAD `f2da0bc3992ad7dbf04c3be0698ada6e61c94225`, PR CI Run `46254461721` `completed / success` (`attempt: 1`). Squash-merged to `main` at `2026-11-29T11:15:33Z` (`18:15:33 giờ Việt Nam (UTC+7)`), merge SHA `c1a548939c048ddaf32c631c21dd0fd43688a162`; `main` CI Run `46256347831`: `completed / success` (`attempt: 1`, verified at `2026-11-29T11:30:33Z` / `18:30:33 giờ Việt Nam (UTC+7)`).
 - **G2 offline replay (`0` network calls, `0` state writes) & 16-provider cause split:**
@@ -70,3 +70,11 @@ Keep the read-only cadence running. Tier-1 promotion requires three consecutive 
   - Verified read-only snapshot at `2026-11-29T11:15:44Z` (`18:15:44 giờ Việt Nam (UTC+7)`): live checkout untouched at `main @ e2429591123b1bd41697fffaba23bda856893b3b` (`git status` clean); `56` post-cutover ticks (`15:45:47.668Z` -> `11:06:25.856Z` / `18:06:25 giờ Việt Nam (UTC+7)`), `19.34h` tick span / `19.50h` wall-clock (~`4.50h` remaining to `>= 24h`); `56/56` ticks hold `mode = observe`, `tokens = 0`, `paidRequests = 0`, `llmCalls = 0`, `applies = 0` (`apply-history.json` absent).
   - Clean-day counter remains `0/3`; Tier-1 (`Bậc 1`) promotion remains **`BLOCKED`**.
   - Pure daily coverage counts added to `REPORT.md` Section 11 with zero added policy thresholds; `9/10` files in `evidence/f1/` preserved (`records.jsonl` and all `6` capture logs untouched).
+
+## C54 addendum — cutover, wording, precision unit, clean-day reset
+
+- Live observe was cut over to `c1a5489` at `2026-11-29T16:44:05.660Z` (`23:44:05 giờ Việt Nam (UTC+7)`); the `e242959` window is the pre-fix ("trước sửa") comparator and **not** a clean day. Counter reset to `0/3` from cutover; first full clean day is `2026-11-30 giờ Việt Nam (UTC+7)`. Last old-build tick: `2026-11-29T16:42:52.062Z`.
+- Verdict wording corrected to `có báo vắng nhầm, chưa có model nào bị gỡ` — `observe` mode, `applies = 0`, no model removed.
+- Primary precision figure is unique-model `80.00% (12/15)`; combo-level `11.11% (2/18)` is the affected-combo radius (`16/18` combos), reported separately.
+- Daily coverage table gained two columns: verification-status changes (providers) and ticks actual/expected. Historical rows are `n/a (pre-OP-01)`; the gate PR #94 (`4d4de05`) is pending review/merge.
+- H2 near-match scan: `34` candidate models, `3` hand-checked as two different models, `31` without independent identity evidence → no `RS-FIELD-05`. `UNVERIFIABLE != ABSENT` unchanged. Tier-1 remains `BLOCKED`.
