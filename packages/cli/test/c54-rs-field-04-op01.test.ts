@@ -136,4 +136,83 @@ describe('C54 RS-FIELD-04 / OP-01 verification status change gate', () => {
     const readme = fs.readFileSync(path.join(outDir, 'README.md'), 'utf8');
     expect(readme).toContain('OP-01');
   });
+
+  it('fires OP-01 across frames when a provider flips at the frame boundary (red-first)', () => {
+    const frameA = evaluateProviderVerificationChanges([
+      observation('synth-x', 0, true),
+    ]);
+    expect(frameA.latestStatus['synth-x']).toBe(true);
+    expect(frameA.requiresAbsentCrossCheck).toBe(false);
+
+    // Frame B contains only the verifiable observation. Without the carried
+    // status from frame A this test turns red: the flag would stay false.
+    const frameB = evaluateProviderVerificationChanges(
+      [observation('synth-x', 1, false)],
+      frameA.latestStatus
+    );
+    expect(frameB.providersStatusChanged).toBe(1);
+    expect(frameB.changedProviderIds).toEqual(['synth-x']);
+    expect(frameB.requiresAbsentCrossCheck).toBe(true);
+
+    // Mutation guard: dropping the carried status removes the flag.
+    const withoutCarry = evaluateProviderVerificationChanges([
+      observation('synth-x', 1, false),
+    ]);
+    expect(withoutCarry.requiresAbsentCrossCheck).toBe(false);
+  });
+
+  it('carries verification status through the exported summary into the next frame', async () => {
+    const writeFrame = async (dirName: string, unverifiable: boolean): Promise<void> => {
+      const stateDir = path.join(tmpDir, `state-${dirName}`);
+      const outDir = path.join(tmpDir, dirName);
+      fs.mkdirSync(stateDir, { recursive: true });
+      const timestamp = '2026-11-29T05:00:00.000Z';
+      const telemetry = {
+        startedAt: timestamp,
+        providers: [
+          {
+            providerId: 'synth-y',
+            scanned: true,
+            ok: !unverifiable,
+            status: unverifiable ? 0 : 200,
+            label: unverifiable ? 'UNVERIFIABLE' : 'OK',
+            unverifiable,
+            scannedModels: unverifiable ? null : ['synth-model-y'],
+            routerModels: null,
+          },
+        ],
+      };
+      fs.writeFileSync(
+        path.join(stateDir, 'tick.log'),
+        `${timestamp} mode=observe field_telemetry=${JSON.stringify(telemetry)}\n`,
+        'utf8'
+      );
+      await runFieldReportCommand({
+        out: outDir,
+        stateDir,
+        env: {},
+        nowMs: Date.parse('2026-11-29T06:00:00.000Z'),
+        silent: true,
+      });
+    };
+
+    await writeFrame('frame-a', true);
+    await writeFrame('frame-b', false);
+
+    const summaryB = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, 'frame-b', 'summary.json'), 'utf8')
+    ) as {
+      verificationStatusChanges: {
+        changedProviderIds: string[];
+        requiresAbsentCrossCheck: boolean;
+        latestStatus: Record<string, boolean>;
+      };
+    };
+    expect(summaryB.verificationStatusChanges.changedProviderIds).toEqual(['synth-y']);
+    expect(summaryB.verificationStatusChanges.requiresAbsentCrossCheck).toBe(true);
+    expect(summaryB.verificationStatusChanges.latestStatus['synth-y']).toBe(false);
+
+    const diskFiles = fs.readdirSync(path.join(tmpDir, 'frame-b')).sort();
+    expect(diskFiles.length).toBe(8);
+  });
 });

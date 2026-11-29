@@ -1,7 +1,9 @@
 /**
- * Summarizes provider verification-state transitions within one report window.
+ * Summarizes provider verification-state transitions across report frames.
  * A transition from unverifiable to verifiable invalidates any earlier ABSENT
  * conclusion until it is cross-checked against the raw catalog (OP-01).
+ * priorStatus carries the last known status from the previous frame so a
+ * flip at a frame boundary or during a build cutover still fires the gate.
  */
 
 export interface ProviderVerificationObservation {
@@ -14,10 +16,12 @@ export interface ProviderVerificationChanges {
   providersStatusChanged: number;
   changedProviderIds: string[];
   requiresAbsentCrossCheck: boolean;
+  latestStatus: Record<string, boolean>;
 }
 
 export function evaluateProviderVerificationChanges(
-  observations: readonly ProviderVerificationObservation[]
+  observations: readonly ProviderVerificationObservation[],
+  priorStatus: Readonly<Record<string, boolean>> = {}
 ): ProviderVerificationChanges {
   const ordered = observations
     .map((observation, index) => ({ observation, index }))
@@ -26,6 +30,9 @@ export function evaluateProviderVerificationChanges(
       return timestampOrder !== 0 ? timestampOrder : a.index - b.index;
     });
   const lastStatusByProvider = new Map<string, boolean>();
+  for (const [providerId, unverifiable] of Object.entries(priorStatus)) {
+    if (typeof unverifiable === 'boolean') lastStatusByProvider.set(providerId, unverifiable);
+  }
   const changedProviderIds = new Set<string>();
   let requiresAbsentCrossCheck = false;
 
@@ -39,9 +46,14 @@ export function evaluateProviderVerificationChanges(
   }
 
   const changed = [...changedProviderIds].sort();
+  const latestStatus: Record<string, boolean> = {};
+  for (const [providerId, unverifiable] of lastStatusByProvider) {
+    latestStatus[providerId] = unverifiable;
+  }
   return {
     providersStatusChanged: changed.length,
     changedProviderIds: changed,
     requiresAbsentCrossCheck,
+    latestStatus,
   };
 }

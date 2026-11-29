@@ -71,6 +71,43 @@ export const FIELD_REPORT_BUNDLE_FILES = [
   'README.md',
 ] as const;
 
+/**
+ * OP-01 cross-frame carry. Reads the last frame's verification status from a
+ * sibling report directory's summary.json, so a provider that becomes
+ * verifiable exactly at a frame boundary or build cutover still fires the
+ * gate. No extra bundle file is written: the 8-file ceiling is unchanged.
+ * A missing or unreadable prior frame simply means "no prior status".
+ */
+function readPriorVerificationStatus(outDir: string): Record<string, boolean> {
+  const parent = path.dirname(outDir);
+  const currentName = path.basename(outDir);
+  let siblingNames: string[];
+  try {
+    siblingNames = fs
+      .readdirSync(parent, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name !== currentName)
+      .map((entry) => entry.name)
+      .sort()
+      .reverse();
+  } catch {
+    return {};
+  }
+  for (const name of siblingNames) {
+    const summaryPath = path.join(parent, name, 'summary.json');
+    if (!fs.existsSync(summaryPath)) continue;
+    try {
+      const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8')) as {
+        verificationStatusChanges?: { latestStatus?: Record<string, boolean> };
+      };
+      const latest = summary.verificationStatusChanges?.latestStatus;
+      if (latest && typeof latest === 'object') return latest;
+    } catch {
+      continue;
+    }
+  }
+  return {};
+}
+
 const FORBIDDEN_RUNTIME_FILENAMES = new Set(['bots.json', 'routines.json']);
 const FOLD_PATH_CASE = process.platform === 'win32' || process.platform === 'darwin';
 
@@ -139,6 +176,7 @@ export interface FieldReportSummaryPayload {
   verificationStatusChanges: {
     changedProviderIds: string[];
     requiresAbsentCrossCheck: boolean;
+    latestStatus: Record<string, boolean>;
     note: string | null;
   };
   inboxSummary: {
@@ -1460,6 +1498,7 @@ export async function runFieldReportCommand(
     severityCounts[a.severity] += 1;
   }
 
+  const priorVerificationStatus = readPriorVerificationStatus(outDir);
   const verificationStatusChanges = evaluateProviderVerificationChanges(
     parsedTicks.flatMap((tick) =>
       tick.providers.map((provider) => ({
@@ -1467,7 +1506,8 @@ export async function runFieldReportCommand(
         timestamp: tick.startedAt,
         unverifiable: provider.unverifiable,
       }))
-    )
+    ),
+    priorVerificationStatus
   );
 
   const rawSummary: FieldReportSummaryPayload = {
@@ -1507,6 +1547,7 @@ export async function runFieldReportCommand(
     verificationStatusChanges: {
       changedProviderIds: verificationStatusChanges.changedProviderIds,
       requiresAbsentCrossCheck: verificationStatusChanges.requiresAbsentCrossCheck,
+      latestStatus: verificationStatusChanges.latestStatus,
       note: verificationStatusChanges.requiresAbsentCrossCheck
         ? 'OP-01: cross-check ABSENT models against the raw catalog before accepting this day as clean.'
         : null,
