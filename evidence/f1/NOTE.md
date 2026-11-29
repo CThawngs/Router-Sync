@@ -50,3 +50,23 @@ The clean-day counter was reset to `0/3` at cutover.
 ## Remaining gate
 
 Keep the read-only cadence running. Tier-1 promotion requires three consecutive full clean days while `tokens = 0` and `applies = 0`; no write action is authorised by this evidence package.
+
+## C53 addendum — ground-truth audit, `RS-FIELD-04` closure, offline replay, clean baseline, and daily coverage
+
+- **G1 ground-truth audit & mandatory verdict (`có gỡ nhầm, đã mở vé`):**
+  - QA independent random sample (`>= 30%`, `seed = 20261129`) verified `19/19 = 100%` agreement with Data-AI.
+  - Group 1 (`COMBO_MODEL_MISSING_FROM_CATALOGS`, strict combo safety): `2` `CHET_THAT`, `16` `CON_SONG_BAO_DONG_GIA`, `0` `KHONG_XAC_MINH_DUOC` -> precision `11.11% (2/18)` (step-level `64.44% [29/45]`; unique models `80.00% [4/5]`).
+  - Group 2 (`PROVIDER_ERROR_OR_UNVERIFIABLE_HIGH`): `0 / 0 / 16` -> `N/A (0/0)` (`KHONG_XAC_MINH_DUOC` reported separately).
+  - Group 3 (`ABSENT` inside combos, `15` unique models): `12` `CHET_THAT`, `3` `CON_SONG_BAO_DONG_GIA`, `0` `KHONG_XAC_MINH_DUOC` -> `80.00% (12/15)`; overall deduplicated (`31` items): `80.00% (12/15)`.
+  - **Escalation & Wave 3 Closure of `RS-FIELD-04` (HIGH):** Provider `P09` returned live model IDs prefixed with `^models/`, causing `3` live combo-referenced models (`M02, M03, M04`) to register as `ABSENT` and contaminating `16/18` combo anomalies (`C01..C16`) -> verdict **`có gỡ nhầm, đã mở vé`**.
+  - **PR #92 (`fix/c53-rs-field-04-models-prefix`):** Final PR HEAD `2220db0a24dad43813e643bebc155691dfacb716` passed QA (`108/108` test files, `1055/1055` tests, `4/4` adversarial mutations killed, `4/4` repo guards `0`), CTO `APPROVE`, PR CI `18/18 PASS`. Post-fix offline replay verified `CON_SONG_BAO_DONG_GIA = 0`, `missingStepOccurrences: 45 -> 29`, `PRESENT: 1274 -> 1310`, `UNVERIFIABLE: 906 -> 906`, `ABSENT: 117 -> 81`, `inCombos: 15 -> 12` (`networkCalls = 0`, `routersyncWrites = 0`). Squash-merged to `main` at `2026-11-29T10:51:53Z` (`17:51:53 giờ Việt Nam (UTC+7)`), merge SHA `855fce0bb69b48d459fe14658a5ddc5d43107308`; `main` CI Run `46254391552`: `completed / success` (`attempt: 1`).
+  - **PR #93 (`docs/c53-g2-field-findings`, `FIELD-FINDINGS.md`):** QA `PASS` + CTO `APPROVE`, HEAD `f2da0bc3992ad7dbf04c3be0698ada6e61c94225`, PR CI Run `46254461721` `completed / success` (`attempt: 1`). Squash-merged to `main` at `2026-11-29T11:15:33Z` (`18:15:33 giờ Việt Nam (UTC+7)`), merge SHA `c1a548939c048ddaf32c631c21dd0fd43688a162`; `main` CI Run `46256347831`: `completed / success` (`attempt: 1`, verified at `2026-11-29T11:30:33Z` / `18:30:33 giờ Việt Nam (UTC+7)`).
+- **G2 offline replay (`0` network calls, `0` state writes) & 16-provider cause split:**
+  - Level A (`field-report` on Day-0 tick): identical across `0239c42` and `e242959` (`37` anomalies, `1,720` models).
+  - Level B (`2x2` factorial: `B0=37`, `B1=39`, `B2=32`, `B3=41`): `RS-FIELD-03` cleared `M15` across `16/16` Day-0 combos (`-7` combo anomalies in isolation) while `M01` (`9` combos) had `0` change and is formally reclassified `ROUTERSYNC_BUG (RS-FIELD-03) -> UPSTREAM_PROVIDER_OR_ROUTER`; `RS-FIELD-02` unblocked `4` providers (`20 -> 16`) and unmasked `M04` (`RS-FIELD-04`) plus `M08/M11/M13` (`CHET_THAT`).
+  - 16-provider `UNVERIFIABLE` split (`906` models / `321` in combos): `no list endpoint = 2 (126/46)`, `auth error = 0`, `429 = 0`, `405 = 0`, `prefix missing from registry = 4 true (37/37) [5 raw (41/41)]` (RouterSync data gap), `other = 10 true (743/238) [9 raw (739/234)]`.
+- **G3 clean baseline, live observe-loop status & G4 daily coverage:**
+  - Mixed C52-R2 pre-window is formally retired as a before/after comparator; canonical baselines are Day 0 (`0239c42`, `1` tick) vs `>= 24h` on `e242959` (closes `2026-11-29T15:45:47.668Z` / `22:45:47 giờ Việt Nam (UTC+7)`).
+  - Verified read-only snapshot at `2026-11-29T11:15:44Z` (`18:15:44 giờ Việt Nam (UTC+7)`): live checkout untouched at `main @ e2429591123b1bd41697fffaba23bda856893b3b` (`git status` clean); `56` post-cutover ticks (`15:45:47.668Z` -> `11:06:25.856Z` / `18:06:25 giờ Việt Nam (UTC+7)`), `19.34h` tick span / `19.50h` wall-clock (~`4.50h` remaining to `>= 24h`); `56/56` ticks hold `mode = observe`, `tokens = 0`, `paidRequests = 0`, `llmCalls = 0`, `applies = 0` (`apply-history.json` absent).
+  - Clean-day counter remains `0/3`; Tier-1 (`Bậc 1`) promotion remains **`BLOCKED`**.
+  - Pure daily coverage counts added to `REPORT.md` Section 11 with zero added policy thresholds; `9/10` files in `evidence/f1/` preserved (`records.jsonl` and all `6` capture logs untouched).

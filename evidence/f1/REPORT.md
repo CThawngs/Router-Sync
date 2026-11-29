@@ -140,3 +140,192 @@ Two local test failures are specific to the host environment and are recorded in
 2. Tier-1 promotion remains blocked at `0/3` clean days; three consecutive full clean days are required.
 3. Two host-only test exceptions remain documented and visible.
 4. The evidence branch contains aggregate evidence only and is not a deployment or write-authorisation signal.
+
+---
+
+## 9. C53-G1 & C53-G2 — Ground-Truth Accuracy Audit, `RS-FIELD-04` Escalation & Closure, and Offline Replay
+
+### 9.1 C53-G1 — Item-Level Ground-Truth Accuracy Audit & `RS-FIELD-04`
+
+All target items from the interim post-cutover window (`c52-r2-post`, cross-checked against the `16`-tick post-anchor snapshot) were independently verified using the tiered C53 protocol: **(a)** cached raw provider scan artifacts plus `5` unauthenticated read-only `GET` model-list probes (`0` chat completions), **(b)** official provider model documentation and deprecation changelogs bundled into `1/5` weekly research session (within `maxWeeklyResearchSessions = 5`), and **(c)** read-only router catalog inspection. Live state invariants held throughout: `tokens = 0`, `llmCalls = 0`, `paidRequests = 0`, and `0` writes/locks on `<STATE_DIR>`.
+
+- **Mandatory C53-G1 Verdict:** **`có gỡ nhầm, đã mở vé`** — Ground-truth verification detected `CON_SONG_BAO_DONG_GIA > 0` (`3` live combo-referenced models `M02, M03, M04` on provider `P09` misclassified as `ABSENT`, contaminating `16/18` combo anomalies `C01..C16`), triggering the hard-stop escalation ticket `RS-FIELD-04`. Although `RS-FIELD-04` was subsequently fixed and merged to `main` in PR #92 (Wave 3), live cutover onto the post-fix build has not yet run so the `>= 24h` `e242959` clean baseline stays uncontaminated, and Tier-1 (`Bậc 1`) promotion remains **`BLOCKED`** at `0/3` clean days.
+
+#### 9.1.1 Ground-Truth Precision Summary
+
+Per C53-SPEC, `precision = CHET_THAT / (CHET_THAT + CON_SONG_BAO_DONG_GIA)`; `KHONG_XAC_MINH_DUOC` is reported strictly separately and never merged into numerator or denominator (`0/0` reported as `N/A (0/0)`).
+
+| Evaluation Group / Granularity | Scope Size | `CHET_THAT` | `CON_SONG_BAO_DONG_GIA` | `KHONG_XAC_MINH_DUOC` | Precision |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| **Group 1 — `COMBO_MODEL_MISSING_FROM_CATALOGS` (Strict Combo Safety)** | 18 | 2 | 16 | 0 | **11.11% (2/18)** |
+| *Group 1 — Decomposed Missing-Step Occurrences* | *45* | *29* | *16* | *0* | *64.44% (29/45)* |
+| *Group 1 — Unique Missing `fullStep` Models (`M01, M04, M08, M11, M13`)* | *5* | *4* | *1* | *0* | *80.00% (4/5)* |
+| **Group 2 — `PROVIDER_ERROR_OR_UNVERIFIABLE_HIGH`** | 16 | 0 | 0 | 16 | **N/A (0/0)** |
+| **Group 3 — `ABSENT` Models Inside Combos (`M01..M15`)** | 15 | 12 | 3 | 0 | **80.00% (12/15)** |
+| **Overall — All Evaluated Items (Strict Combo Level)** | 49 | 14 | 19 | 16 | **42.42% (14/33)** |
+| **Overall — Deduplicated (Group 3 Unique Models + Group 2 Providers)** | 31 | 12 | 3 | 16 | **80.00% (12/15)** |
+
+- **Exact Group 1 vs Group 3 set relationship:** The `5` unique missing `fullStep` models surfaced by Group 1 (`M01, M04, M08, M11, M13`) are a strict subset of Group 3's `15` `ABSENT` combo-referenced models (`M01..M15`). Group 1 flags a step only when absent from **both** the raw provider catalog and the router catalog (`!inProv && !inRouter`), whereas Group 3 reflects provider-catalog absence (`!inProv`) across combo steps. The `10` models in `Group 3 \ Group 1` (`M02, M03, M05, M06, M07, M09, M10, M12, M14, M15`) comprise `8` genuinely retired models (`CHET_THAT`) plus `2` live models on `P09` (`M02, M03`, `CON_SONG_BAO_DONG_GIA`) that remained listed in a router static/custom catalog, suppressing `COMBO_MODEL_MISSING_FROM_CATALOGS` while surfacing `PROVIDER_ROUTER_LIST_MISMATCH`.
+- **Group 1 safety breakdown:** `C17` and `C18` (`2/18`) contain only genuinely retired models (`M08, M11` -> `CHET_THAT`). All `16` remaining combos (`C01..C16`) mix genuinely retired steps (`M01` on `C01..C09`, `M13` on `C01..C16`) with live model `M04` (`P09`), causing all `16` combos to fail strict safety (`CON_SONG_BAO_DONG_GIA`).
+- **QA independent random sample re-verification (`>= 30%` audit):** Seeded random sample (`seed = 20261129`) independently re-verified `7/18 (38.9%)` of Group 1, `6/16 (37.5%)` of Group 2, and `6/15 (40.0%)` of Group 3 — total `19/19 (100%)` label agreement with Data-AI.
+
+#### 9.1.2 High-Severity Escalation Ticket — `RS-FIELD-04` & Wave 3 Closure (PR #92, PR #93)
+
+Detection of `CON_SONG_BAO_DONG_GIA > 0` triggered the mandatory C53-SPEC hard stop (**`có gỡ nhầm, đã mở vé`**) and opened high-severity ticket **`RS-FIELD-04`**, which subsequently closed in code via full RACI in Wave 3:
+
+| Field | Value |
+| :--- | :--- |
+| **Ticket ID & Severity** | `RS-FIELD-04` — **HIGH (Tier-1 Promotion Blocker)** |
+| **G1 Verdict & Trigger** | **`có gỡ nhầm, đã mở vé`** — `3` live combo-referenced models on provider `P09` (`M02, M03, M04`) misclassified as `ABSENT` (`CON_SONG_BAO_DONG_GIA`), contaminating `16/18` Group 1 combo anomalies (`C01..C16`) and creating false-removal risk under any future write mode. |
+| **Root Cause** | Provider `P09`'s model-list endpoint returns all `65` live model IDs with a leading `^models/` prefix, whereas combo steps store bare model IDs. Although `packages/cli/src/sync/step-exists.ts` strips `^models/`, live catalog-presence and field-report paths omitted `^models/` normalization: `packages/cli/src/commands/tick.ts`, `packages/cli/src/commands/field-report.ts`, and `packages/cli/src/commands/field-report-anomalies.ts`. |
+| **PR #92 Closure (Code Fix)** | Branch `fix/c53-rs-field-04-models-prefix`, final PR HEAD `2220db0a24dad43813e643bebc155691dfacb716`: QA `PASS` (`108/108` test files, `1055/1055` tests, `4/4` adversarial mutations killed, `4/4` repo guards `0`), CTO `APPROVE`, PR CI `18/18 PASS`. Squash-merged to `main` at `2026-11-29T10:51:53Z` (`17:51:53 giờ Việt Nam (UTC+7)`), merge SHA `855fce0bb69b48d459fe14658a5ddc5d43107308`. `main` CI Run `46254391552`: **`completed / success`**, `attempt: 1`. |
+| **Post-Fix Offline Replay** | `CON_SONG_BAO_DONG_GIA = 0`, `missingStepOccurrences: 45 -> 29`, `PRESENT: 1274 -> 1310`, `UNVERIFIABLE: 906 -> 906`, `ABSENT: 117 -> 81`, `inCombos: 15 -> 12` (`networkCalls = 0`, `routersyncWrites = 0`). |
+| **PR #93 Closure (G2 Field Findings)** | Branch `docs/c53-g2-field-findings` (`FIELD-FINDINGS.md`), final PR HEAD `f2da0bc3992ad7dbf04c3be0698ada6e61c94225`: QA `PASS` + CTO `APPROVE`, PR CI Run `46254461721` `completed / success` (`attempt: 1`). Squash-merged to `main` at `2026-11-29T11:15:33Z` (`18:15:33 giờ Việt Nam (UTC+7)`), merge SHA `c1a548939c048ddaf32c631c21dd0fd43688a162`. `main` CI Run `46256347831`: **`completed / success`**, `attempt: 1`, `headSha: c1a548939c048ddaf32c631c21dd0fd43688a162` (verified at `2026-11-29T11:30:33Z` / `18:30:33 giờ Việt Nam (UTC+7)`). |
+| **Gate Impact** | Code fix is merged and verified on `main`; live checkout intentionally remains at `e2429591123b1bd41697fffaba23bda856893b3b` until the `>= 24h` clean baseline closes. Tier-1 (`Bậc 1`) promotion remains **`BLOCKED`** at `0/3` clean days. |
+
+---
+
+### 9.2 C53-G2 — Deterministic Offline Replay (`0239c42` vs `e242959`) & 16-Provider Cause Split
+
+To isolate the exact per-item impact of `RS-FIELD-02` and `RS-FIELD-03` without network variance, Day 0 (`2026-11-28T10:03:23.648Z`) was replayed deterministically across clean isolated worktrees (`0239c42` vs `e242959`) from an external working directory with all network sockets blocked. Invariants verified: `networkCalls = 0`, `realSocketAttempts = 0`, `routersyncWrites = 0`, `liveRepoWrites = 0`, `tokens = 0`, `paidRequests = 0`, `llmCalls = 0`.
+
+#### 9.2.1 Level A — Recorded Day-0 `field-report` Replay
+
+Replaying `field-report` on an isolated state directory containing only the single Day-0 `tick.log` line produced **byte-identical structural results** across `0239c42` and `e242959`:
+
+- `summary.json`, `anomalies.json`, `providers.json`, and `models.json`: **100% identical** (`0` diffs, `0` network calls).
+- Counts on both builds: `37` anomalies (`20` `PROVIDER_ERROR_OR_UNVERIFIABLE_HIGH`, `1` `PROVIDER_ROUTER_LIST_MISMATCH`, `16` `COMBO_MODEL_MISSING_FROM_CATALOGS`; `0 C / 36 H / 1 W / 0 I`), `25` providers, `1,720` `fullStep` models.
+
+#### 9.2.2 Level B — `2x2` Factorial Offline `tick` + `field-report` Replay
+
+Replaying cached Day-0 inputs with stubbed offline `fetch` (`0` real sockets) reproduced Day 0 with **100% exact parity** on `B0` (`37` anomalies; `1,720 = 721 PRESENT + 994 UNVERIFIABLE + 5 ABSENT [3 in / 2 out]`) and cleanly decomposed `RS-FIELD-02` vs `RS-FIELD-03`:
+
+| Run | Configuration | Total Anomalies | `PROVIDER_ERROR_OR_UNVERIFIABLE_HIGH` | `PROVIDER_ROUTER_LIST_MISMATCH` | `COMBO_MODEL_MISSING_FROM_CATALOGS` | Total `fullStep` Models | `PRESENT` | `UNVERIFIABLE` | `ABSENT` (In / Out Combos) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **`B0`** | `0239c42` baseline (parity verified) | 37 | 20 | 1 | 16 | 1,720 | 721 | 994 | 5 (3 / 2) |
+| **`B1`** | `RS-FIELD-02` only (bundled registry fix) | 39 | 16 | 5 | 18 | 2,197 | 1,274 | 851 | 72 (15 / 57) |
+| **`B2`** | `RS-FIELD-03` only (`readDirectRouterModelsFor` fix) | 32 | 20 | 3 | 9 | 1,820 | 721 | 1,049 | 50 (3 / 47) |
+| **`B3`** | `e242959` combined (`RS-FIELD-02` + `RS-FIELD-03`) | 41 | 16 | 7 | 18 | 2,297 | 1,274 | 906 | 117 (15 / 102) |
+
+- **Isolated `RS-FIELD-03` impact (`P11, P22, P24`):** Cleared `M15` (`P22`) from `COMBO_MODEL_MISSING_FROM_CATALOGS` across `16/16` Day-0 combos (`C01..C16`), reducing combo anomalies in isolation by `-7` (`B0 = 16 -> B2 = 9`), adding `+2` `PROVIDER_ROUTER_LIST_MISMATCH` entries, and surfacing `100` out-of-combo router catalog entries (`55 UNVERIFIABLE`, `45 ABSENT`). By contrast, `M01` (`P01`, `9` combos `C01..C09`) showed **zero state change** across all four factorial runs (`B0 = 9`, `B1 = 9`, `B2 = 9`, `B3 = 9`).
+- **Isolated `RS-FIELD-02` impact (`P05, P07, P09, P10, P12, P14, P21`):** Resolved bundled registry lookup from external `cwd`, unblocking `4` formerly `unknown-prefix` providers (`20 -> 16` `PROVIDER_ERROR_OR_UNVERIFIABLE_HIGH`, while updating error codes on `3` others). Converted `UNVERIFIABLE` models into live scans (`29` in-combo + `47` out-of-combo `UNVERIFIABLE -> PRESENT`; `477` new out-of-combo `PRESENT`; `12` in-combo + `55` out-of-combo `UNVERIFIABLE -> ABSENT`), adding `+4` `PROVIDER_ROUTER_LIST_MISMATCH` entries and unmasking `4` combo-missing models:
+  - `M04` (`P09`, `16` combos `C01..C16`) — **`CON_SONG_BAO_DONG_GIA`** (exposed `RS-FIELD-04` `^models/` bug; subsequently fixed in PR #92);
+  - `M13` (`P21`, `16` combos `C01..C16`), `M08` (`P21`, `2` combos `C17..C18`), `M11` (`P21`, `2` combos `C17..C18`) — all **`CHET_THAT`**, adding `+2` combo anomalies (`C17..C18`, net `16 -> 18`).
+
+#### 9.2.3 Explicit Day-0 Label Correction for `M01` (No Silent Overwrite)
+
+| Field | Value |
+| :--- | :--- |
+| **Old label** | Day-0 `COMBO_MODEL_MISSING_FROM_CATALOGS` occurrence of `M01` (`P01`, `9` combos `C01..C09`) grouped under `ROUTERSYNC_BUG (RS-FIELD-03)`. |
+| **New label** | **`UPSTREAM_PROVIDER_OR_ROUTER`** (`CHET_THAT` — absent from `P01` upstream catalog; `RS-FIELD-03` fixed a real code edge case in `readDirectRouterModelsFor` that cleared `M15` across `16/16` combos, but did not explain `M01`). |
+| **Verifying evidence** | C53-G2 Level B `2x2` deterministic offline replay (`M01` unchanged at `9/9` combos across `B0/B1/B2/B3`, `0` effect from `RS-FIELD-03`) corroborated by C53-G1 ground-truth audit (`M01 = CHET_THAT`). |
+
+- **16-Provider `PROVIDER_ERROR_OR_UNVERIFIABLE_HIGH` Cause Split:** Complete 6-bucket root-cause breakdown for the `16` providers / `906` `UNVERIFIABLE` models / `321` combo-referenced models is presented in **Table 11.2.B** below, distinguishing upstream/local constraints from RouterSync registry data gaps (`4` true providers `P08, P13, P15, P16` / `37` total / `37` in combos; `5` raw `unknown-prefix` incl. locally declared `P25` / `41` total / `41` in combos).
+
+#### 9.2.4 Post-Fix Offline Replay Verification for `RS-FIELD-04` (PR #92)
+
+Replaying the post-cutover dataset offline against PR #92 (`2220db0a24dad43813e643bebc155691dfacb716`, merged to `main` at `855fce0bb69b48d459fe14658a5ddc5d43107308`) with `networkCalls = 0` and `routersyncWrites = 0` confirmed exact removal of the `P09` false-absence bug without disturbing any `UNVERIFIABLE` entry:
+
+| Metric | Pre-Fix (`e242959`) | Post-Fix Offline Replay (PR #92 / `855fce0`) | Delta |
+| :--- | ---: | ---: | ---: |
+| `CON_SONG_BAO_DONG_GIA` | 3 models (`M02, M03, M04`; 16 combos) | **0** | **-3 models (-16 false combo steps)** |
+| `missingStepOccurrences` | 45 | **29** | **-16** |
+| `PRESENT` (`fullStep`) | 1,274 | **1,310** | **+36** |
+| `UNVERIFIABLE` (`fullStep`) | 906 | **906** | **0** |
+| `ABSENT` Total (`fullStep`) | 117 | **81** | **-36** |
+| `ABSENT` Inside Combos (`inCombos`) | 15 | **12** | **-3** |
+
+---
+
+## 10. C53-G3 — Clean Baseline Policy, Historical Window Correction & Live Observe-Loop Status
+
+### 10.1 Explicit Disclosure: Retiring C52-R2 Pre-Window as Before/After Evidence
+
+Historical C52-R2 numbers in Section 4 remain published intact for audit traceability. Per C53-G3, the C52-R2 3-tick pre-cutover window is explicitly reclassified and retired from clean before/after comparison:
+
+| Field | Value |
+| :--- | :--- |
+| **Old label** | C52-R2 3-tick pre-cutover window (`14:57:52.569Z`–`15:29:04.904Z`, `3` ticks, `2,297` `fullStep` models, `47` anomalies: `0 C / 39 H / 7 W / 1 I`) used as "Pre-cutover" comparator against the 3-tick post-cutover window. |
+| **New label** | **Mixed-build transition window (retired as before/after comparator; preserved as cutover transition audit only).** |
+| **Verifying evidence** | Within that 3-tick window, pre ticks 1–2 (`14:57:52.569Z`, `15:13:23.226Z`) ran on `0239c42`, whereas `dist` finished compiling to `e242959` at `15:28:25.000Z` before pre tick 3 (`15:28:54.053Z`). Pre tick 3 therefore executed `e242959` under the legacy loop, resolving four formerly `unknown-prefix` providers inside the pre-window itself (resolving `620` previously `unverifiable` entries into `553` `present` and `67` `absent`). It validates cutover transition stability across the `15:45:47Z` driver switch, not pure `0239c42` vs `e242959` impact. |
+
+### 10.2 Canonical Clean Before / After Baseline Definition & Live Progress
+
+All C53+ before/after comparisons use the following two uncontaminated baselines:
+
+| Role | Window / Anchor (UTC) | Build | Ticks | Elapsed / Span | Status | Write / Cost Invariants |
+| :--- | :--- | :--- | ---: | :--- | :--- | :--- |
+| **Sole Clean "Before" Baseline** | Day 0 (`2026-11-28T10:03:23.648Z` to `10:03:32.155Z`) | `0239c42` | 1 | Single baseline tick (`8.5s`) | **Locked** | `mode = observe`, `tokens = 0`, `paidRequests = 0`, `llmCalls = 0`, `applies = 0` |
+| **Retired Mixed Transition Window** *(reference only)* | C52-R2 Pre (`2026-11-28T14:57:52.569Z` to `15:29:04.904Z`) | `0239c42` (ticks 1–2) + `e242959` (tick 3) | 3 | `31m 12.3s` | **Retired as before/after comparator** | `mode = observe`, `tokens = 0`, `paidRequests = 0`, `llmCalls = 0`, `applies = 0` |
+| **Interim Post-Cutover Snapshot** *(< 24h)* | C52-R2 Post (`2026-11-28T15:45:47.668Z` to `16:16:27.282Z`) | `e242959` | 3 | `30m 39.6s` | **Interim only** (not `>= 24h`) | `mode = observe`, `tokens = 0`, `paidRequests = 0`, `llmCalls = 0`, `applies = 0` |
+| **Live `e242959` Progress (Wave 2B Audit)** | Anchor `15:45:47.668Z` -> `2026-11-29T05:29:33.269Z` *(audit `05:43:50Z`)* | `e242959` | 36 | `13.73h` tick span / `13.97h` wall-clock | **Superseded interim check** (`< 24h`) | `mode = observe`, `tokens = 0`, `paidRequests = 0`, `llmCalls = 0`, `applies = 0` |
+| **Live `e242959` Progress (Wave 3C Snapshot)** | Anchor `15:45:47.668Z` -> `2026-11-29T11:06:25.856Z` (`18:06:25 giờ Việt Nam (UTC+7)`; *verified `11:15:44Z` / `18:15:44 giờ Việt Nam (UTC+7)`*) | `e242959` | **56** | **`19.34h`** tick span / **`19.50h`** wall-clock | **In Progress (`< 24h`)** — ~`4.50h` remaining until `2026-11-29T15:45:47.668Z` (`22:45:47 giờ Việt Nam (UTC+7)`) | `56/56`: `mode = observe`, `tokens = 0`, `paidRequests = 0`, `llmCalls = 0`, `applies = 0` (`apply-history.json` absent) |
+| **Canonical Clean "After" Baseline (`>= 24h`)** | `2026-11-28T15:45:47.668Z` to `>= 2026-11-29T15:45:47.668Z` | `e242959` | `<PENDING_24H_TICKS>` | `>= 24.00h` (target closes `2026-11-29T15:45:47.668Z` / `22:45:47 giờ Việt Nam (UTC+7)`) | **Pending `>= 24h` completion** | `mode = observe`, `tokens = 0`, `paidRequests = 0`, `llmCalls = 0`, `applies = 0` |
+
+- **Observe-loop continuity audit (verified read-only snapshot at `2026-11-29T11:15:44Z` / `18:15:44 giờ Việt Nam (UTC+7)`):**
+  - Live checkout remains intentionally untouched at `main @ e2429591123b1bd41697fffaba23bda856893b3b` (`git status` clean) so the ongoing `>= 24h` `e242959` observation window is not split mid-window.
+  - `56/56` post-cutover ticks (`2026-11-28T15:45:47.668Z` -> `2026-11-29T11:06:25.856Z` / `18:06:25 giờ Việt Nam (UTC+7)`) confirm `mode = observe`, `tokens = 0`, `paidRequests = 0`, `llmCalls = 0`, `applies = 0`, and `apply-history.json` absent.
+  - Elapsed time is `19.34h` tick span / `19.50h` wall-clock (~`4.50h` remaining to `>= 24h` at `2026-11-29T15:45:47.668Z` / `22:45:47 giờ Việt Nam (UTC+7)`); therefore no `>= 24h` "after" verdict is claimed in this snapshot.
+  - Clean-day counter remains **`0/3`** and Tier-1 (`Bậc 1`) promotion remains **`BLOCKED`**.
+  - Operational audit notes retained from Wave 2B (`05:43:50Z` / `12:43:50 giờ Việt Nam (UTC+7)`): Windows scheduled task `RouterSync C51 Observe` runs on 15-minute cadence with `IgnoreNew` overlap guard; no automated `07:00 giờ Việt Nam (UTC+7)` daily export hook exists in the observe-loop runner (daily exports remain operator/milestone-driven); three early interval exceptions (`34.06 min` during scheduled-task cutover, `283.35 min` overnight host sleep + automatic wake recovery, and `18.49 min` slow child tick at `04:59:08.606Z` with clean persistence) were verified; weekly web research budget stands at `1/5` in ISO week `2026-W48`.
+
+---
+
+## 11. C53-G4 — Daily Coverage Table (Pure Counts Only, Zero Added Thresholds)
+
+Per C53 G4, daily observation reports track pure catalogue coverage counts without introducing any new policy threshold, removal rule, or quarantine cut-off. Every row below uses collision-free provider-scoped catalogue entries (`fullStep`).
+
+### 11.1 Overall Model Coverage & Combo Exposure by Window / Day
+
+| Window / Day | Build | Ticks | Total `fullStep` Models | `PRESENT` | `UNVERIFIABLE` (Pure) | `ABSENT` Total | `ABSENT` Inside Combos | `ABSENT` Outside Combos | Transient / Flapping (`present > 0 & absent > 0`) | `MODEL_FLAPPING` Total | `MODEL_FLAPPING` Inside Combos |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Day 0 Clean "Before"** (`bac0-ngay-0`, `2026-11-28T10:03Z`) | `0239c42` | 1 | 1,720 | 721 | 994 | 5 | 3 | 2 | 0 | 0 | 0 |
+| **Interim Post-Cutover** (`c52-r2-post`, `15:45Z`–`16:16Z`, `< 24h`) | `e242959` | 3 | 2,312 | 1,274 | 906 | 117 | 15 | 102 | 15 *(0 in combos)* | 15 | 0 |
+| **Latest QA-Verified Post Snapshot** *(`15:45Z`–`00:22Z`, `8.61h`, `< 24h`)*\*\* | `e242959` | 16 | 2,313 | 1,274 *(1,059 pure)* | 906 | 117 *(114 pure)* | 15 *(14 pure)* | 102 *(100 pure)* | 16 *(0 in combos)* | 16 | 0 |
+| **Post-Fix Offline Replay Preview** *(PR #92 `RS-FIELD-04`, `networkCalls = 0`)* | `855fce0` | Offline | 2,297 | 1,310 | 906 | 81 | 12 | 69 | 0 | 0 | 0 |
+| **Post-Cutover `>= 24h` ("After")** *(closes `2026-11-29T15:45:47Z` / `22:45:47 giờ Việt Nam (UTC+7)`)* | `e242959` | `<TICKS>` | `<TOTAL>` | `<PRESENT>` | `<UNVERIFIABLE>` | `<ABSENT_TOTAL>` | `<ABSENT_IN_COMBO>` | `<ABSENT_OUT_COMBO>` | `<TRANSIENT>` | `<FLAP_TOTAL>` | `<FLAP_IN_COMBO>` |
+| **Clean Day 1** (`2026-11-29 giờ Việt Nam (UTC+7)` — *in progress: `56` post-cutover ticks as of `18:06:25 giờ Việt Nam (UTC+7)`*) | `e242959` | `<TICKS>` | `<TOTAL>` | `<PRESENT>` | `<UNVERIFIABLE>` | `<ABSENT_TOTAL>` | `<ABSENT_IN_COMBO>` | `<ABSENT_OUT_COMBO>` | `<TRANSIENT>` | `<FLAP_TOTAL>` | `<FLAP_IN_COMBO>` |
+| **Clean Day 2** (`2026-11-30 giờ Việt Nam (UTC+7)`) | `e242959` | `<TICKS>` | `<TOTAL>` | `<PRESENT>` | `<UNVERIFIABLE>` | `<ABSENT_TOTAL>` | `<ABSENT_IN_COMBO>` | `<ABSENT_OUT_COMBO>` | `<TRANSIENT>` | `<FLAP_TOTAL>` | `<FLAP_IN_COMBO>` |
+| **Clean Day 3** (`2026-12-01 giờ Việt Nam (UTC+7)`) | `e242959` | `<TICKS>` | `<TOTAL>` | `<PRESENT>` | `<UNVERIFIABLE>` | `<ABSENT_TOTAL>` | `<ABSENT_IN_COMBO>` | `<ABSENT_OUT_COMBO>` | `<TRANSIENT>` | `<FLAP_TOTAL>` | `<FLAP_IN_COMBO>` |
+
+- *Row-sum & multi-tick reconciliation (verified):*
+  - **Day 0:** `721 + 994 + 5 + 0 = 1,720`; `ABSENT` split `3 + 2 = 5`; combo-referenced models = `377` (`12 PRESENT`, `362 UNVERIFIABLE`, `3 ABSENT`, `0` flapping).
+  - **Interim Post-Cutover (`c52-r2-post`):** `1,274 + 906 + 117 + 15 = 2,312`; `ABSENT` split `15 + 102 = 117`; combo-referenced models = `377` (`41 PRESENT`, `321 UNVERIFIABLE`, `15 ABSENT`, `0` flapping).
+  - **\*\*Latest QA-Verified Post Snapshot (`16` ticks, `8.61h`):** Main columns report the definite-scan partition (`1,274 + 906 + 117 + 16 = 2,313`; combo-referenced `377 = 41 PRESENT + 321 UNVERIFIABLE + 15 ABSENT + 0 flapping`). On multi-tick windows, `1` `MIN_INTERVAL_SKIPPED` tick on provider `P22` added `1` transient unverifiable count to `218` models (`215` definite `PRESENT` + `3` definite `ABSENT`, including `M15` in combos); under strict all-ticks purity (`unverifiableCount = 0`), the row reconciles identically as `1,059 pure PRESENT + 906 pure UNVERIFIABLE + 114 pure ABSENT (14 in / 100 out) + 16 flapping + 218 mixed-with-skip = 2,313`.
+  - **Post-Fix Offline Replay Preview (PR #92 / `855fce0`):** `1,310 + 906 + 81 + 0 = 2,297` (`+36 PRESENT`, `-36 ABSENT` including `-3` in combos `M02, M03, M04`, `0` change to `UNVERIFIABLE`, `CON_SONG_BAO_DONG_GIA = 0`).
+
+### 11.2 `UNVERIFIABLE` Breakdown by Cause (Pure Counts Only)
+
+#### A. By Recorded `field-report` Provider Error Code (`models.json` joined to `providers.json`)
+
+| Cause Code | Day 0 (`0239c42`) Models / Providers | Interim Post (`e242959`, 3 ticks) Models / In-Combos / Providers | Latest QA-Verified Post Snapshot (`16` ticks) Models / In-Combos / Providers | Post `>= 24h` Models / Providers | Clean Day 1 Models / Providers |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `key-encrypted` | 487 / 7 | 484 / 99 / 6 | 484 / 99 / 6 | `<M / P>` | `<M / P>` |
+| `SHRINK-GUARD-BLOCKED` | 104 / 1 | 255 / 135 / 3 | 255 / 135 / 3 | `<M / P>` | `<M / P>` |
+| `missing-param` | 88 / 1 | 126 / 46 / 2 | 126 / 46 / 2 | `<M / P>` | `<M / P>` |
+| `unknown-prefix` | 315 / 11 | 41 / 41 / 5 | 41 / 41 / 5 | `<M / P>` | `<M / P>` |
+| **Total `UNVERIFIABLE`** | **994 / 20** | **906 / 321 / 16** | **906 / 321 / 16** | **`<M / P>`** | **`<M / P>`** |
+
+#### B. By C53-G2 Canonical Root-Cause Taxonomy (QA-Verified 16-Provider Split)
+
+| C53 Canonical Root-Cause Bucket | Interim & Latest Post Providers (Total = 16) | Sanitized Provider IDs | `UNVERIFIABLE` Models Total (Total = 906) | `UNVERIFIABLE` Models Inside Combos (Total = 321) | Post `>= 24h` Providers / Models | Classification Ownership |
+| :--- | :---: | :--- | ---: | ---: | :---: | :--- |
+| `no list endpoint` | 2 | `P05, P06` | 126 | 46 | `<P / M>` | Upstream / provider capability (`missing-param`) |
+| `auth error` | 0 | — | 0 | 0 | `<P / M>` | Local key / upstream auth |
+| `429` | 0 | — | 0 | 0 | `<P / M>` | Upstream rate limit |
+| `405` | 0 | — | 0 | 0 | `<P / M>` | Upstream HTTP method |
+| `prefix missing from registry` | **4 true** *(5 raw)* | `P08, P13, P15, P16` *(+ `P25` raw)* | **37** *(41 raw)* | **37** *(41 raw)* | `<P / M>` | **RouterSync data gap** (document `<STATE_DIR>/providers.local.yaml` for custom prefixes; propose public aliases in `registry/providers.yaml`) |
+| `other` | **10 true** *(9 raw)* | `P02, P04, P11, P12, P14, P17, P19, P20, P23, P25` *(excl. `P25` raw)* | **743** *(739 raw)* | **238** *(234 raw)* | `<P / M>` | Local encrypted keys (`6` providers: `484` / `99`), shrink-guard protection (`3` providers: `255` / `135`), plus `P25` local declaration without plaintext router row (`1` provider: `4` / `4`) |
+| **Total** | **16** | **16 providers** | **906** | **321** | **`<P / M>`** | — |
+
+- **`P25` true vs raw reconciliation:** Provider `P25` (`4` total / `4` in combos) emitted raw `errorCode = unknown-prefix` in `field-report` (yielding `5` raw `unknown-prefix` providers / `41` total / `41` in combos), but `P25` is already declared in `<STATE_DIR>/providers.local.yaml` and fell into that code path because one local router held no connection row while another held an encrypted row. Under true root cause, `prefix missing from registry` = `4` providers (`37` total / `37` in combos) and `other` = `10` providers (`743` total / `238` in combos); under raw `unknown-prefix` grouping, `prefix missing from registry` = `5` (`41` / `41`) and `other` = `9` (`739` / `234`). Both views reconcile identically to `16` providers / `906` total / `321` in combos.
+
+---
+
+## 12. C53 File Budget & RACI Governance Summary
+
+- **File budget preserved (`9/10` files):** C53 sections were appended additively to `evidence/f1/REPORT.md` and `evidence/f1/NOTE.md`; `records.jsonl` and all `6` C52 `.out.txt`/`.err.txt` capture files remain byte-untouched (`SẠCH: 3 dòng`). Future `>= 24h` or Day 1–3+ capture records will open a new evidence package (`evidence/f2`) to stay strictly within the `<= 10` file ceiling.
+- **Wave 3 RACI closure:**
+  - **PR #92 (`RS-FIELD-04`):** QA `PASS` (`108/108` files, `1055/1055` tests, `4/4` mutations killed, `4/4` guards `0`), CTO `APPROVE`, PR CI `18/18 PASS`, squash-merged to `main` at `855fce0bb69b48d459fe14658a5ddc5d43107308` (`2026-11-29T10:51:53Z` / `17:51:53 giờ Việt Nam (UTC+7)`), `main` CI Run `46254391552` `completed / success` (`attempt: 1`).
+  - **PR #93 (`FIELD-FINDINGS.md`):** QA `PASS`, CTO `APPROVE`, PR CI Run `46254461721` `completed / success` (`attempt: 1`), squash-merged to `main` at `c1a548939c048ddaf32c631c21dd0fd43688a162` (`2026-11-29T11:15:33Z` / `18:15:33 giờ Việt Nam (UTC+7)`), `main` CI Run `46256347831` `completed / success` (`attempt: 1`, verified at `2026-11-29T11:30:33Z` / `18:30:33 giờ Việt Nam (UTC+7)`).
+- **Remaining gates:** Complete the `>= 24h` clean `e242959` baseline (closes `2026-11-29T15:45:47.668Z` / `22:45:47 giờ Việt Nam (UTC+7)`), keep read-only `observe` mode (`tokens = 0`, `applies = 0`), and maintain Tier-1 (`Bậc 1`) as **`BLOCKED`** until `3/3` consecutive full clean days are verified.
