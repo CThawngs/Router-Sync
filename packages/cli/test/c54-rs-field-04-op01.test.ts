@@ -1,0 +1,139 @@
+/**
+ * packages/cli/test/c54-rs-field-04-op01.test.ts
+ *
+ * RS-FIELD-04 / Rule OP-01: a provider that moves from UNVERIFIABLE to a
+ * verifiable status invalidates earlier ABSENT conclusions. The daily
+ * field-report must count providers whose verification status changed and
+ * require an ABSENT cross-check against the raw catalog before the day may
+ * be accepted as clean. Every identifier below is a synthetic fixture.
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runFieldReportCommand } from '../src/commands/field-report.js';
+import { evaluateProviderVerificationChanges } from '../src/sync/provider-verification-status.js';
+
+interface SyntheticObservation {
+  providerId: string;
+  timestamp: string;
+  unverifiable: boolean;
+}
+
+function observation(
+  providerId: string,
+  hour: number,
+  unverifiable: boolean
+): SyntheticObservation {
+  return {
+    providerId,
+    timestamp: `2026-11-29T${String(hour).padStart(2, '0')}:00:00.000Z`,
+    unverifiable,
+  };
+}
+
+describe('C54 RS-FIELD-04 / OP-01 verification status change gate', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c54-op01-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('counts distinct providers that flip verification status and flags a newly verifiable provider', () => {
+    const result = evaluateProviderVerificationChanges([
+      observation('synth-a', 0, true),
+      observation('synth-a', 1, false),
+      observation('synth-b', 0, true),
+      observation('synth-b', 1, true),
+      observation('synth-c', 0, false),
+      observation('synth-c', 1, false),
+      observation('synth-d', 0, false),
+      observation('synth-d', 1, true),
+      observation('synth-e', 0, true),
+    ]);
+
+    expect(result.providersStatusChanged).toBe(2);
+    expect(result.changedProviderIds).toEqual(['synth-a', 'synth-d']);
+    expect(result.requiresAbsentCrossCheck).toBe(true);
+  });
+
+  it('does not demand an ABSENT cross-check when no provider became verifiable', () => {
+    const result = evaluateProviderVerificationChanges([
+      observation('synth-d', 0, false),
+      observation('synth-d', 1, true),
+    ]);
+
+    expect(result.providersStatusChanged).toBe(1);
+    expect(result.requiresAbsentCrossCheck).toBe(false);
+  });
+
+  it('records the daily count and ABSENT cross-check requirement in the field report', async () => {
+    const stateDir = path.join(tmpDir, 'state');
+    const outDir = path.join(tmpDir, 'report');
+    fs.mkdirSync(stateDir, { recursive: true });
+
+    const tickLine = (hour: number, providerId: string, unverifiable: boolean): string => {
+      const timestamp = `2026-11-29T${String(hour).padStart(2, '0')}:00:00.000Z`;
+      const telemetry = {
+        startedAt: timestamp,
+        providers: [
+          {
+            providerId,
+            scanned: true,
+            ok: !unverifiable,
+            status: unverifiable ? 0 : 200,
+            label: unverifiable ? 'UNVERIFIABLE' : 'OK',
+            unverifiable,
+            scannedModels: unverifiable ? null : ['synth-model-x'],
+            routerModels: null,
+          },
+        ],
+      };
+      return `${timestamp} mode=observe field_telemetry=${JSON.stringify(telemetry)}`;
+    };
+
+    fs.writeFileSync(
+      path.join(stateDir, 'tick.log'),
+      [
+        tickLine(0, 'synth-a', true),
+        tickLine(1, 'synth-a', false),
+        tickLine(1, 'synth-b', true),
+        tickLine(2, 'synth-b', true),
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    await runFieldReportCommand({
+      out: outDir,
+      stateDir,
+      env: {},
+      nowMs: Date.parse('2026-11-29T03:00:00.000Z'),
+      silent: true,
+    });
+
+    const summary = JSON.parse(
+      fs.readFileSync(path.join(outDir, 'summary.json'), 'utf8')
+    ) as {
+      counts: { providers_status_changed: number };
+      verificationStatusChanges: {
+        changedProviderIds: string[];
+        requiresAbsentCrossCheck: boolean;
+        note: string | null;
+      };
+    };
+
+    expect(summary.counts.providers_status_changed).toBe(1);
+    expect(summary.verificationStatusChanges.changedProviderIds).toEqual(['synth-a']);
+    expect(summary.verificationStatusChanges.requiresAbsentCrossCheck).toBe(true);
+    expect(summary.verificationStatusChanges.note).toMatch(/ABSENT/);
+
+    const readme = fs.readFileSync(path.join(outDir, 'README.md'), 'utf8');
+    expect(readme).toContain('OP-01');
+  });
+});

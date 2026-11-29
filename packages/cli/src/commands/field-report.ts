@@ -33,6 +33,7 @@ import {
   buildNormalizedModelIdSet,
   catalogContainsModelId,
 } from '../sync/step-exists.js';
+import { evaluateProviderVerificationChanges } from '../sync/provider-verification-status.js';
 import {
   detectFieldAnomalies,
   type FieldAnomalyEntry,
@@ -113,6 +114,7 @@ export interface FieldReportSummaryPayload {
     freezes: number;
     unfreezes: number;
     providers: number;
+    providers_status_changed: number;
     models: number;
   };
   anomalyCount: number;
@@ -133,6 +135,11 @@ export interface FieldReportSummaryPayload {
     consentValid: boolean;
     activeConsentTargets: number;
     latestTickMode: string | null;
+  };
+  verificationStatusChanges: {
+    changedProviderIds: string[];
+    requiresAbsentCrossCheck: boolean;
+    note: string | null;
   };
   inboxSummary: {
     totalItems: number;
@@ -740,6 +747,9 @@ function buildFieldReportReadmeVi(): string {
     '',
     '## Quy trình phân loại',
     'Gửi thư mục này cho nhóm phụ trách theo đúng sổ tay `docs/runbook/FIELD-FINDINGS.md` để `Data-AI` phân loại từng mục trong `anomalies.json`.',
+    '',
+    '## OP-01 verification gate',
+    'If a provider becomes verifiable after being unverifiable, cross-check every ABSENT model for that provider against the raw catalog before accepting the day as clean.',
     '',
   ].join('\n');
 }
@@ -1450,6 +1460,16 @@ export async function runFieldReportCommand(
     severityCounts[a.severity] += 1;
   }
 
+  const verificationStatusChanges = evaluateProviderVerificationChanges(
+    parsedTicks.flatMap((tick) =>
+      tick.providers.map((provider) => ({
+        providerId: provider.providerId,
+        timestamp: tick.startedAt,
+        unverifiable: provider.unverifiable,
+      }))
+    )
+  );
+
   const rawSummary: FieldReportSummaryPayload = {
     schemaVersion: 1,
     generatedAt,
@@ -1466,6 +1486,7 @@ export async function runFieldReportCommand(
       freezes: timeline.filter((e) => e.kind === 'freeze').length,
       unfreezes: timeline.filter((e) => e.kind === 'unfreeze').length,
       providers: providersList.length,
+      providers_status_changed: verificationStatusChanges.providersStatusChanged,
       models: modelsList.length,
     },
     anomalyCount: anomalies.length,
@@ -1482,6 +1503,13 @@ export async function runFieldReportCommand(
       activeConsentTargets: consentState.activeTargets.length,
       latestTickMode:
         parsedTicks.length > 0 ? parsedTicks[parsedTicks.length - 1]!.mode : null,
+    },
+    verificationStatusChanges: {
+      changedProviderIds: verificationStatusChanges.changedProviderIds,
+      requiresAbsentCrossCheck: verificationStatusChanges.requiresAbsentCrossCheck,
+      note: verificationStatusChanges.requiresAbsentCrossCheck
+        ? 'OP-01: cross-check ABSENT models against the raw catalog before accepting this day as clean.'
+        : null,
     },
     inboxSummary: {
       totalItems: filteredInboxItems.length,

@@ -25,6 +25,7 @@ routersync schedule uninstall --state-dir "<STATE_DIR>"
 - **Dữ liệu cần xuất:** Trọn gói `<= 8` tệp `field-report` mỗi ngày (`summary.json`, `timeline.jsonl`, `providers.json`, `models.json`, `anomalies.json`, `resources.json`, `config-shape.json`, `README.md`).
 - **Điều kiện lên bậc:** Tối thiểu `3` ngày liên tiếp lịch `observe` chạy đều, không còn `ROUTERSYNC_BUG` mở (theo `docs/runbook/FIELD-FINDINGS.md`), `tokens = 0`.
 - **Dấu hiệu dừng:** Xuất hiện `MODEL_FLAPPING` dẫn tới đề xuất gỡ sai, `TICK_DURATION_SLOW` lặp lại liên tục, hoặc lỗi cấu hình vòng lặp.
+- **OP-01 verification gate:** If a provider becomes verifiable after an `UNVERIFIABLE` observation, cross-check every `ABSENT` model for that provider against the raw catalog before accepting that day as clean. Do not change any existing threshold.
 - **Quay lại bậc trước:** Chạy `routersync schedule uninstall --state-dir "<STATE_DIR>"` khi tạm dừng/chuyển bậc, giữ nguyên `observe` cho tới khi xử lý dứt điểm bất thường.
 
 ## Bậc 1 — Thí điểm cô lập trên `rs-pilot` (2 ngày)
