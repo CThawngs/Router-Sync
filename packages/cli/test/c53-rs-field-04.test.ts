@@ -1,0 +1,636 @@
+/**
+ * packages/cli/test/c53-rs-field-04.test.ts
+ *
+ * Ticket RS-FIELD-04 (C53):
+ *  - Bidirectional leading `^models/` namespace normalization across:
+ *    1) `resolveCatalogPresence` & `runTickCommand` (`propose` / non-observe absence counting,
+ *       unchanged-catalog shortcut, `prevSet`/`added` transitions, and `REMOVE_MODEL` proposals)
+ *    2) `runFieldReportCommand` (`models.json` present/absent & transition counts)
+ *    3) `detectFieldAnomalies` (`COMBO_MODEL_MISSING_FROM_CATALOGS` & `PROVIDER_ROUTER_LIST_MISMATCH`)
+ *  - Exact parity with `step-exists.ts:24-28`: strips ONLY leading `^models/` notation;
+ *    NEVER strips `:free`, `-free`, `-preview`, date suffixes, or provider prefixes.
+ *  - 100% synthetic identifiers in `os.tmpdir()` with zero network calls.
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openBetterSqlite3 } from '@routersync/core';
+import { runFieldReportCommand } from '../src/commands/field-report.js';
+import { detectFieldAnomalies } from '../src/commands/field-report-anomalies.js';
+import {
+  resolveCatalogPresence,
+  runTickCommand,
+  type ProviderCatalogEntry,
+} from '../src/commands/tick.js';
+
+function makeCatalogEntry(overrides: Partial<ProviderCatalogEntry>): ProviderCatalogEntry {
+  return {
+    prefix: 'synth-prov',
+    router: 'omniroute',
+    hash: 'synth-hash-001',
+    ids: ['models/synth-live-a', 'models/synth-live-b'],
+    absenceCounts: {},
+    consecutiveFailures: 0,
+    backoffUntilMs: 0,
+    lastStatus: 200,
+    lastLabel: 'OK',
+    updatedAt: '2026-11-29T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('C53 RS-FIELD-04: Leading ^models/ namespace normalization', () => {
+  let tmpDir: string;
+  const origEnv = { ...process.env };
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c53-f04-'));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env = { ...origEnv };
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('1. resolveCatalogPresence matches models/<id> <-> <id> in both directions without stripping :free or suffixes', () => {
+    // Forward: catalog stores models/<id>, combo queries bare <id>
+    for (const status of [200, 304, 429] as const) {
+      const entry = makeCatalogEntry({ lastStatus: status });
+      expect(resolveCatalogPresence(entry, 'synth-live-a')).toEqual({
+        l1Exists: true,
+        absenceCount: 0,
+        scanFailed: false,
+      });
+      expect(resolveCatalogPresence(entry, 'models/synth-live-a')).toEqual({
+        l1Exists: true,
+        absenceCount: 0,
+        scanFailed: false,
+      });
+    }
+
+    // Reverse: catalog stores bare <id>, combo queries models/<id>
+    for (const status of [200, 429] as const) {
+      const bareEntry = makeCatalogEntry({
+        ids: ['synth-live-a', 'synth-live-b'],
+        lastStatus: status,
+      });
+      expect(resolveCatalogPresence(bareEntry, 'models/synth-live-a')).toEqual({
+        l1Exists: true,
+        absenceCount: 0,
+        scanFailed: false,
+      });
+    }
+
+    // Dead model remains absent
+    const okEntry = makeCatalogEntry({ lastStatus: 200 });
+    expect(resolveCatalogPresence(okEntry, 'synth-dead-z')).toEqual({
+      l1Exists: false,
+      absenceCount: 1,
+      scanFailed: false,
+    });
+
+    // Variant suffixes (:free, -free, -preview, date) MUST NEVER be stripped
+    expect(resolveCatalogPresence(okEntry, 'synth-live-a:free')).toEqual({
+      l1Exists: false,
+      absenceCount: 1,
+      scanFailed: false,
+    });
+    expect(resolveCatalogPresence(okEntry, 'synth-live-a-free')).toEqual({
+      l1Exists: false,
+      absenceCount: 1,
+      scanFailed: false,
+    });
+    expect(
+      resolveCatalogPresence(
+        makeCatalogEntry({ ids: ['models/synth-live-a:free'] }),
+        'synth-live-a'
+      )
+    ).toEqual({
+      l1Exists: false,
+      absenceCount: 1,
+      scanFailed: false,
+    });
+
+    // Grace-period recorded absence under models/<id> still reports l1Exists: false when queried as bare <id>
+    const graceEntry = makeCatalogEntry({
+      ids: ['models/synth-live-a', 'models/synth-dead-z'],
+      absenceCounts: { 'models/synth-dead-z': 2 },
+    });
+    expect(resolveCatalogPresence(graceEntry, 'synth-dead-z')).toEqual({
+      l1Exists: false,
+      absenceCount: 2,
+      scanFailed: false,
+    });
+  });
+
+  it('2. runTickCommand (propose mode): keeps absenceCounts=0 and emits zero REMOVE_MODEL for live models/<id> <-> <id>, while dead models still increment absenceCounts', async () => {
+    const stateDir = path.join(tmpDir, 'state');
+    const emptyHome = path.join(tmpDir, 'isolated-home');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(emptyHome, { recursive: true });
+
+    const baseMs = Date.parse('2026-11-28T00:00:00.000Z');
+    const freshIso = new Date(baseMs + 48 * 3600 * 1000).toISOString();
+
+    // Pre-seed fresh L2/L3 caches so tick makes zero external L2/L3 HTTP requests
+    fs.writeFileSync(
+      path.join(stateDir, 'l2-cache.json'),
+      JSON.stringify({ version: 1, updatedAt: freshIso, models: {} }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(stateDir, 'l3-cache.json'),
+      JSON.stringify({ version: 1, updatedAt: freshIso, sourceHashes: {}, notices: [] }),
+      'utf8'
+    );
+
+    // Declare synthetic providers + synthetic gateway without single-model GET for deterministic offline check
+    const synthGwDir = path.join(tmpDir, 'synth-cwd');
+    fs.mkdirSync(path.join(synthGwDir, 'registry'), { recursive: true });
+    fs.writeFileSync(
+      path.join(synthGwDir, 'registry', 'providers.yaml'),
+      [
+        'version: 1',
+        'providers:',
+        '  synth-prov: https://synth-prov.example.test/v1',
+        '  synth-bare: https://synth-bare.example.test/v1',
+        'alias: {}',
+        'noKeyPublic: []',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(synthGwDir, 'registry', 'gateways.yaml'),
+      [
+        'gateways:',
+        '  - id: synth-prov',
+        '    name: Synthetic Models-Prefix Gateway',
+        '    hasSingleModelGet: false',
+        '    reason: synthetic test fixture',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(synthGwDir, 'registry', 'sources.yaml'),
+      'sources: []\n',
+      'utf8'
+    );
+
+    const nineDbPath = path.join(tmpDir, 'synth-9router.sqlite');
+    const nineDb = openBetterSqlite3(nineDbPath, { restrictToDir: tmpDir });
+    nineDb.exec(`
+      CREATE TABLE providerConnections (provider TEXT, name TEXT, authType TEXT, isActive INTEGER, data TEXT);
+      CREATE TABLE providerNodes (id TEXT, data TEXT);
+      CREATE TABLE combos (id TEXT PRIMARY KEY, name TEXT, kind TEXT, models TEXT, createdAt TEXT, updatedAt TEXT);
+      CREATE TABLE kv (scope TEXT, key TEXT, value TEXT);
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+    `);
+    nineDb.close();
+
+    const omniDbPath = path.join(tmpDir, 'synth-omni.sqlite');
+    const omniDb = openBetterSqlite3(omniDbPath, { restrictToDir: tmpDir });
+    omniDb.exec(`
+      CREATE TABLE provider_connections (id TEXT PRIMARY KEY, provider TEXT, name TEXT, auth_type TEXT, is_active INTEGER, api_key TEXT, provider_specific_data TEXT);
+      CREATE TABLE provider_nodes (id TEXT PRIMARY KEY, prefix TEXT, base_url TEXT);
+      CREATE TABLE combos (id TEXT PRIMARY KEY, name TEXT UNIQUE, data TEXT, created_at TEXT, updated_at TEXT, sort_order INTEGER, system_message TEXT);
+      CREATE TABLE key_value (namespace, key, value);
+    `);
+
+    omniDb
+      .prepare(
+        'INSERT INTO provider_connections (id, provider, name, auth_type, is_active, api_key, provider_specific_data) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(
+        'conn-synth-prov',
+        'synth-prov',
+        'Synthetic Prefix Provider',
+        'api_key',
+        1,
+        'synth-token-alpha',
+        JSON.stringify({ prefix: 'synth-prov', baseUrl: 'https://synth-prov.example.test/v1' })
+      );
+
+    omniDb
+      .prepare(
+        'INSERT INTO provider_connections (id, provider, name, auth_type, is_active, api_key, provider_specific_data) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(
+        'conn-synth-bare',
+        'synth-bare',
+        'Synthetic Bare Provider',
+        'api_key',
+        1,
+        'synth-token-beta',
+        JSON.stringify({ prefix: 'synth-bare', baseUrl: 'https://synth-bare.example.test/v1' })
+      );
+
+    const padSteps = Array.from({ length: 8 }, (_, idx) => `synth-prov/synth-pad-${idx + 1}`);
+    const comboSteps = [
+      'synth-prov/synth-live-a',
+      'synth-prov/synth-live-b',
+      'synth-prov/synth-dead-z',
+      'synth-bare/models/synth-live-c',
+      ...padSteps,
+    ];
+
+    omniDb
+      .prepare(
+        'INSERT INTO combos (id, name, data, created_at, updated_at, sort_order, system_message) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(
+        'combo-rs04',
+        'synth-combo-rs04',
+        JSON.stringify({
+          models: comboSteps.map((m) => ({ model: m })),
+          strategy: 'priority',
+        }),
+        new Date(baseMs).toISOString(),
+        new Date(baseMs).toISOString(),
+        0,
+        ''
+      );
+    omniDb.close();
+
+    const configPath = path.join(tmpDir, 'routersync-rs04.yaml');
+    fs.writeFileSync(
+      configPath,
+      [
+        'version: 1',
+        'routers:',
+        '  - id: synth-omni',
+        '    adapter: omniroute',
+        '    baseUrl: "http://127.0.0.1:9/v1"',
+        '    db:',
+        `      path: "${omniDbPath.replace(/\\/g, '/')}"`,
+        '    isolated: true',
+        'policy:',
+        '  mode: shadow',
+        '  schedule:',
+        '    sync: "every 15m"',
+        '    health: "every 5m"',
+        'combos:',
+        '  - name: synth-combo-rs04',
+        '    role: coding',
+        '    routers: [synth-omni]',
+        '    size: 12',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    process.env['ROUTERSYNC_STATE_DIR'] = stateDir;
+    process.env['ROUTERSYNC_HOME'] = emptyHome;
+    process.env['ROUTERSYNC_9ROUTER_DB'] = nineDbPath;
+    process.env['ROUTERSYNC_OMNIROUTE_DB'] = omniDbPath;
+    process.env['ROUTERSYNC_PROVIDERS_LOCAL'] = '';
+    vi.spyOn(process, 'cwd').mockReturnValue(synthGwDir);
+
+    let bareReturnsPrefixed = false;
+    const livePrefixedModels = [
+      'models/synth-live-a',
+      'models/synth-live-b',
+      ...Array.from({ length: 8 }, (_, idx) => `models/synth-pad-${idx + 1}`),
+    ];
+
+    const mockFetch: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('synth-prov.example.test')) {
+        return new Response(
+          JSON.stringify({ data: livePrefixedModels.map((id) => ({ id })) }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('synth-bare.example.test')) {
+        const bareModelId = bareReturnsPrefixed ? 'models/synth-live-c' : 'synth-live-c';
+        return new Response(
+          JSON.stringify({ data: [{ id: bareModelId }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected fetch URL in RS-FIELD-04 test: ${url}`);
+    };
+
+    // Run 3 propose ticks spanning 26 hours (>= 3 cycles and >= 24h)
+    for (let cycle = 0; cycle < 3; cycle++) {
+      await runTickCommand({
+        configPath,
+        stateDir,
+        homeDir: emptyHome,
+        mode: 'propose',
+        nowMs: baseMs + cycle * 13 * 3600 * 1000,
+        minScanIntervalMs: 0,
+        fetchFn: mockFetch,
+        env: process.env,
+        json: true,
+      });
+    }
+
+    const catalogAfter3 = JSON.parse(
+      fs.readFileSync(path.join(stateDir, 'tick-catalog.json'), 'utf8')
+    ) as {
+      providers: Record<string, ProviderCatalogEntry>;
+      absenceDetections?: Array<{ provider: string; modelId: string }>;
+    };
+
+    const synthProvEntry = catalogAfter3.providers['synth-prov']!;
+    expect(synthProvEntry).toBeDefined();
+    // Live models with models/ prefix MUST have 0 absenceCounts; ONLY synth-dead-z increments to 3
+    expect(synthProvEntry.absenceCounts['synth-live-a']).toBeUndefined();
+    expect(synthProvEntry.absenceCounts['models/synth-live-a']).toBeUndefined();
+    expect(synthProvEntry.absenceCounts['synth-live-b']).toBeUndefined();
+    expect(synthProvEntry.absenceCounts['synth-dead-z']).toBe(3);
+
+    const synthBareEntry = catalogAfter3.providers['synth-bare']!;
+    expect(synthBareEntry).toBeDefined();
+    // Reverse direction: bare catalog + models/ combo step MUST have 0 absenceCounts
+    expect(synthBareEntry.absenceCounts).toEqual({});
+
+    // Check tick-plan.json & inbox.json: ZERO REMOVE_MODEL for live models, ONLY synth-dead-z eligible
+    const tickPlan = JSON.parse(
+      fs.readFileSync(path.join(stateDir, 'plans', 'tick-plan.json'), 'utf8')
+    ) as {
+      routerActions: Array<{ action: string; provider: string; modelId: string; fullStep: string }>;
+    };
+    const removedSteps = tickPlan.routerActions
+      .filter((a) => a.action === 'REMOVE_MODEL')
+      .map((a) => a.fullStep);
+    expect(removedSteps).not.toContain('synth-prov/synth-live-a');
+    expect(removedSteps).not.toContain('synth-prov/synth-live-b');
+    expect(removedSteps).not.toContain('synth-bare/models/synth-live-c');
+    expect(removedSteps).toEqual(['synth-prov/synth-dead-z']);
+
+    const inbox = JSON.parse(fs.readFileSync(path.join(stateDir, 'inbox.json'), 'utf8')) as {
+      items: Array<{ action?: string; provider?: string; modelId?: string }>;
+    };
+    const removeInboxIds = inbox.items
+      .filter((item) => item.action === 'REMOVE_MODEL')
+      .map((item) => `${item.provider}/${item.modelId}`);
+    expect(removeInboxIds).not.toContain('synth-prov/synth-live-a');
+    expect(removeInboxIds).not.toContain('synth-bare/models/synth-live-c');
+    expect(removeInboxIds).toContain('synth-prov/synth-dead-z');
+
+    // Cycle 4: synth-bare switches from bare 'synth-live-c' to 'models/synth-live-c' -> no spurious added/absent!
+    bareReturnsPrefixed = true;
+    const summary4 = await runTickCommand({
+      configPath,
+      stateDir,
+      homeDir: emptyHome,
+      mode: 'propose',
+      nowMs: baseMs + 39 * 3600 * 1000,
+      minScanIntervalMs: 0,
+      fetchFn: mockFetch,
+      env: process.env,
+      json: true,
+    });
+    const bareSummary4 = summary4.providers.find((p) => p.prefix === 'synth-bare')!;
+    expect(bareSummary4.added).toEqual([]);
+    expect(bareSummary4.graceAbsent).toEqual([]);
+    expect(bareSummary4.deadConfirmed).toEqual([]);
+  });
+
+  it('3. field-report & field-report-anomalies: matches models/<id> <-> <id> without stripping :free and suppresses false missing-catalog / list-mismatch anomalies', async () => {
+    const stateDir = path.join(tmpDir, 'fr-state');
+    const outDir = path.join(tmpDir, 'fr-out');
+    fs.mkdirSync(path.join(stateDir, 'plans'), { recursive: true });
+
+    const configPath = path.join(tmpDir, 'fr-routersync.yaml');
+    fs.writeFileSync(
+      configPath,
+      [
+        'version: 1',
+        'routers:',
+        '  - id: synth-omni',
+        '    adapter: omniroute',
+        '    baseUrl: "http://127.0.0.1:9/v1"',
+        '    isolated: true',
+        'policy:',
+        '  mode: shadow',
+        '  schedule:',
+        '    sync: "every 15m"',
+        '    health: "every 5m"',
+        'combos:',
+        '  - name: synth-combo-clean',
+        '    role: coding',
+        '    routers: [synth-omni]',
+        '    size: 3',
+        '  - name: synth-combo-mixed',
+        '    role: coding',
+        '    routers: [synth-omni]',
+        '    size: 3',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const makeTele = (startedAt: string, endedAt: string, toggleBareNotation: boolean) => ({
+      startedAt,
+      endedAt,
+      durationMs: 120,
+      resources: { rssBytes: 50_000_000, heapUsedBytes: 20_000_000, cpuUserMs: 10, cpuSystemMs: 5 },
+      providers: [
+        {
+          providerId: 'synth-prov',
+          router: 'omniroute',
+          scanned: true,
+          ok: true,
+          status: 200,
+          label: 'OK',
+          errorCode: null,
+          latencyMs: 40,
+          unverifiable: false,
+          scannedModels: toggleBareNotation
+            ? ['synth-live-a', 'models/synth-live-b']
+            : ['models/synth-live-a', 'models/synth-live-b'],
+          routerModels: null,
+        },
+        {
+          providerId: 'synth-bare',
+          router: 'omniroute',
+          scanned: true,
+          ok: true,
+          status: 200,
+          label: 'OK',
+          errorCode: null,
+          latencyMs: 35,
+          unverifiable: false,
+          scannedModels: ['synth-live-c'],
+          routerModels: ['models/synth-live-c'],
+        },
+      ],
+      combos: [
+        {
+          router: 'synth-omni',
+          name: 'synth-combo-clean',
+          models: [
+            'synth-prov/synth-live-a',
+            'synth-prov/synth-live-b',
+            'synth-bare/models/synth-live-c',
+          ],
+        },
+        {
+          router: 'synth-omni',
+          name: 'synth-combo-mixed',
+          models: [
+            'synth-prov/synth-live-a',
+            'synth-prov/synth-dead-z',
+            'synth-prov/synth-live-a:free',
+          ],
+        },
+      ],
+      blockedRemovals: [],
+    });
+
+    const t1 = makeTele('2026-11-29T00:00:00.000Z', '2026-11-29T00:00:00.120Z', false);
+    const t2 = makeTele('2026-11-29T00:15:00.000Z', '2026-11-29T00:15:00.120Z', true);
+
+    fs.writeFileSync(
+      path.join(stateDir, 'tick.log'),
+      [
+        `2026-11-29T00:00:00.000Z mode=observe requests=2 changed=2 unchanged=0 backoff=0 inbox_added=0 paid-requests=0 tokens=0 llm-calls=0 shrink_blocks={} research_queue=0 detection_latency_ms=na field_telemetry=${JSON.stringify(t1)}`,
+        `2026-11-29T00:15:00.000Z mode=observe requests=2 changed=0 unchanged=2 backoff=0 inbox_added=0 paid-requests=0 tokens=0 llm-calls=0 shrink_blocks={} research_queue=0 detection_latency_ms=na field_telemetry=${JSON.stringify(t2)}`,
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    await runFieldReportCommand({
+      out: outDir,
+      stateDir,
+      config: configPath,
+      nowMs: Date.parse('2026-11-29T00:20:00.000Z'),
+      silent: true,
+    });
+
+    const modelsDoc = JSON.parse(fs.readFileSync(path.join(outDir, 'models.json'), 'utf8')) as {
+      models: Array<{
+        fullStep: string;
+        presentCount: number;
+        absentCount: number;
+        transitions: number;
+      }>;
+    };
+    const byStep = new Map(modelsDoc.models.map((m) => [m.fullStep, m]));
+
+    expect(byStep.get('synth-prov/synth-live-a')).toMatchObject({
+      presentCount: 2,
+      absentCount: 0,
+      transitions: 0,
+    });
+    expect(byStep.get('synth-prov/synth-live-b')).toMatchObject({
+      presentCount: 2,
+      absentCount: 0,
+      transitions: 0,
+    });
+    expect(byStep.get('synth-bare/models/synth-live-c')).toMatchObject({
+      presentCount: 2,
+      absentCount: 0,
+      transitions: 0,
+    });
+    expect(byStep.get('synth-prov/synth-dead-z')).toMatchObject({
+      presentCount: 0,
+      absentCount: 2,
+    });
+    // :free MUST NOT be stripped!
+    expect(byStep.get('synth-prov/synth-live-a:free')).toMatchObject({
+      presentCount: 0,
+      absentCount: 2,
+    });
+
+    const anomaliesDoc = JSON.parse(
+      fs.readFileSync(path.join(outDir, 'anomalies.json'), 'utf8')
+    ) as {
+      anomalies: Array<{
+        code: string;
+        subject: string;
+        metrics: Record<string, unknown>;
+      }>;
+    };
+
+    const missingAnoms = anomaliesDoc.anomalies.filter(
+      (a) => a.code === 'COMBO_MODEL_MISSING_FROM_CATALOGS'
+    );
+    expect(missingAnoms.find((a) => a.subject === 'combo:synth-omni/synth-combo-clean')).toBeUndefined();
+
+    const mixedMissing = missingAnoms.find(
+      (a) => a.subject === 'combo:synth-omni/synth-combo-mixed'
+    );
+    expect(mixedMissing).toBeDefined();
+    expect(mixedMissing!.metrics['missingModels']).toEqual([
+      'synth-prov/synth-dead-z',
+      'synth-prov/synth-live-a:free',
+    ]);
+
+    // synth-bare has scannedModels=['synth-live-c'] and routerModels=['models/synth-live-c'] -> 0 mismatch!
+    const mismatches = anomaliesDoc.anomalies.filter(
+      (a) => a.code === 'PROVIDER_ROUTER_LIST_MISMATCH'
+    );
+    expect(mismatches).toEqual([]);
+
+    // Direct detectFieldAnomalies check when providerCatalogIds has models/ and routerModelIds is bare
+    const directMismatches = detectFieldAnomalies({
+      timeline: [
+        {
+          id: 'evt-0001',
+          line: 1,
+          kind: 'tick',
+          startedAt: '2026-11-29T00:00:00.000Z',
+          endedAt: '2026-11-29T00:00:00.100Z',
+          durationMs: 100,
+          mode: 'observe',
+          outcome: 'ok',
+          sourceFile: 'tick.log',
+          metadata: {},
+        },
+      ],
+      providers: [
+        {
+          providerId: 'synth-prov',
+          scanCount: 1,
+          okCount: 1,
+          errorCount: 0,
+          errorCodes: {},
+          latencyMs: { min: 10, p50: 10, p95: 10, max: 10 },
+          unverifiableCount: 0,
+          unverifiableRate: 0,
+          errorRate: 0,
+        },
+      ],
+      models: [],
+      combos: [],
+      providerCatalogIds: {
+        'synth-prov': {
+          ids: ['models/synth-live-a', 'models/synth-upstream-extra'],
+          verified: true,
+          sourceFile: 'tick.log',
+        },
+      },
+      routerModelIds: {
+        'synth-prov': {
+          ids: ['synth-live-a'],
+          sourceFile: 'tick.log',
+        },
+      },
+      shrinkBlocks: [],
+      thresholds: {
+        errorRateThreshold: 0.2,
+        expectedIntervalMs: null,
+        intervalDriftToleranceRatio: 0.5,
+        slowTickMs: 30_000,
+        shrinkCapRatio: 0.1,
+      },
+      windowBounds: { startMs: null, endMs: null },
+    });
+    const provMismatch = directMismatches.find(
+      (a) => a.code === 'PROVIDER_ROUTER_LIST_MISMATCH' && a.subject === 'provider:synth-prov'
+    );
+    expect(provMismatch).toBeDefined();
+    expect(provMismatch!.severity).toBe('info');
+    expect(provMismatch!.metrics['onlyInProviderCount']).toBe(1);
+    expect(provMismatch!.metrics['onlyInRouterCount']).toBe(0);
+  });
+});
