@@ -77,6 +77,11 @@ import {
 } from '../apps/write-adapter.js';
 import { buildViews } from './sync/sync-plan.js';
 import { canonicalPrefix, fetchModelList, type ProviderTarget } from '../sync/providers.js';
+import {
+  buildNormalizedModelIdSet,
+  catalogContainsModelId,
+  stripModelsNamespace,
+} from '../sync/step-exists.js';
 import { isPublicRegistryMissing } from '../registry/bundled.js';
 import {
   computeDetectionLatencyMs,
@@ -221,6 +226,101 @@ export interface TickCatalogState {
  * Models in grace-period absence (`absenceCounts[modelId] > 0`) report `l1Exists: false`
  * with their recorded `absenceCount`.
  */
+function lookupModelRecordValue<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  modelId: string
+): T | undefined {
+  if (!record) return undefined;
+  if (record[modelId] !== undefined) return record[modelId];
+  const bare = stripModelsNamespace(modelId);
+  if (record[bare] !== undefined) return record[bare];
+  const prefixed = `models/${bare}`;
+  if (record[prefixed] !== undefined) return record[prefixed];
+  return undefined;
+}
+
+function hasStepWithModelsNamespace(
+  collection: ReadonlySet<string> | ReadonlyMap<string, unknown>,
+  prefix: string,
+  modelId: string
+): boolean {
+  const bare = stripModelsNamespace(modelId);
+  return (
+    collection.has(`${prefix}/${modelId}`) ||
+    collection.has(`${prefix}/${bare}`) ||
+    collection.has(`${prefix}/models/${bare}`)
+  );
+}
+
+function deleteModelRecordMatching<T>(
+  record: Record<string, T> | undefined,
+  modelId: string,
+  predicate?: (value: T) => boolean
+): boolean {
+  if (!record) return false;
+  const bare = stripModelsNamespace(modelId);
+  let deleted = false;
+  for (const key of Object.keys(record)) {
+    if (key === modelId || stripModelsNamespace(key) === bare) {
+      if (!predicate || predicate(record[key]!)) {
+        delete record[key];
+        deleted = true;
+      }
+    }
+  }
+  return deleted;
+}
+
+function splitStepNormalized(
+  fullStep: string
+): { prefix: string; modelId: string; bareModelId: string } | null {
+  const slash = fullStep.indexOf('/');
+  if (slash <= 0 || slash >= fullStep.length - 1) return null;
+  const prefix = fullStep.slice(0, slash);
+  const modelId = fullStep.slice(slash + 1);
+  return { prefix, modelId, bareModelId: stripModelsNamespace(modelId) };
+}
+
+function sameNormalizedFullStep(stepA: string, stepB: string): boolean {
+  if (stepA === stepB) return true;
+  const parsedA = splitStepNormalized(stepA);
+  const parsedB = splitStepNormalized(stepB);
+  if (!parsedA || !parsedB) return false;
+  return parsedA.prefix === parsedB.prefix && parsedA.bareModelId === parsedB.bareModelId;
+}
+
+function hasLiveCatalogMember(
+  providerEntry: Pick<ProviderCatalogEntry, 'ids' | 'absenceCounts'> | undefined,
+  modelId: string
+): boolean {
+  if (!providerEntry || !Array.isArray(providerEntry.ids)) return false;
+  const bare = stripModelsNamespace(modelId);
+  for (const rawId of providerEntry.ids) {
+    if (
+      (rawId === modelId || stripModelsNamespace(rawId) === bare) &&
+      (providerEntry.absenceCounts?.[rawId] ?? 0) === 0
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getTargetsForStepNormalized(
+  targetsByStep: ReadonlyMap<string, Set<string>>,
+  prefix: string,
+  modelId: string
+): Set<string> | undefined {
+  const bare = stripModelsNamespace(modelId);
+  const merged = new Set<string>();
+  for (const key of [`${prefix}/${modelId}`, `${prefix}/${bare}`, `${prefix}/models/${bare}`]) {
+    for (const tgt of targetsByStep.get(key) ?? []) {
+      merged.add(tgt);
+    }
+  }
+  return merged.size > 0 ? merged : undefined;
+}
+
 export function resolveCatalogPresence(
   providerEntry: ProviderCatalogEntry | undefined,
   modelId: string
@@ -229,8 +329,10 @@ export function resolveCatalogPresence(
     return { l1Exists: false, absenceCount: 0, scanFailed: true };
   }
   if (providerEntry.lastStatus === 429) {
-    const recordedAbsence = providerEntry.absenceCounts[modelId] ?? 0;
-    const l1Exists = recordedAbsence === 0 && providerEntry.ids.includes(modelId);
+    const l1Exists = hasLiveCatalogMember(providerEntry, modelId);
+    const recordedAbsence = l1Exists
+      ? 0
+      : (lookupModelRecordValue(providerEntry.absenceCounts, modelId) ?? 0);
     return {
       l1Exists,
       absenceCount: recordedAbsence,
@@ -249,8 +351,10 @@ export function resolveCatalogPresence(
   if (scanFailed) {
     return { l1Exists: false, absenceCount: 0, scanFailed: true };
   }
-  const recordedAbsence = providerEntry.absenceCounts[modelId] ?? 0;
-  const l1Exists = recordedAbsence === 0 && providerEntry.ids.includes(modelId);
+  const l1Exists = hasLiveCatalogMember(providerEntry, modelId);
+  const recordedAbsence = l1Exists
+    ? 0
+    : (lookupModelRecordValue(providerEntry.absenceCounts, modelId) ?? 0);
   return {
     l1Exists,
     absenceCount: recordedAbsence > 0 ? recordedAbsence : l1Exists ? 0 : 1,
@@ -1070,6 +1174,50 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     const completedAt = (episode: DetectionLifecycle): string | undefined =>
       episode.removedAt ?? episode.recoveredAt ?? episode.withdrawnAt ?? episode.supersededAt ?? episode.abandonedAt;
     let completionChanged = false;
+    // RS-FIELD-04: Self-heal pre-upgrade split-brain catalog state where a model is live in
+    // entry.ids (own raw key absenceCounts === 0) while a namespace-mismatched stale key exists
+    // in absenceCounts / firstAbsentAt / pendingEpisodes, without touching real grace-absent ids.
+    for (const [provKey, entry] of Object.entries(catalogState.providers)) {
+      const liveBareIds = new Set<string>();
+      for (const rawId of entry.ids ?? []) {
+        if ((entry.absenceCounts?.[rawId] ?? 0) === 0) {
+          liveBareIds.add(stripModelsNamespace(rawId));
+        }
+      }
+      if (liveBareIds.size === 0) continue;
+      for (const key of Object.keys(entry.absenceCounts ?? {})) {
+        if (liveBareIds.has(stripModelsNamespace(key))) {
+          delete entry.absenceCounts[key];
+          completionChanged = true;
+        }
+      }
+      if (entry.firstAbsentAt) {
+        for (const key of Object.keys(entry.firstAbsentAt)) {
+          if (liveBareIds.has(stripModelsNamespace(key))) {
+            delete entry.firstAbsentAt[key];
+            completionChanged = true;
+          }
+        }
+      }
+      if (entry.pendingEpisodes) {
+        for (const key of Object.keys(entry.pendingEpisodes)) {
+          if (liveBareIds.has(stripModelsNamespace(key))) {
+            delete entry.pendingEpisodes[key];
+            completionChanged = true;
+          }
+        }
+      }
+      for (const ep of absenceDetections) {
+        if (
+          (ep.provider === provKey || ep.provider === entry.prefix) &&
+          liveBareIds.has(stripModelsNamespace(ep.modelId)) &&
+          completedAt(ep) === undefined
+        ) {
+          ep.recoveredAt = nowIso;
+          completionChanged = true;
+        }
+      }
+    }
     const episodeMatchesOfficialProof = (
       record: OfficialNoticeDetectionRecord,
       evId: string | undefined,
@@ -1085,17 +1233,30 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       episode: ModelPendingRecord | OfficialNoticeDetectionRecord
     ): boolean =>
       (cand.removedModels ?? []).some((rm) => {
-        if (rm.provider !== episode.provider || rm.modelId !== episode.modelId) return false;
+        if (
+          rm.provider !== episode.provider ||
+          stripModelsNamespace(rm.modelId) !== stripModelsNamespace(episode.modelId)
+        ) {
+          return false;
+        }
         if ('recordKey' in episode) {
           return episodeMatchesOfficialProof(episode, rm.detectionEvidenceId, rm.detectionEpisodeId);
         }
         return rm.detectionEpisodeId === episode.episodeId;
       });
+    const getEpisodeListedTargets = (
+      episode: ModelPendingRecord | OfficialNoticeDetectionRecord
+    ): Set<string> | undefined => {
+      const parsed = splitStepNormalized(episode.fullStep);
+      return parsed
+        ? getTargetsForStepNormalized(targetsByStep, parsed.prefix, parsed.modelId)
+        : getTargetsForStepNormalized(targetsByStep, episode.provider, episode.modelId);
+    };
     const isTargetGroupVerifiedAbsentLive = (
       aliasSet: ReadonlySet<string>,
       episode: ModelPendingRecord | OfficialNoticeDetectionRecord
     ): boolean => {
-      const listedTargets = targetsByStep.get(episode.fullStep);
+      const listedTargets = getEpisodeListedTargets(episode);
       for (const a of aliasSet) {
         if (listedTargets?.has(a)) return false;
       }
@@ -1111,7 +1272,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             .map((r) => `router:${r}/${combo.name}`);
           return (
             comboAliases.some((ref) => aliasSet.has(ref)) &&
-            !combo.models.includes(episode.fullStep)
+            !combo.models.some((m) => sameNormalizedFullStep(m, episode.fullStep))
           );
         });
       }
@@ -1128,7 +1289,10 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         );
         if (hasUnverifiableOrProxy) return false;
         const provModels = ht.providers.find((p) => p.providerId === episode.provider)?.models ?? [];
-        return !provModels.includes(episode.modelId) && !provModels.includes(episode.fullStep);
+        const epBareModelId = stripModelsNamespace(episode.modelId);
+        return !provModels.some(
+          (m) => stripModelsNamespace(m) === epBareModelId || sameNormalizedFullStep(m, episode.fullStep)
+        );
       }
       return false;
     };
@@ -1159,7 +1323,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         }
         if (latestActiveIdx >= 0 && latestActiveIdx > latestRolledBackIdx) {
           if (optionsForSettle.checkLiveContradiction) {
-            const listedTargets = targetsByStep.get(episode.fullStep);
+            const listedTargets = getEpisodeListedTargets(episode);
             for (const a of aliasSet) {
               if (listedTargets?.has(a)) return false;
             }
@@ -1185,7 +1349,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           ? officialNoticeDetections.find(
               (record) =>
                 record.provider === model.provider &&
-                record.modelId === model.modelId &&
+                stripModelsNamespace(record.modelId) === stripModelsNamespace(model.modelId) &&
                 episodeMatchesOfficialProof(record, model.detectionEvidenceId, model.detectionEpisodeId)
             )
           : absenceDetections.find((record) => record.episodeId === model.detectionEpisodeId);
@@ -1198,9 +1362,11 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           episode.removedAt = removedAt;
           const provEntry = catalogState.providers[model.provider];
           const epId = 'episodeId' in episode ? episode.episodeId : model.detectionEpisodeId;
-          if (provEntry?.pendingEpisodes && provEntry.pendingEpisodes[model.modelId] === epId) {
-            delete provEntry.pendingEpisodes[model.modelId];
-          }
+          deleteModelRecordMatching(
+            provEntry?.pendingEpisodes,
+            model.modelId,
+            epId !== undefined ? (val) => val === epId : undefined
+          );
           completionChanged = true;
         }
       }
@@ -1242,9 +1408,11 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             episode.removedAt = nowIso;
             if ('episodeId' in episode) {
               const provEntry = catalogState.providers[episode.provider];
-              if (provEntry?.pendingEpisodes?.[episode.modelId] === episode.episodeId) {
-                delete provEntry.pendingEpisodes[episode.modelId];
-              }
+              deleteModelRecordMatching(
+                provEntry?.pendingEpisodes,
+                episode.modelId,
+                (val) => val === episode.episodeId
+              );
             }
             completionChanged = true;
           }
@@ -1550,7 +1718,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           errorCode: null,
           latencyMs: scanLatencyMs,
           unverifiable: false,
-          scannedModels: (prev!.ids ?? []).filter((id) => (prev!.absenceCounts?.[id] ?? 0) === 0),
+          scannedModels: (prev!.ids ?? []).filter(
+            (id) => (prev!.absenceCounts?.[id] ?? 0) === 0
+          ),
           routerModels: readDirectRouterModelsFor(t.router, t.prefix, t.id),
         });
         providerSummaries.push({
@@ -1581,9 +1751,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         effectiveMode !== 'observe'
           ? [...(configuredTargetModelsByPrefix.get(t.prefix) ?? [])]
           : [];
-      const fetchedSetForShortcut = new Set(fetchedIds);
+      const fetchedSetForShortcut = buildNormalizedModelIdSet(fetchedIds);
       const hasMissingConfiguredTarget = configuredIdsForPrefix.some(
-        (id) => !fetchedSetForShortcut.has(id)
+        (id) => !catalogContainsModelId(fetchedSetForShortcut, id)
       );
 
       if (
@@ -1699,9 +1869,12 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       }
 
       qualifyingScanStarts.set(t.prefix, scanStartedAtMs);
-      const prevSet = new Set(prevIds);
-      const nextSet = new Set(fetchedIds);
-      const added = prevIds.length > 0 ? fetchedIds.filter((id) => !prevSet.has(id)) : [];
+      const prevSet = buildNormalizedModelIdSet(prevIds);
+      const nextSet = buildNormalizedModelIdSet(fetchedIds);
+      const added =
+        prevIds.length > 0
+          ? fetchedIds.filter((id) => !catalogContainsModelId(prevSet, id))
+          : [];
       addedByPrefix.set(t.prefix, new Set(added));
       const nextAbsence: Record<string, number> = {};
       const nextFirstAbsentAt: Record<string, string> = { ...(prev?.firstAbsentAt ?? {}) };
@@ -1710,7 +1883,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         const openEp = absenceDetections.find(
           (ep) =>
             ep.provider === t.prefix &&
-            ep.modelId === pendModelId &&
+            stripModelsNamespace(ep.modelId) === stripModelsNamespace(pendModelId) &&
             ep.episodeId === pendEpId &&
             completedAt(ep) === undefined
         );
@@ -1722,41 +1895,67 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       const deadConfirmed: string[] = [];
       const newlyPendingIds: string[] = [];
 
-      const candidatesToCheck = new Set<string>([
+      const candidatesToCheck = new Set<string>();
+      const seenCandidateBareIds = new Set<string>();
+      for (const candidateId of [
         ...prevIds,
         ...Object.keys(prev?.absenceCounts ?? {}),
         ...configuredIdsForPrefix,
-      ]);
+      ]) {
+        const bareCandidate = stripModelsNamespace(candidateId);
+        if (seenCandidateBareIds.has(bareCandidate)) continue;
+        seenCandidateBareIds.add(bareCandidate);
+        candidatesToCheck.add(candidateId);
+      }
 
       for (const id of candidatesToCheck) {
-        if (nextSet.has(id)) {
+        const bareId = stripModelsNamespace(id);
+        if (catalogContainsModelId(nextSet, id)) {
           delete nextFirstAbsentAt[id];
-          const activeEpisode = absenceDetections.find((episode) =>
-            episode.provider === t.prefix && episode.modelId === id && completedAt(episode) === undefined
+          delete nextFirstAbsentAt[bareId];
+          delete nextFirstAbsentAt[`models/${bareId}`];
+          const activeEpisode = absenceDetections.find(
+            (episode) =>
+              episode.provider === t.prefix &&
+              stripModelsNamespace(episode.modelId) === bareId &&
+              completedAt(episode) === undefined
           );
           if (activeEpisode) activeEpisode.recoveredAt = scanStartedAtIso;
           delete nextPendingEpisodes[id];
+          delete nextPendingEpisodes[bareId];
+          delete nextPendingEpisodes[`models/${bareId}`];
           continue;
         }
-        const fullStep = `${t.prefix}/${id}`;
-        const firstAbsentIso = nextFirstAbsentAt[id];
+        const isReferencedInTargets =
+          hasStepWithModelsNamespace(usedSteps, t.prefix, id) ||
+          hasStepWithModelsNamespace(targetsByStep, t.prefix, id);
+        const firstAbsentIso = lookupModelRecordValue(nextFirstAbsentAt, id);
         const absentDurationMs = firstAbsentIso ? scanStartedAtMs - Date.parse(firstAbsentIso) : 0;
-        if (absentDurationMs > 7 * 24 * 3600 * 1000 && !usedSteps.has(fullStep) && !targetsByStep.has(fullStep)) {
-          const episode = absenceDetections.find((record) =>
-            record.provider === t.prefix && record.modelId === id && completedAt(record) === undefined
+        if (absentDurationMs > 7 * 24 * 3600 * 1000 && !isReferencedInTargets) {
+          const episode = absenceDetections.find(
+            (record) =>
+              record.provider === t.prefix &&
+              stripModelsNamespace(record.modelId) === bareId &&
+              completedAt(record) === undefined
           );
           if (episode) episode.abandonedAt = scanStartedAtIso;
           delete nextFirstAbsentAt[id];
+          delete nextFirstAbsentAt[bareId];
+          delete nextFirstAbsentAt[`models/${bareId}`];
           delete nextAbsence[id];
           delete nextFirstSeenAt[id];
           delete nextPendingEpisodes[id];
+          delete nextPendingEpisodes[bareId];
+          delete nextPendingEpisodes[`models/${bareId}`];
           continue;
         }
 
-        if (!nextFirstAbsentAt[id]) {
+        if (!firstAbsentIso) {
           nextFirstAbsentAt[id] = scanStartedAtIso;
+        } else if (!nextFirstAbsentAt[id]) {
+          nextFirstAbsentAt[id] = firstAbsentIso;
         }
-        const count = (prev?.absenceCounts?.[id] ?? 0) + 1;
+        const count = (lookupModelRecordValue(prev?.absenceCounts, id) ?? 0) + 1;
         nextAbsence[id] = count;
         if (count < graceCycles) {
           graceAbsent.push(id);
@@ -1766,8 +1965,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
         if (
           effectiveMode !== 'observe' &&
-          !nextPendingEpisodes[id] &&
-          (usedSteps.has(fullStep) || targetsByStep.has(fullStep)) &&
+          !lookupModelRecordValue(nextPendingEpisodes, id) &&
+          isReferencedInTargets &&
           !hasActiveVerifiedOfficialDeprecation(t.prefix, id, scanStartedAtMs)
         ) {
           newlyPendingIds.push(id);
@@ -1785,8 +1984,12 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         for (const id of newlyPendingIds) {
           const fullStep = `${t.prefix}/${id}`;
           const episodeId = `ep-${JSON.stringify([t.prefix, id, scanStartedAtMs])}`;
-          const existingEpisode = absenceDetections.find((episode) =>
-            episode.provider === t.prefix && episode.modelId === id && completedAt(episode) === undefined
+          const barePendingId = stripModelsNamespace(id);
+          const existingEpisode = absenceDetections.find(
+            (episode) =>
+              episode.provider === t.prefix &&
+              stripModelsNamespace(episode.modelId) === barePendingId &&
+              completedAt(episode) === undefined
           );
           if (existingEpisode) {
             nextPendingEpisodes[id] = existingEpisode.episodeId;
@@ -1795,7 +1998,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           if (!reserveDetectionSlot()) continue;
           nextPendingEpisodes[id] = episodeId;
           const affected = [
-            ...(targetsByStep.get(fullStep) ?? targetsByPrefix.get(t.prefix) ?? new Set<string>()),
+            ...(getTargetsForStepNormalized(targetsByStep, t.prefix, id) ??
+              targetsByPrefix.get(t.prefix) ??
+              new Set<string>()),
           ].sort();
           const pendingRec: ModelPendingRecord = {
             episodeId,
@@ -1937,19 +2142,34 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           continue;
         }
 
-        const count = nextAbsence[deadId] ?? ((prev?.absenceCounts?.[deadId] ?? 0) + 1);
-        const firstAbsentMs = nextFirstAbsentAt[deadId] ? Date.parse(nextFirstAbsentAt[deadId]) : nowMs;
+        const count =
+          lookupModelRecordValue(nextAbsence, deadId) ??
+          ((lookupModelRecordValue(prev?.absenceCounts, deadId) ?? 0) + 1);
+        const deadFirstAbsentIso = lookupModelRecordValue(nextFirstAbsentAt, deadId);
+        const firstAbsentMs = deadFirstAbsentIso ? Date.parse(deadFirstAbsentIso) : nowMs;
+        const deadConfirmedNormSet = buildNormalizedModelIdSet(deadConfirmed);
 
-        const matchingCombos = allCombos.filter((c) => c.models.includes(fullStep));
+        const matchingCombos = allCombos.filter((c) =>
+          c.models.some((m) => {
+            const slash = m.indexOf('/');
+            if (slash <= 0 || slash >= m.length - 1) return false;
+            return (
+              m.slice(0, slash) === t.prefix &&
+              stripModelsNamespace(m.slice(slash + 1)) === stripModelsNamespace(deadId)
+            );
+          })
+        );
         let comboStepCount = 1;
         let dropCount = 1;
         if (matchingCombos.length > 0) {
           const targetCombo = matchingCombos[0]!;
           comboStepCount = targetCombo.models.length;
           dropCount = targetCombo.models.filter((m) => {
-            const [p, id] = m.split('/');
-            if (p === t.prefix && id && deadConfirmed.includes(id)) return true;
-            return false;
+            const slash = m.indexOf('/');
+            if (slash <= 0 || slash >= m.length - 1) return false;
+            const p = m.slice(0, slash);
+            const id = m.slice(slash + 1);
+            return p === t.prefix && catalogContainsModelId(deadConfirmedNormSet, id);
           }).length;
         }
 
@@ -1991,7 +2211,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           }
         }
 
-        if (usedSteps.has(fullStep)) {
+        if (hasStepWithModelsNamespace(usedSteps, t.prefix, deadId)) {
           newInboxCandidates.push({
             id: `absent-unconfirmed-${t.prefix}-${deadId}`,
             title: `${fullStep}: ABSENT-UNCONFIRMED (vắng >= ${graceCycles} chu kỳ, chưa có GET đơn lẻ)`,
@@ -2102,9 +2322,10 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         const l1Exists = presence.l1Exists;
         const l1Status = provEntry ? provEntry.lastStatus : 0;
         const absenceCount = presence.absenceCount;
-        const firstAbsentAt = provEntry?.firstAbsentAt?.[id];
+        const firstAbsentAt = lookupModelRecordValue(provEntry?.firstAbsentAt, id);
         const firstAbsentAtMs = firstAbsentAt ? Date.parse(firstAbsentAt) : undefined;
-        const isAdded = addedByPrefix.get(prefix)?.has(id) ?? false;
+        const addedSetForPrefix = addedByPrefix.get(prefix);
+        const isAdded = addedSetForPrefix ? catalogContainsModelId(addedSetForPrefix, id) : false;
 
         realModels.push({
           id,
@@ -2364,7 +2585,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         };
       }
 
-      const firstAbsentAt = provEntry?.firstAbsentAt?.[modelId] ?? null;
+      const firstAbsentAt = lookupModelRecordValue(provEntry?.firstAbsentAt, modelId) ?? null;
 
       const officialEvidenceAt = qualifyingScanStarts.get(prefix) ?? nowMs;
       // Path 1a: Verified official deprecation evidence in research-evidence.json
@@ -2543,7 +2764,10 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           for (const rem of eligibleInCombo) {
             const isOfficialRemoval = rem.reason.startsWith('OFFICIAL_');
             const epId = !isOfficialRemoval
-              ? (catalogState.providers[rem.prefix]?.pendingEpisodes?.[rem.modelId] ??
+              ? (lookupModelRecordValue(
+                  catalogState.providers[rem.prefix]?.pendingEpisodes,
+                  rem.modelId
+                ) ??
                 `ep-${rem.prefix}-${rem.modelId}-${rem.sourceFirstChangedAt ?? planActionNowIso}`)
               : null;
             const noticeFields = isOfficialRemoval
@@ -2573,7 +2797,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               (item) =>
                 item.action === 'REMOVE_MODEL' &&
                 item.provider === rem.prefix &&
-                item.modelId === rem.modelId
+                item.modelId !== undefined &&
+                stripModelsNamespace(item.modelId) === stripModelsNamespace(rem.modelId)
             );
             if (!alreadyProposed) {
               newInboxCandidates.push({
@@ -2766,7 +2991,10 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               const isOfficialRemoval = rem.reason.startsWith('OFFICIAL_');
               const fullStep = `${hp.providerId}/${rem.modelId}`;
               const epId = !isOfficialRemoval
-                ? (catalogState.providers[hp.providerId]?.pendingEpisodes?.[rem.modelId] ??
+                ? (lookupModelRecordValue(
+                    catalogState.providers[hp.providerId]?.pendingEpisodes,
+                    rem.modelId
+                  ) ??
                   `ep-${hp.providerId}-${rem.modelId}-${rem.sourceFirstChangedAt ?? planActionNowIso}`)
                 : null;
               const noticeFields = isOfficialRemoval
@@ -3185,7 +3413,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           ? entryPresence.l1Exists
           : null;
       const removalPath = reason.startsWith('OFFICIAL_') ? 'official-notice' : 'absence-only';
-      const qualifyingScanCount = entry?.absenceCounts?.[modelId] ?? 0;
+      const qualifyingScanCount = lookupModelRecordValue(entry?.absenceCounts, modelId) ?? 0;
 
       if (removalPath === 'official-notice') {
         const ev = findEvidenceForModel(provider, modelId);
@@ -3202,7 +3430,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           ? isSyntheticNotice(ev.official!)
           : false;
         const firstObservedAbsentAt =
-          entry?.firstAbsentAt?.[modelId] ?? officialPublishedAt ?? appliedIso;
+          lookupModelRecordValue(entry?.firstAbsentAt, modelId) ?? officialPublishedAt ?? appliedIso;
         const removalSettleMs =
           firstObservedAbsentAt && Number.isFinite(Date.parse(firstObservedAbsentAt))
             ? Date.parse(appliedIso) - Date.parse(firstObservedAbsentAt)
@@ -3223,7 +3451,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         };
       }
 
-      const firstObservedAbsentAt = entry?.firstAbsentAt?.[modelId] ?? null;
+      const firstObservedAbsentAt = lookupModelRecordValue(entry?.firstAbsentAt, modelId) ?? null;
       const removalSettleMs =
         firstObservedAbsentAt && Number.isFinite(Date.parse(firstObservedAbsentAt))
           ? Date.parse(appliedIso) - Date.parse(firstObservedAbsentAt)
