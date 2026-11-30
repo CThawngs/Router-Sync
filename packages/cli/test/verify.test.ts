@@ -392,7 +392,7 @@ describe('Round C4c1 Verification Engine & Wire-Up', () => {
   describe('A8: Research Submission & Inbox Management', () => {
     it('research submit validates schema, truncates snippet to <= 300, and does zero router writes', async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-research-submit-'));
-      const testJson = path.join(tmpDir, 'research-evidence.json');
+      const testJson = path.join(tmpDir, 'research-submit-input.json');
       const longSnippet = 'A'.repeat(500);
 
       fs.writeFileSync(
@@ -429,6 +429,58 @@ describe('Round C4c1 Verification Engine & Wire-Up', () => {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     });
+
+    it('research submit rejects an input file that is the research evidence ledger', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-research-ledger-input-'));
+      const ledgerPath = path.join(tmpDir, 'research-evidence.json');
+      fs.writeFileSync(
+        ledgerPath,
+        JSON.stringify({
+          id: 'test-provider/test-model',
+          conclusion: 'test',
+          url: 'https://official-docs.example.com/deprecations',
+        }),
+        'utf8'
+      );
+
+      try {
+        await expect(
+          runResearchCommand({ subcommand: 'submit', file: ledgerPath, stateDir: tmpDir })
+        ).rejects.toThrow(/must not be the research evidence ledger/);
+        // The ledger bytes must stay untouched by the rejected submission.
+        expect(fs.readFileSync(ledgerPath, 'utf8')).not.toContain('"untrusted"');
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(process.platform === 'linux')(
+      'research submit rejects a case-variant path to the research evidence ledger',
+      async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-research-ledger-case-'));
+        const ledgerPath = path.join(tmpDir, 'research-evidence.json');
+        const caseVariantPath = path.join(tmpDir, 'RESEARCH-EVIDENCE.JSON');
+        fs.writeFileSync(
+          ledgerPath,
+          JSON.stringify({
+            id: 'test-provider/test-model',
+            conclusion: 'test',
+            url: 'https://official-docs.example.com/deprecations',
+          }),
+          'utf8'
+        );
+
+        try {
+          await expect(
+            runResearchCommand({ subcommand: 'submit', file: caseVariantPath, stateDir: tmpDir })
+          ).rejects.toThrow(/must not be the research evidence ledger/);
+          // The ledger bytes must stay untouched by the rejected submission.
+          expect(fs.readFileSync(ledgerPath, 'utf8')).not.toContain('"untrusted"');
+        } finally {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }
+    );
 
     it('research submit rejects invalid schema with missing URL or ID', async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-research-bad-'));

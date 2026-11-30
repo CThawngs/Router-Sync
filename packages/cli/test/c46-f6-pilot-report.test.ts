@@ -17,8 +17,10 @@ import {
   activateFreeze,
   appendApplyReceipt,
   appendResearchEvidence,
+  computeCanonicalTickPlanHash,
   markApplyReceiptRolledBack,
   openBetterSqlite3,
+  researchEvidenceLineageIdentity,
   upsertStandingConsentTarget,
 } from '@routersync/core';
 import { COMMAND_CLASSES } from '../src/command-classification.js';
@@ -111,6 +113,36 @@ function snapshotDirRecursive(rootDir: string): DirFileSnapshot[] {
   return entries.sort((a, b) => a.relPath.localeCompare(b.relPath));
 }
 
+/**
+ * Write an immutable archived plan artifact and return its canonical hash.
+ *
+ * `pilot-report` joins a receipt to its plan through the canonical hash and
+ * re-computes that hash from the archived actions, so a fixture that invents a
+ * hash literal can never satisfy the provenance chain.
+ */
+function writeArchivedPlan(
+  stateDir: string,
+  planCreatedAt: string,
+  routerActions: Record<string, unknown>[],
+  harnessActions: Record<string, unknown>[] = []
+): string {
+  const planHash = computeCanonicalTickPlanHash({
+    routerActions: routerActions as never,
+    harnessActions: harnessActions as never,
+  });
+  if (!planHash) {
+    throw new Error('fixture archived plan hash could not be computed');
+  }
+  const archiveDir = path.join(stateDir, 'plans', 'archive');
+  fs.mkdirSync(archiveDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(archiveDir, `${planHash}.json`),
+    JSON.stringify({ planHash, planCreatedAt, routerActions, harnessActions }, null, 2),
+    'utf8'
+  );
+  return planHash;
+}
+
 function seedPassingPilotState(
   stateDir: string,
   nowMs = Date.parse('2026-11-25T10:00:00.000Z'),
@@ -118,6 +150,28 @@ function seedPassingPilotState(
   opts: { includeSettledRemoval?: boolean; includeUncoveredRemoval?: boolean } = {}
 ): void {
   fs.mkdirSync(path.join(stateDir, 'plans'), { recursive: true });
+
+  // The removal receipt is joined to its plan through the canonical plan hash,
+  // so the fixture ships a real archived plan artifact instead of a literal.
+  const absenceAt = nowMs - 86_400_000;
+  const absenceEpisodeId = `ep-${JSON.stringify(['openai', 'gpt-4o-legacy', absenceAt])}`;
+  const removalPlanCreatedAt = new Date(nowMs).toISOString();
+  const removalRouterActions = [{
+    targetType: 'router',
+    router: 'omniroute',
+    comboName: 'rs-pilot',
+    provider: 'openai',
+    modelId: 'gpt-4o-legacy',
+    action: 'REMOVE_MODEL',
+    reason: 'ABSENT_STABLE',
+    detectionKind: 'absence-settled',
+    episodeId: absenceEpisodeId,
+    planCreatedAt: removalPlanCreatedAt,
+    firstPlanCreatedAt: removalPlanCreatedAt,
+    sourcePublishedAt: null,
+    detectionLatencyMs: 420,
+  }];
+  const removalPlanHash = writeArchivedPlan(stateDir, removalPlanCreatedAt, removalRouterActions);
 
   upsertStandingConsentTarget(stateDir, {
     target: 'router:omniroute/rs-pilot',
@@ -134,7 +188,7 @@ function seedPassingPilotState(
     target: 'router:omniroute/rs-pilot',
     appliedAtLevel: 'propose',
     authorizedVia: 'interactive-tty',
-    planHash: 'a'.repeat(64),
+    planHash: removalPlanHash,
     appliedAt: new Date(nowMs + 1000).toISOString(),
     preDigest: '1'.repeat(64),
     postDigest: '2'.repeat(64),
@@ -152,7 +206,8 @@ function seedPassingPilotState(
               modelId: 'gpt-4o-legacy',
               inProviderCatalog: null,
               removalPath: 'absence-only',
-              firstObservedAbsentAt: new Date(nowMs - 86_400_000).toISOString(),
+              detectionEpisodeId: absenceEpisodeId,
+              firstObservedAbsentAt: new Date(absenceAt).toISOString(),
               removedAt: new Date(nowMs + 1000).toISOString(),
               removalSettleMs: 86_401_000,
               qualifyingScanCount: 3,
@@ -209,10 +264,9 @@ function seedPassingPilotState(
   }
 
   if (opts.includeSettledRemoval !== false) {
-    const absenceAt = nowMs - 86_400_000;
     fs.writeFileSync(path.join(stateDir, 'tick-catalog.json'), JSON.stringify({
       absenceDetections: [{
-        episodeId: `ep-${JSON.stringify(['openai', 'gpt-4o-legacy', absenceAt])}`,
+        episodeId: absenceEpisodeId,
         provider: 'openai', modelId: 'gpt-4o-legacy', fullStep: 'openai/gpt-4o-legacy',
         status: 'model_pending', scanStartedAt: new Date(absenceAt).toISOString(),
         modelPendingAt: new Date(absenceAt + 420).toISOString(), detectionMs: 420,
@@ -2728,12 +2782,78 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
     const e2 = 'ev-lineage-e2';
     const k1 = JSON.stringify([fullStep, e1, scanIso]);
     const k2 = JSON.stringify([fullStep, e2, scanIso]);
+    const e1Url = 'https://platform.openai.com/docs/deprecations/e1';
+    const e2Url = 'https://platform.openai.com/docs/deprecations/e2';
+    const e1Record = appendResearchEvidence(stateDir, {
+      provider: 'openai',
+      modelId: 'gpt-4o-legacy',
+      verdict: 'deprecated',
+      url: e1Url,
+      quote: 'First-party deprecation notice backing the E1 lineage fixture.',
+      publishedAt: pub1Iso,
+      submittedAt: pub1Iso,
+      submittedVia: 'cli',
+    });
+    const e2Record = appendResearchEvidence(stateDir, {
+      provider: 'openai',
+      modelId: 'gpt-4o-legacy',
+      verdict: 'deprecated',
+      url: e2Url,
+      quote: 'First-party deprecation notice backing the E2 lineage fixture.',
+      publishedAt: pub2Iso,
+      submittedAt: pub2Iso,
+      submittedVia: 'cli',
+    });
+    expect(e1Record.lineageId).toBe(researchEvidenceLineageIdentity(e1Record));
+    expect(e2Record.lineageId).toBe(researchEvidenceLineageIdentity(e2Record));
+
+    // E1 is the latched first plan of the episode; E2 is the successor plan
+    // produced by the follow-up notice. Each plan is archived under its own
+    // canonical hash so the receipt can only bind to the plan that made it.
+    const e1PlanCreatedAt = planIso;
+    const e2PlanCreatedAt = new Date(scanMs + 20 * 60_000).toISOString();
+    const e1PlanHash = writeArchivedPlan(stateDir, e1PlanCreatedAt, [], [{
+      targetType: 'harness',
+      harnessId: 'hermes',
+      providerId: 'openai',
+      modelId: 'gpt-4o-legacy',
+      action: 'REMOVE_MODEL',
+      detectionKind: 'official-notice',
+      episodeId: k1,
+      evidenceId: e1,
+      sourceUrl: e1Url,
+      sourceRecordId: e1Record.recordId,
+      sourceLineageId: e1Record.lineageId,
+      sourcePublishedAt: pub1Iso,
+      firstPlanCreatedAt: e1PlanCreatedAt,
+      sourceDomainVerified: true,
+      sourceSyntheticNotice: false,
+      planCreatedAt: e1PlanCreatedAt,
+    }]);
+    const e2PlanHash = writeArchivedPlan(stateDir, e2PlanCreatedAt, [], [{
+      targetType: 'harness',
+      harnessId: 'hermes',
+      providerId: 'openai',
+      modelId: 'gpt-4o-legacy',
+      action: 'REMOVE_MODEL',
+      detectionKind: 'official-notice',
+      episodeId: k2,
+      evidenceId: e2,
+      sourceUrl: e2Url,
+      sourceRecordId: e2Record.recordId,
+      sourceLineageId: e2Record.lineageId,
+      sourcePublishedAt: pub2Iso,
+      firstPlanCreatedAt: planIso,
+      sourceDomainVerified: true,
+      sourceSyntheticNotice: false,
+      planCreatedAt: e2PlanCreatedAt,
+    }]);
 
     upsertStandingConsentTarget(stateDir, { target: "harness:hermes", level: "propose", nowMs: scanMs - 5_000 });
     // Receipt 1 (rolledBack + verified) uses E1/K1
     appendApplyReceipt(stateDir, {
       target: "harness:hermes",
-      planHash: "lineage-r1",
+      planHash: e1PlanHash,
       appliedAt: new Date(scanMs + 1_000).toISOString(),
       appliedAtLevel: "propose",
       authorizedVia: "interactive-tty",
@@ -2759,6 +2879,9 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         syntheticNotice: false,
         detectionEvidenceId: e1,
         detectionEpisodeId: k1,
+        sourceUrl: e1Url,
+        sourceRecordId: e1Record.recordId,
+        sourceLineageId: e1Record.lineageId,
       }],
     });
     markApplyReceiptRolledBack(stateDir, {
@@ -2769,7 +2892,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
     // Receipt 2 (active) uses E2/K2
     appendApplyReceipt(stateDir, {
       target: "harness:hermes",
-      planHash: "lineage-r2",
+      planHash: e2PlanHash,
       appliedAt: new Date(scanMs + 20 * 60_000).toISOString(),
       appliedAtLevel: "propose",
       authorizedVia: "interactive-tty",
@@ -2795,6 +2918,9 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         syntheticNotice: false,
         detectionEvidenceId: e2,
         detectionEpisodeId: k2,
+        sourceUrl: e2Url,
+        sourceRecordId: e2Record.recordId,
+        sourceLineageId: e2Record.lineageId,
       }],
     });
     fs.writeFileSync(path.join(stateDir, "status.json"), JSON.stringify({ timestamp: scanIso, tokens: 0, llmCalls: 0, paidRequests: 0 }));
@@ -2813,6 +2939,9 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
           previousEvidenceIds: [e1],
           previousRecordKeys: [k1],
           sourcePublishedAt: pub2Iso,
+          sourceUrl: e2Url,
+          sourceRecordId: e2Record.recordId,
+          sourceLineageId: e2Record.lineageId,
           firstQualifyingScanStartedAt: scanIso,
           episodeStartedAt: scanIso,
           firstPlanCreatedAt: planIso,

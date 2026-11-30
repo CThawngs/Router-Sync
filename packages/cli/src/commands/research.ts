@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import {
   OutboundGuardError,
+  RESEARCH_EVIDENCE_FILENAME,
   ResearchValidationError,
   appendResearchEvidence,
   containsSecretLikeContent,
@@ -19,6 +20,7 @@ import {
   loadResearchQueue,
   mapConclusionToVerdict,
   recordResearchSessionActivity,
+  resolveDeepCanonicalPath,
   sanitizeUntrustedString,
 } from '@routersync/core';
 import { loadConfigFile } from '../config/loader.js';
@@ -383,6 +385,21 @@ export async function runResearchCommand(options: ResearchOptions): Promise<void
     }
 
     const sDir = options.stateDir ?? (process.env['ROUTERSYNC_STATE_DIR'] || path.join(process.cwd(), '.routersync'));
+    const ledgerPath = path.join(sDir, RESEARCH_EVIDENCE_FILENAME);
+    // Compare canonical paths and fold the case on case-insensitive file
+    // systems: a differently cased path (or a link) to the ledger must not
+    // bypass the self-ingestion guard.
+    const foldCase = process.platform === 'win32' || process.platform === 'darwin';
+    const canonicalInput = resolveDeepCanonicalPath(filePath);
+    const canonicalLedger = resolveDeepCanonicalPath(ledgerPath);
+    const samePath = foldCase
+      ? canonicalInput.toLowerCase() === canonicalLedger.toLowerCase()
+      : canonicalInput === canonicalLedger;
+    if (samePath) {
+      throw new Error(
+        `Schema validation error: input file must not be the research evidence ledger (${ledgerPath}).`
+      );
+    }
     const maxCap = resolveMaxWeeklySessionsFromConfig(options.configPath);
 
     let sessionGate;

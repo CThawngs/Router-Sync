@@ -16,6 +16,7 @@
  */
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
@@ -24,21 +25,33 @@ import {
   deriveRemovalSettlementMs,
   COMPLETED_DETECTION_RETENTION_MS,
   MAX_DETECTION_RECORDS,
+  applyHistoryReceiptIsProposalOnly,
   parseRemovalEvidenceTimestamp,
   isPathInsideDir,
   parseTargetScope,
   readApplyHistory,
   readConsentSigningKeyIfPresent,
   readFreezeState,
+  readResearchEvidenceStrict,
   readStandingConsent,
   resolveControlStateDir,
   resolveDeepCanonicalPath,
   resolveMaxWeeklyResearchSessions,
+  selectFailedApplyHistoryTargets,
   verifyHmacSha256Hex,
   type ApplyHistoryReceipt,
+  type ResearchEvidenceRecord,
 } from '@routersync/core';
 import { expandTilde } from '../config/loader.js';
 import { RouterSyncConfigSchema, type RouterSyncConfig } from '../config/schema.js';
+import {
+  verifyRemovalProvenance,
+  archivedPlanRemovesTarget,
+  type PilotArchivedPlanArtifact,
+  type PilotProvenanceVerification,
+  type PilotReportMode,
+  type PilotRemovalProvenanceEntry,
+} from './pilot-report-provenance.js';
 
 export const HARD_PASS_MAX_DETECTION_LATENCY_MS = 60_000;
 export const REMOVAL_SETTLE_ABSENCE_MIN_MS = 24 * 60 * 60 * 1000;
@@ -60,6 +73,11 @@ export interface PilotReportCommandOptions {
   pilotStartedAt?: string | undefined;
   out?: string | undefined;
   json?: boolean | undefined;
+  /**
+   * `live` (default) rejects synthetic evidence.
+   * `isolated-fixture` is only valid for a state directory inside `os.tmpdir()`.
+   */
+  mode?: PilotReportMode | undefined;
   /** Programmatic seams for hermetic unit/rehearsal tests */
   nowMs?: number | undefined;
   silent?: boolean | undefined;
@@ -151,6 +169,7 @@ export interface PilotReportResult {
   generatedAt: string;
   status: 'PASS' | 'INCOMPLETE' | 'FAIL';
   passed: boolean;
+  mode: PilotReportMode;
   stateDir: string;
   pilotTargets: {
     routerTarget: string | null;
@@ -171,6 +190,20 @@ export interface PilotReportResult {
 function failPilotReportOption(message: string): never {
   process.exitCode = 1;
   throw new Error(message);
+}
+
+/**
+ * Narrow the raw CLI `--mode` value to a supported sign-off mode.
+ *
+ * The CLI boundary receives an untyped string, so invalid values are rejected
+ * here with the same `INVALID_ARGUMENT` contract used by the command itself.
+ */
+export function normalizePilotReportMode(rawMode: string | undefined): PilotReportMode | undefined {
+  if (rawMode === undefined) return undefined;
+  if (rawMode === 'live' || rawMode === 'isolated-fixture') return rawMode;
+  return failPilotReportOption(
+    `INVALID_ARGUMENT: --mode must be 'live' or 'isolated-fixture' (got ${JSON.stringify(rawMode)}).`
+  );
 }
 
 function parseOptionalNonNegativeSafeInt(rawValue: unknown, flagLabel: string): number | null {
@@ -206,6 +239,20 @@ function isSameOrInsideDir(candidatePath: string, dirPath: string): boolean {
     ? candidatePath.toLowerCase() === dirPath.toLowerCase()
     : candidatePath === dirPath;
   return same || isPathInsideDir(candidatePath, dirPath);
+}
+
+/**
+ * Resolve a receipt `planHash` to its immutable archive file name.
+ *
+ * The hash comes from signed state, but it is still untrusted input: only a
+ * conservative file-name shape is accepted so a crafted hash can never escape
+ * `<stateDir>/plans/archive`.
+ */
+function archiveFileNameForPlanHash(planHash: string): string | null {
+  if (planHash.length === 0 || planHash.length > 128) return null;
+  if (!/^[A-Za-z0-9._-]+$/.test(planHash)) return null;
+  if (planHash === '.' || planHash === '..') return null;
+  return `${planHash}.json`;
 }
 
 export function assertOutPathOutsideStateDir(
@@ -526,6 +573,28 @@ export async function runPilotReportCommand(
     ? path.resolve('')
     : resolveControlStateDir(options.stateDir);
 
+  const reportMode: PilotReportMode = options.mode ?? 'live';
+  if (reportMode !== 'live' && reportMode !== 'isolated-fixture') {
+    failPilotReportOption(
+      `INVALID_ARGUMENT: --mode must be 'live' or 'isolated-fixture' (got ${JSON.stringify(options.mode)}).`
+    );
+  }
+  if (reportMode === 'isolated-fixture') {
+    const canonicalStateDir = resolveDeepCanonicalPath(stateDir);
+    const canonicalTmpDir = resolveDeepCanonicalPath(os.tmpdir());
+    const foldCase = process.platform === 'win32' || process.platform === 'darwin';
+    const normalizedStateDir = foldCase ? canonicalStateDir.toLowerCase() : canonicalStateDir;
+    const normalizedTmpDir = foldCase ? canonicalTmpDir.toLowerCase() : canonicalTmpDir;
+    if (
+      normalizedStateDir !== normalizedTmpDir &&
+      !isPathInsideDir(normalizedStateDir, normalizedTmpDir)
+    ) {
+      failPilotReportOption(
+        'INVALID_ARGUMENT: --mode isolated-fixture requires --state-dir to resolve inside os.tmpdir().'
+      );
+    }
+  }
+
   const servingReflectionMs = parseOptionalNonNegativeSafeInt(
     options.servingReflectionMs,
     '--serving-reflection-ms'
@@ -696,6 +765,20 @@ export async function runPilotReportCommand(
     );
   }
 
+  // Research ledger is read strictly: one malformed record invalidates the whole
+  // file. A partial filter would silently drop the proof a receipt depends on.
+  const researchLedger = stateDirExists
+    ? readResearchEvidenceStrict(stateDir)
+    : { present: false, valid: true, records: [] as ResearchEvidenceRecord[] };
+  const researchRecords = researchLedger.valid ? researchLedger.records : [];
+  if (stateDirExists && researchLedger.present && !researchLedger.valid) {
+    stateCorruptionCount += 1;
+    blockingReasons.push(
+      `RESEARCH_EVIDENCE_LEDGER_CORRUPT: <stateDir>/research-evidence.json failed strict validation ` +
+      `(${researchLedger.errorMessage ?? researchLedger.errorCode ?? 'SCHEMA_VALIDATION_ERROR'}).`
+    );
+  }
+
   const freezeState: { frozen: boolean; reason?: string | null | undefined } = stateDirExists
     ? readFreezeState(stateDir)
     : { frozen: false };
@@ -773,6 +856,8 @@ export async function runPilotReportCommand(
   let hasLegacyAmbiguousAbsencePlan = false;
   const catalogDetectionSamples: number[] = [];
   const removalDetections: Array<Record<string, unknown>> = [];
+  const absenceEpisodeRecords: Array<Record<string, unknown>> = [];
+  const officialDetectionRecords: Array<Record<string, unknown>> = [];
   const catalogDetectionKeys = new Set<string>();
   let hasSyntheticNoticeDetection = false;
   let hasIncompleteOfficialDetection = false;
@@ -1083,6 +1168,9 @@ export async function runPilotReportCommand(
             }
             const ep = rawEp as Record<string, unknown>;
             const duration = readCatalogDetection(ep, 'absence');
+            // Keep the raw episode for the receipt -> plan -> action -> episode
+            // provenance join performed after the apply history is read.
+            absenceEpisodeRecords.push(ep);
             const start = parseRemovalEvidenceTimestamp(ep['scanStartedAt']);
             if (duration !== null && start !== null && isEpisodeInWindow(ep) &&
                 matchesTargetScopes(ep['targetsAffected'])) {
@@ -1103,6 +1191,9 @@ export async function runPilotReportCommand(
             }
             const nd = rawNotice as Record<string, unknown>;
             const duration = readCatalogDetection(nd, 'official');
+            // Keep the raw official detection for the receipt -> plan -> action
+            // -> detection -> research-ledger provenance join.
+            officialDetectionRecords.push(nd);
             if (nd['withdrawnAt'] !== undefined || nd['supersededAt'] !== undefined) {
               const withdrawn = parseRemovalEvidenceTimestamp(nd['withdrawnAt'] ?? nd['supersededAt']);
               const start = parseRemovalEvidenceTimestamp(nd['firstQualifyingScanStartedAt']);
@@ -1197,8 +1288,12 @@ export async function runPilotReportCommand(
   );
   const hasUnmeasuredOfficialDetection =
     (hasOfficialPlanAction || hasOfficialRemovalReceipt) && !hasMeasuredOfficialDetection;
+  // Synthetic evidence is only excluded from a live sign-off. An isolated
+  // fixture rehearsal must still measure the detection latency it rehearsed.
+  const hasSyntheticEvidence =
+    hasSyntheticNoticeDetection || hasSyntheticRemovalReceipt;
   const discardAggregateDetection = hasLegacyAmbiguousAbsencePlan ||
-    hasSyntheticNoticeDetection || hasSyntheticRemovalReceipt || hasIncompleteOfficialDetection ||
+    (reportMode === 'live' && hasSyntheticEvidence) || hasIncompleteOfficialDetection ||
     hasUnmeasuredOfficialDetection;
   const effectiveStatusLatencyMs = discardAggregateDetection ? null : statusLatencyMs;
   const effectiveTickPlanLatencyMs = discardAggregateDetection ? null : tickPlanLatencyMs;
@@ -1369,10 +1464,32 @@ export async function runPilotReportCommand(
   // Evaluate Criterion 1..5 (`S9` Quantitative Sign-Off)
   // -------------------------------------------------------------------------
   const receipts = applyHistory.valid ? applyHistory.receipts : [];
+
+  // Logical target key: router aliases (`router:<id>` vs `router:<adapter>`)
+  // collapse onto the configured canonical router id so the same combo is not
+  // counted twice.
+  const logicalTargetKey = (target: string): string => {
+    if (!target.startsWith('router:')) return target;
+    const rest = target.slice('router:'.length);
+    const slashIdx = rest.indexOf('/');
+    if (slashIdx <= 0) return target;
+    const routerRef = rest.slice(0, slashIdx);
+    const combo = rest.slice(slashIdx + 1);
+    const configured = validConfig?.routers.find(
+      (r) => r.id === routerRef || r.adapter === routerRef
+    );
+    const canonicalId = configured?.id ?? configured?.adapter ?? routerRef;
+    return `router:${canonicalId}/${combo}`;
+  };
+  const requestedLogicalTargets = new Set<string>();
+  if (normalizedRouterTarget) requestedLogicalTargets.add(logicalTargetKey(normalizedRouterTarget));
+  if (normalizedHarnessTarget) requestedLogicalTargets.add(logicalTargetKey(normalizedHarnessTarget));
+
   const relevantReceipts = receipts.filter((r) => {
     const appliedAt = parseRemovalEvidenceTimestamp(r.appliedAt);
     if (appliedAt !== null && appliedAt < effectiveWindowStartMs) return false;
-    if (!routerTargetProvided && !harnessTargetProvided) return true;
+    if (requestedLogicalTargets.size === 0) return true;
+    if (requestedLogicalTargets.has(logicalTargetKey(r.target))) return true;
     const matchesRouter = normalizedRouterTarget ? routerAliases.has(r.target) : false;
     const matchesHarness = normalizedHarnessTarget ? r.target === normalizedHarnessTarget : false;
     return matchesRouter || matchesHarness;
@@ -1381,8 +1498,61 @@ export async function runPilotReportCommand(
   const failedAutoSafeReceiptCount = receipts.filter(
     (r) => r.appliedAtLevel === 'auto-safe' && (!r.success || !r.readBackVerified)
   ).length;
-  const removalReceipts = relevantReceipts.flatMap((receipt) =>
-    (receipt.removedModels ?? []).map((removal) => ({ removal, appliedAt: receipt.appliedAt, target: receipt.target }))
+
+  // Deterministic receipt order: `(appliedAtMs, ledgerIndex)`.
+  const orderedRelevantReceipts = relevantReceipts
+    .map((receipt, ledgerIndex) => ({
+      receipt,
+      ledgerIndex,
+      appliedAtMs: parseRemovalEvidenceTimestamp(receipt.appliedAt) ?? Number.NEGATIVE_INFINITY,
+    }))
+    .sort((left, right) =>
+      left.appliedAtMs !== right.appliedAtMs
+        ? left.appliedAtMs - right.appliedAtMs
+        : left.ledgerIndex - right.ledgerIndex
+    );
+
+  // Dedupe logical removals by target + provider + model + evidence lineage.
+  // Rolled-back receipts stay in the set: their evidence is still required to
+  // prove the removal happened and was reverted.
+  const removalEntriesByKey = new Map<
+    string,
+    {
+      removal: NonNullable<ApplyHistoryReceipt['removedModels']>[number];
+      appliedAt: string;
+      target: string;
+      receipt: ApplyHistoryReceipt;
+      ledgerIndex: number;
+      appliedAtMs: number;
+    }
+  >();
+  for (const { receipt, ledgerIndex, appliedAtMs } of orderedRelevantReceipts) {
+    for (const removal of receipt.removedModels ?? []) {
+      const lineageKey =
+        removal.sourceLineageId ?? removal.detectionEpisodeId ?? removal.detectionEvidenceId ?? 'none';
+      const key = `${logicalTargetKey(receipt.target)}|${removal.provider}|${removal.modelId}|${lineageKey}`;
+      const existing = removalEntriesByKey.get(key);
+      // Deterministic ordering tuple: `(appliedAtMs, ledgerIndex)`.
+      const isLater =
+        existing === undefined ||
+        appliedAtMs > existing.appliedAtMs ||
+        (appliedAtMs === existing.appliedAtMs && ledgerIndex > existing.ledgerIndex);
+      if (isLater) {
+        removalEntriesByKey.set(key, {
+          removal,
+          appliedAt: receipt.appliedAt,
+          target: receipt.target,
+          receipt,
+          ledgerIndex,
+          appliedAtMs,
+        });
+      }
+    }
+  }
+  const removalReceipts = [...removalEntriesByKey.values()].sort((left, right) =>
+    left.appliedAtMs !== right.appliedAtMs
+      ? left.appliedAtMs - right.appliedAtMs
+      : left.ledgerIndex - right.ledgerIndex
   );
   const removals = removalReceipts.map(({ removal }) => removal);
   const catalogFalseRemovals = removals.filter((model) => model.inProviderCatalog === true).length;
@@ -1404,9 +1574,16 @@ export async function runPilotReportCommand(
     incompleteReasons.push(missingRemovalEvidence);
   }
 
-  const failedReceiptsCount = relevantReceipts.filter(
-    (r) => !r.success || !r.readBackVerified || r.rollbackVerified === false
-  ).length;
+  // Only the latest receipt per logical target decides whether that target
+  // failed. `verifiedReceiptsCount` / `rolledBackReceiptsCount` stay per
+  // receipt so rolled-back evidence is never hidden by a later success.
+  // A proposal-only receipt never masks a removal failure: it changed no
+  // state, so only a later successful removal-lineage receipt supersedes it.
+  const failedTargets = selectFailedApplyHistoryTargets(
+    relevantReceipts,
+    (receipt) => logicalTargetKey(receipt.target)
+  );
+  const failedReceiptsCount = failedTargets.length;
   const verifiedReceipts = relevantReceipts.filter((r) => r.rolledBack && r.rollbackVerified === true);
   const rolledBackReceiptsCount = relevantReceipts.filter((r) => r.rolledBack).length;
 
@@ -1443,14 +1620,139 @@ export async function runPilotReportCommand(
   if (hasIncompleteOfficialDetection || (hasUnmeasuredOfficialDetection && !hasSyntheticNoticeDetection)) {
     incompleteReasons.push('S9_OFFICIAL_DETECTION_INCOMPLETE: Missing official-notice scan or plan timestamp.');
   }
-  if (hasSyntheticNoticeDetection) {
-    blockingReasons.push('SYNTHETIC_OFFICIAL_NOTICE: Synthetic detection is excluded from live sign-off.');
+  if (reportMode === 'live') {
+    if (hasSyntheticNoticeDetection) {
+      blockingReasons.push('SYNTHETIC_OFFICIAL_NOTICE: Synthetic detection is excluded from live sign-off.');
+    }
+    if (hasSyntheticRemovalReceipt) {
+      blockingReasons.push(
+        'SYNTHETIC_OFFICIAL_NOTICE: A removal receipt used synthetic official notice evidence; live sign-off rejects it.'
+      );
+    }
   }
   const acceptedVacuous = stateDirExists && measuredCount === 0 &&
     options.acceptVacuousDetection === true && stateCorruptionCount === 0;
   const warnings = acceptedVacuous
     ? ['VACUOUS: --accept-vacuous-detection was supplied. No detection latency was measured.']
     : [];
+  if (reportMode === 'isolated-fixture' && hasSyntheticEvidence) {
+    warnings.push(
+      'SYNTHETIC_OFFICIAL_NOTICE: Synthetic evidence accepted for an isolated fixture rehearsal only.'
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // C48/S9: fail-closed removal provenance chain
+  // receipt -> archived plan -> REMOVE_MODEL action -> detection -> research ledger
+  // -------------------------------------------------------------------------
+  const provenanceEntries: PilotRemovalProvenanceEntry[] = removalReceipts.map(
+    ({ removal, appliedAt, target, receipt }) => ({
+      receiptId: receipt.receiptId,
+      target,
+      provider: removal.provider,
+      modelId: removal.modelId,
+      removalPath: removal.removalPath,
+      appliedAt,
+      detectionEvidenceId: removal.detectionEvidenceId,
+      detectionEpisodeId: removal.detectionEpisodeId,
+      sourceUrl: removal.sourceUrl,
+      sourceRecordId: removal.sourceRecordId,
+      sourceLineageId: removal.sourceLineageId,
+      syntheticNotice: removal.syntheticNotice === true,
+      planHash: receipt.planHash,
+    })
+  );
+
+  const archiveDir = path.join(stateDir, 'plans', 'archive');
+  const archivedPlans = new Map<string, PilotArchivedPlanArtifact>();
+  const unreadableArchivedPlans = new Map<string, string>();
+  // Load the archived plan of every receipt that could have applied a removal,
+  // including receipts that carry no settlement evidence at all.
+  const planHashesToLoad = new Set(provenanceEntries.map((entry) => entry.planHash));
+  for (const { receipt } of orderedRelevantReceipts) {
+    if ((receipt.removedModels ?? []).length === 0) planHashesToLoad.add(receipt.planHash);
+  }
+  for (const planHash of planHashesToLoad) {
+    if (archivedPlans.has(planHash) || unreadableArchivedPlans.has(planHash)) continue;
+    const fileName = archiveFileNameForPlanHash(planHash);
+    if (fileName === null) {
+      unreadableArchivedPlans.set(planHash, 'plan hash is not a valid archive file name');
+      continue;
+    }
+    const artifactPath = path.join(archiveDir, fileName);
+    if (!fs.existsSync(artifactPath)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(artifactPath, 'utf8')) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('archived plan must be a JSON object.');
+      }
+      const artifact = parsed as Record<string, unknown>;
+      archivedPlans.set(planHash, {
+        planHash: typeof artifact['planHash'] === 'string' ? artifact['planHash'] : undefined,
+        planCreatedAt: typeof artifact['planCreatedAt'] === 'string' ? artifact['planCreatedAt'] : undefined,
+        routerActions: Array.isArray(artifact['routerActions'])
+          ? (artifact['routerActions'] as Record<string, unknown>[])
+          : undefined,
+        harnessActions: Array.isArray(artifact['harnessActions'])
+          ? (artifact['harnessActions'] as Record<string, unknown>[])
+          : undefined,
+      });
+    } catch (err) {
+      unreadableArchivedPlans.set(
+        planHash,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+
+  // A receipt that applied a removal but carries no settlement evidence cannot
+  // satisfy the C48 settlement proof. The MCP `apply_plan` surface signs
+  // receipts without `removedModels`; such a removal is invisible to the
+  // settlement accounting, so the sign-off stays INCOMPLETE (missing proof)
+  // instead of silently passing.
+  for (const { receipt } of orderedRelevantReceipts) {
+    if (applyHistoryReceiptIsProposalOnly(receipt)) continue;
+    if (!receipt.success || receipt.rolledBack) continue;
+    if ((receipt.removedModels ?? []).length > 0) continue;
+    const artifact = archivedPlans.get(receipt.planHash);
+    if (!artifact) continue;
+    if (!archivedPlanRemovesTarget(artifact, receipt.target, routerAliases)) continue;
+    incompleteReasons.push(
+      `S9_RECEIPT_SETTLEMENT_EVIDENCE_MISSING: receipt ${receipt.receiptId} applied a removal for ` +
+      `${receipt.target} without C48 settlement evidence (removedModels).`
+    );
+  }
+
+  const provenanceVerification: PilotProvenanceVerification = verifyRemovalProvenance({
+    entries: provenanceEntries,
+    archivedPlans,
+    researchRecords,
+    absenceEpisodes: absenceEpisodeRecords,
+    officialDetections: officialDetectionRecords,
+    routerTargetAliases: routerAliases,
+  });
+
+  for (const [planHash, detail] of unreadableArchivedPlans) {
+    incompleteReasons.push(
+      `S9_REMOVAL_PROVENANCE_INCOMPLETE: archived plan ${planHash} is unreadable (${detail}).`
+    );
+  }
+  for (const missingProof of provenanceVerification.missingProofs) {
+    incompleteReasons.push(`S9_REMOVAL_PROVENANCE_INCOMPLETE: ${missingProof}`);
+  }
+  for (const conflict of provenanceVerification.conflicts) {
+    blockingReasons.push(`S9_REMOVAL_PROVENANCE_FAILED: ${conflict}`);
+  }
+  if (provenanceVerification.syntheticEvidence.length > 0) {
+    const detail = provenanceVerification.syntheticEvidence.join('; ');
+    if (reportMode === 'live') {
+      blockingReasons.push(`SYNTHETIC_PROVENANCE: ${detail}`);
+    } else {
+      warnings.push(
+        `SYNTHETIC_PROVENANCE: ${detail} (isolated fixture rehearsal only).`
+      );
+    }
+  }
   const c3Passed = maxOverdueOfficialMs === null && (acceptedVacuous || (stateDirExists &&
     measuredLatencyMs !== null &&
     measuredLatencyMs >= 0 &&
@@ -1519,14 +1821,15 @@ export async function runPilotReportCommand(
 
   const settleDurations: number[] = [];
   const settlePathsSet = new Set<'absence-only' | 'official-notice'>();
-  let missingSettleProof = false;
+  const missingSettleProofs: string[] = [];
   const prematureRemovalViolations: string[] = [];
   let hasSyntheticNoticeRemoval = false;
   let hasGenuineNoticeRemoval = false;
+  const allowSyntheticFixture = reportMode === 'isolated-fixture';
 
   for (const { removal: rem, appliedAt } of removalReceipts) {
     if (rem.removalPath === undefined) {
-      missingSettleProof = true;
+      missingSettleProofs.push(`${rem.provider}/${rem.modelId} has no removal path`);
       continue;
     }
 
@@ -1535,17 +1838,49 @@ export async function runPilotReportCommand(
     if (rem.removalPath === 'official-notice') {
       if (rem.syntheticNotice === true) {
         hasSyntheticNoticeRemoval = true;
-        prematureRemovalViolations.push(`${model} used synthetic official notice evidence`);
-      } else {
+      } else if (rem.syntheticNotice === false) {
         hasGenuineNoticeRemoval = true;
       }
     }
 
-    const duration = deriveRemovalSettlementMs(rem, appliedAt, { allowSyntheticFixture: rem.syntheticNotice === true });
+    // Missing proof is `INCOMPLETE`; contradictory proof is `FAIL`.
+    const firstObservedMs = parseRemovalEvidenceTimestamp(rem.firstObservedAbsentAt);
     const removedMs = parseRemovalEvidenceTimestamp(rem.removedAt);
-    if (duration === null || removedMs === null || removedMs > nowMs ||
-        rem.qualifyingScanCount === undefined) {
-      prematureRemovalViolations.push(`${model} has invalid removal timestamps, duration, or scan count`);
+    const missingProofFields: string[] = [];
+    if (firstObservedMs === null) missingProofFields.push('first-observed timestamp');
+    if (removedMs === null) missingProofFields.push('removal timestamp');
+    if (rem.removalSettleMs === undefined || rem.removalSettleMs === null) {
+      missingProofFields.push('settlement duration');
+    }
+    if (rem.qualifyingScanCount === undefined) missingProofFields.push('qualifying scan count');
+    if (rem.removalPath === 'official-notice') {
+      if (rem.officialDomainVerified === undefined) {
+        missingProofFields.push('official domain verification');
+      }
+      if (typeof rem.syntheticNotice !== 'boolean') {
+        missingProofFields.push('synthetic-notice flag');
+      }
+      const publishedMs = parseRemovalEvidenceTimestamp(rem.officialPublishedAt);
+      const shutdownMs = parseRemovalEvidenceTimestamp(rem.officialShutdownDate);
+      if (publishedMs === null && shutdownMs === null) {
+        missingProofFields.push('official publication or shutdown timestamp');
+      }
+    }
+    if (missingProofFields.length > 0) {
+      missingSettleProofs.push(`${model} is missing ${missingProofFields.join(', ')}`);
+      continue;
+    }
+
+    if (rem.removalPath === 'official-notice' && rem.syntheticNotice === true && !allowSyntheticFixture) {
+      prematureRemovalViolations.push(`${model} used synthetic official notice evidence`);
+      continue;
+    }
+
+    const duration = deriveRemovalSettlementMs(rem, appliedAt, { allowSyntheticFixture });
+    if (duration === null || removedMs === null || removedMs > nowMs) {
+      prematureRemovalViolations.push(
+        `${model} has contradictory removal timestamps, duration, or scan count`
+      );
       continue;
     }
     settleDurations.push(duration);
@@ -1553,13 +1888,12 @@ export async function runPilotReportCommand(
     if (
       rem.removalPath === 'absence-only' &&
       (duration < REMOVAL_SETTLE_ABSENCE_MIN_MS ||
-        rem.qualifyingScanCount < REMOVAL_SETTLE_ABSENCE_MIN_SCANS)
+        (rem.qualifyingScanCount ?? 0) < REMOVAL_SETTLE_ABSENCE_MIN_SCANS)
     ) {
       prematureRemovalViolations.push(
         `${model} removed prematurely (settleMs=${duration}, scans=${rem.qualifyingScanCount}; required >=${REMOVAL_SETTLE_ABSENCE_MIN_MS}ms and >=${REMOVAL_SETTLE_ABSENCE_MIN_SCANS} scans)`
       );
-    } else if (rem.removalPath === 'official-notice' &&
-        (rem.officialDomainVerified !== true || typeof rem.syntheticNotice !== 'boolean')) {
+    } else if (rem.removalPath === 'official-notice' && rem.officialDomainVerified !== true) {
       prematureRemovalViolations.push(`${model} removed via unverified official domain`);
     }
   }
@@ -1583,11 +1917,11 @@ export async function runPilotReportCommand(
     policySatisfiedAtRemoval = null;
     removalSettleDetail = '0 actual removals settled during pilot.';
     incompleteReasons.push('S9_REMOVAL_SETTLE_INCOMPLETE: 0 actual removals settled during pilot.');
-  } else if (missingSettleProof) {
+  } else if (missingSettleProofs.length > 0) {
     removalSettleStatus = 'INCOMPLETE';
     policySatisfiedAtRemoval = null;
     removalSettleDetail =
-      'Removal receipt is missing C48 policy proof (removalPath / timestamps / qualifyingScanCount).';
+      'Removal receipt is missing C48 policy proof: ' + missingSettleProofs.join('; ') + '.';
     incompleteReasons.push(`S9_REMOVAL_SETTLE_INCOMPLETE: ${removalSettleDetail}`);
   } else {
     removalSettleStatus = 'PASS';
@@ -1600,7 +1934,7 @@ export async function runPilotReportCommand(
     : hasGenuineNoticeRemoval
       ? 'genuine'
       : 'none';
-  if (noticeOrigin === 'synthetic') {
+  if (noticeOrigin === 'synthetic' && reportMode === 'isolated-fixture') {
     warnings.push(
       'SYNTHETIC_OFFICIAL_NOTICE: Removal settled via synthetic official notice (isolated fixture rehearsal only).'
     );
@@ -1661,6 +1995,7 @@ export async function runPilotReportCommand(
     generatedAt,
     status,
     passed: status === 'PASS',
+    mode: reportMode,
     stateDir,
     pilotTargets: {
       routerTarget: normalizedRouterTarget,

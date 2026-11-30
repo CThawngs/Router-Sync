@@ -94,6 +94,17 @@ export interface CanonicalTickRouterActionInput {
   provider: string;
   modelId: string;
   action: string;
+  detectionKind?: string | undefined;
+  episodeId?: string | null | undefined;
+  evidenceId?: string | undefined;
+  sourceUrl?: string | null | undefined;
+  sourceRecordId?: string | null | undefined;
+  sourceLineageId?: string | null | undefined;
+  sourcePublishedAt?: string | null | undefined;
+  firstPlanCreatedAt?: string | null | undefined;
+  sourceShutdownDate?: string | null | undefined;
+  sourceDomainVerified?: boolean | undefined;
+  sourceSyntheticNotice?: boolean | undefined;
 }
 
 export interface CanonicalTickHarnessActionInput {
@@ -102,8 +113,26 @@ export interface CanonicalTickHarnessActionInput {
   providerId: string;
   modelId: string;
   action: string;
+  detectionKind?: string | undefined;
+  episodeId?: string | null | undefined;
+  evidenceId?: string | undefined;
+  sourceUrl?: string | null | undefined;
+  sourceRecordId?: string | null | undefined;
+  sourceLineageId?: string | null | undefined;
+  sourcePublishedAt?: string | null | undefined;
+  firstPlanCreatedAt?: string | null | undefined;
+  sourceShutdownDate?: string | null | undefined;
+  sourceDomainVerified?: boolean | undefined;
+  sourceSyntheticNotice?: boolean | undefined;
 }
 
+/**
+ * Canonical tick-plan hash.
+ *
+ * Provenance (detection episode, evidence id, research-ledger source identity,
+ * and publication/plan chronology) is part of the hashed payload so a receipt
+ * can never be replayed against a plan whose removal proof was swapped.
+ */
 export function computeCanonicalTickPlanHash(plan: {
   routerActions?: CanonicalTickRouterActionInput[] | undefined;
   harnessActions?: CanonicalTickHarnessActionInput[] | undefined;
@@ -118,6 +147,17 @@ export function computeCanonicalTickPlanHash(plan: {
       provider: a.provider,
       modelId: a.modelId,
       action: a.action,
+      detectionKind: a.detectionKind ?? null,
+      episodeId: a.episodeId ?? null,
+      evidenceId: a.evidenceId ?? null,
+      sourceUrl: a.sourceUrl ?? null,
+      sourceRecordId: a.sourceRecordId ?? null,
+      sourceLineageId: a.sourceLineageId ?? null,
+      sourcePublishedAt: a.sourcePublishedAt ?? null,
+      firstPlanCreatedAt: a.firstPlanCreatedAt ?? null,
+      sourceShutdownDate: a.sourceShutdownDate ?? null,
+      sourceDomainVerified: a.sourceDomainVerified ?? null,
+      sourceSyntheticNotice: a.sourceSyntheticNotice ?? null,
     })),
     harnessActions: plan.harnessActions.map((a) => ({
       harnessId: a.harnessId,
@@ -125,6 +165,17 @@ export function computeCanonicalTickPlanHash(plan: {
       providerId: a.providerId,
       modelId: a.modelId,
       action: a.action,
+      detectionKind: a.detectionKind ?? null,
+      episodeId: a.episodeId ?? null,
+      evidenceId: a.evidenceId ?? null,
+      sourceUrl: a.sourceUrl ?? null,
+      sourceRecordId: a.sourceRecordId ?? null,
+      sourceLineageId: a.sourceLineageId ?? null,
+      sourcePublishedAt: a.sourcePublishedAt ?? null,
+      firstPlanCreatedAt: a.firstPlanCreatedAt ?? null,
+      sourceShutdownDate: a.sourceShutdownDate ?? null,
+      sourceDomainVerified: a.sourceDomainVerified ?? null,
+      sourceSyntheticNotice: a.sourceSyntheticNotice ?? null,
     })),
   });
   return crypto.createHash('sha256').update(canonicalPayload).digest('hex').slice(0, 16);

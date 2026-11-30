@@ -685,6 +685,69 @@ describe('C45-WP4 Controlled MCP `apply_plan` Tool', () => {
     }
   });
 
+  it('F4: binds removal provenance into the canonical planHash so swapping the research-ledger record id fails Gate 2 with PLAN_HASH_MISMATCH', async () => {
+    const now = '2026-11-24T12:00:00.000Z';
+    const routerActions = [
+      {
+        targetType: 'router',
+        router: '9router',
+        comboName: 'coding-main',
+        provider: 'openai',
+        modelId: 'gpt-4o-old',
+        fullStep: 'openai/gpt-4o-old',
+        action: 'REMOVE_MODEL',
+        reason: 'OFFICIAL_DEPRECATION',
+        detectionKind: 'official-notice',
+        episodeId: 'episode-1',
+        evidenceId: 'evidence-1',
+        sourceUrl: 'https://platform.openai.com/docs/deprecations',
+        sourceRecordId: 'record-1',
+        sourceLineageId: 'lineage-1',
+        sourcePublishedAt: now,
+        firstPlanCreatedAt: now,
+        sourceShutdownDate: null,
+        sourceDomainVerified: true,
+        sourceSyntheticNotice: false,
+        sourceFirstChangedAt: now,
+        planCreatedAt: now,
+        detectionLatencyMs: 0,
+      },
+    ];
+    const { planPath, planHash } = writeTickPlan({ routerActions, harnessActions: [] });
+    const daemonToken = createApprovalToken(planHash);
+
+    // The provenance is part of the hashed payload, so swapping the research
+    // record id must invalidate the plan hash before any write happens.
+    const origPlanRaw = fs.readFileSync(planPath, 'utf8');
+    const tampered = JSON.parse(origPlanRaw) as Record<string, any>;
+    (tampered['routerActions'] as Array<Record<string, any>>)[0]!['sourceRecordId'] = 'record-2';
+    fs.writeFileSync(planPath, JSON.stringify(tampered, null, 2), 'utf8');
+
+    const mcp = await connectClient();
+    try {
+      const tamperedRes = await mcp.call('apply_plan', {
+        planHash,
+        targets: ['router:nine/coding-main'],
+        approvalToken: daemonToken.token,
+      });
+      expect(tamperedRes.isError).toBe(true);
+      expect(tamperedRes.body['errorCode']).toBe('PLAN_HASH_MISMATCH');
+      expect(readApplyHistory(stateDir).receipts).toHaveLength(0);
+
+      // Restore the valid plan: the approval token was NOT consumed at Gate 2.
+      fs.writeFileSync(planPath, origPlanRaw, 'utf8');
+      const okAfterRestore = await mcp.call('apply_plan', {
+        planHash,
+        targets: ['router:nine/coding-main'],
+        approvalToken: daemonToken.token,
+      });
+      expect(okAfterRestore.isError).toBe(false);
+      expect(okAfterRestore.body['applied']).toBe(true);
+    } finally {
+      await mcp.close();
+    }
+  });
+
   it('F3: rejects router targets with zero matching plan actions or zero effective diff without consuming approvalToken or minting apply-history receipts', async () => {
     const mcp = await connectClient();
     try {

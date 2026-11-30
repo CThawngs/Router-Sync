@@ -357,6 +357,7 @@ export function createCliProgram(): Command {
     .option('--unplanned-interventions <n>', 'Owner-observed unplanned interventions (required for a passing report)')
     .option('--pilot-started-at <iso-8601>', 'Restrict evidence to this pilot start, within the last 30 days')
     .option('--accept-vacuous-detection', 'Explicitly waive an empty detection sample, with a report warning')
+    .option('--mode <mode>', "Sign-off mode: 'live' (default, rejects synthetic evidence) or 'isolated-fixture' (state dir must be inside os.tmpdir())")
     .option('--out <file>', 'Write formatted report to external file (must be outside <stateDir>)')
     .option('--json', 'Emit deterministic machine-readable PilotReportResult JSON')
     .action(
@@ -370,11 +371,15 @@ export function createCliProgram(): Command {
         unplannedInterventions?: string;
         acceptVacuousDetection?: boolean;
         pilotStartedAt?: string;
+        mode?: string;
         out?: string;
         json?: boolean;
       }) => {
-        const { runPilotReportCommand } = await import('./commands/pilot-report.js');
-        await runPilotReportCommand(opts);
+        const pilotReport = await import('./commands/pilot-report.js');
+        await pilotReport.runPilotReportCommand({
+          ...opts,
+          mode: pilotReport.normalizePilotReportMode(opts.mode),
+        });
       }
     );
 
