@@ -23,9 +23,33 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { spawnSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { describeSpawnFailure } from '../harness/spawn-diagnostics.js';
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const requireFromRepo = createRequire(path.join(repoRoot, 'package.json'));
+
+/**
+ * Budget for a single spawned command that is expected to be quick.
+ *
+ * The CLI calls below answer in well under a minute; the budget only exists so
+ * that a hung child cannot block the whole job.
+ */
+const DEFAULT_COMMAND_TIMEOUT_MS = 180000;
+
+/**
+ * Budget for the npm install of the packed tarballs.
+ *
+ * Evidence: CI run 46329790579 (2026-11-30) failed on windows-latest/node 22
+ * because this step was killed at the old 180 s cap. That job spent 250 s in
+ * the e2e step against 67-93 s on every other leg, and the failure message was
+ * empty because npm was killed before it printed anything.
+ *
+ * The install is network and toolchain bound - better-sqlite3 may compile
+ * natively on a Windows runner - and the repo's own `tools/ci/footprint.mjs`
+ * already gives the same npm install 300 s. 480 s still fits inside the
+ * beforeAll budget below.
+ */
+const NPM_INSTALL_TIMEOUT_MS = 480000;
 
 let tmpRoot = '';
 let projectDir = '';
@@ -56,17 +80,39 @@ function sha256File(file: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-function run(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string } = {}) {
+/** Result of one spawned command, including why it failed. */
+type RunResult = {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  signal: NodeJS.Signals | null;
+  error: Error | undefined;
+  elapsedMs: number;
+};
+
+function run(
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeoutMs?: number } = {}
+): RunResult {
+  const startedAt = Date.now();
   const r = spawnSync(cmd, args, {
     encoding: 'utf8',
-    timeout: 180000,
+    timeout: opts.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
     maxBuffer: 64 * 1024 * 1024,
     cwd: opts.cwd ?? repoRoot,
     env: opts.env ?? process.env,
     input: opts.input ?? '',
     shell: process.platform === 'win32',
   });
-  return { code: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  return {
+    code: r.status,
+    stdout: r.stdout ?? '',
+    stderr: r.stderr ?? '',
+    signal: r.signal,
+    error: r.error,
+    elapsedMs: Date.now() - startedAt,
+  };
 }
 
 /** Environment that isolates every path the CLI can touch. */
@@ -171,7 +217,9 @@ function packAndInstall(): void {
     if (!fs.existsSync(pkgJsonPath)) continue;
     const res = run('pnpm', ['pack', '--pack-destination', packDir], { cwd: path.join(repoRoot, pkgDir) });
     if (res.code !== 0) {
-      throw new Error(`pnpm pack failed for ${pkgDir}:\n${res.stdout}\n${res.stderr}`);
+      throw new Error(
+        `pnpm pack failed for ${pkgDir} after ${res.elapsedMs} ms (${describeSpawnFailure(res)}):\n${res.stdout}\n${res.stderr}`
+      );
     }
     const name = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')).name.replace('@', '').replace('/', '-');
     const tgz = fs.readdirSync(packDir).find((f) => f.startsWith(name + '-'));
@@ -184,11 +232,15 @@ function packAndInstall(): void {
     JSON.stringify({ name: 'routersync-e2e', version: '1.0.0', private: true }, null, 2),
     'utf8'
   );
-  const res = run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error', ...tarballs], {
-    cwd: projectDir,
-  });
+  const res = run(
+    'npm',
+    ['install', '--no-audit', '--no-fund', '--loglevel=error', ...tarballs],
+    { cwd: projectDir, timeoutMs: NPM_INSTALL_TIMEOUT_MS }
+  );
   if (res.code !== 0) {
-    throw new Error(`npm install of the packed tarballs failed:\n${res.stdout}\n${res.stderr}`);
+    throw new Error(
+      `npm install of the packed tarballs failed after ${res.elapsedMs} ms (${describeSpawnFailure(res)}):\n${res.stdout}\n${res.stderr}`
+    );
   }
 }
 
@@ -272,7 +324,9 @@ beforeAll(async () => {
   );
 
   packAndInstall();
-}, 600000);
+  // The hook budget covers the whole setup: the npm install alone may use up
+  // to NPM_INSTALL_TIMEOUT_MS, so it cannot stay below that number.
+}, 900000);
 
 afterAll(async () => {
   await stopProcess(daemonProc);
