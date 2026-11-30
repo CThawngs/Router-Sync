@@ -30,6 +30,11 @@ import {
 } from '@routersync/core';
 import { expandTilde } from '../config/loader.js';
 import {
+  buildNormalizedModelIdSet,
+  catalogContainsModelId,
+} from '../sync/step-exists.js';
+import { evaluateProviderVerificationChanges } from '../sync/provider-verification-status.js';
+import {
   detectFieldAnomalies,
   type FieldAnomalyEntry,
   type FieldCatalogSnapshot,
@@ -65,6 +70,49 @@ export const FIELD_REPORT_BUNDLE_FILES = [
   'config-shape.json',
   'README.md',
 ] as const;
+
+/**
+ * OP-01 cross-frame carry. Reads the most recently generated sibling frame's
+ * verification status from its summary.json, so a provider that becomes
+ * verifiable exactly at a frame boundary or build cutover still fires the
+ * gate. Frames are ordered by the `generatedAt` timestamp inside summary.json,
+ * never by folder name (`ngay-9` sorts after `ngay-10`, and a different name
+ * may be the real previous frame). Frames with a missing, malformed or
+ * timestamp-less summary.json are skipped. No extra bundle file is written:
+ * the 8-file ceiling is unchanged.
+ */
+function readPriorVerificationStatus(outDir: string): Record<string, boolean> {
+  const parent = path.dirname(outDir);
+  const currentName = path.basename(outDir);
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(parent, { withFileTypes: true });
+  } catch {
+    return {};
+  }
+  const candidates: Array<{ generatedAt: number; latestStatus: Record<string, boolean> }> = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === currentName) continue;
+    const summaryPath = path.join(parent, entry.name, 'summary.json');
+    if (!fs.existsSync(summaryPath)) continue;
+    try {
+      const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8')) as {
+        generatedAt?: string;
+        verificationStatusChanges?: { latestStatus?: Record<string, boolean> };
+      };
+      const latest = summary.verificationStatusChanges?.latestStatus;
+      const generatedAt =
+        typeof summary.generatedAt === 'string' ? Date.parse(summary.generatedAt) : Number.NaN;
+      if (latest && typeof latest === 'object' && Number.isFinite(generatedAt)) {
+        candidates.push({ generatedAt, latestStatus: latest });
+      }
+    } catch {
+      continue;
+    }
+  }
+  candidates.sort((a, b) => b.generatedAt - a.generatedAt);
+  return candidates.length > 0 ? candidates[0]!.latestStatus : {};
+}
 
 const FORBIDDEN_RUNTIME_FILENAMES = new Set(['bots.json', 'routines.json']);
 const FOLD_PATH_CASE = process.platform === 'win32' || process.platform === 'darwin';
@@ -109,6 +157,7 @@ export interface FieldReportSummaryPayload {
     freezes: number;
     unfreezes: number;
     providers: number;
+    providers_status_changed: number;
     models: number;
   };
   anomalyCount: number;
@@ -129,6 +178,12 @@ export interface FieldReportSummaryPayload {
     consentValid: boolean;
     activeConsentTargets: number;
     latestTickMode: string | null;
+  };
+  verificationStatusChanges: {
+    changedProviderIds: string[];
+    requiresAbsentCrossCheck: boolean;
+    latestStatus: Record<string, boolean>;
+    note: string | null;
   };
   inboxSummary: {
     totalItems: number;
@@ -737,6 +792,9 @@ function buildFieldReportReadmeVi(): string {
     '## Quy trình phân loại',
     'Gửi thư mục này cho nhóm phụ trách theo đúng sổ tay `docs/runbook/FIELD-FINDINGS.md` để `Data-AI` phân loại từng mục trong `anomalies.json`.',
     '',
+    '## OP-01 verification gate',
+    'If a provider becomes verifiable after being unverifiable, cross-check every ABSENT model for that provider against the raw catalog before accepting the day as clean.',
+    '',
   ].join('\n');
 }
 
@@ -1275,6 +1333,16 @@ export async function runFieldReportCommand(
     }
   }
 
+  const scannedNormSetByTickAndProvider = parsedTicks.map((tick) => {
+    const byProv = new Map<string, Set<string>>();
+    for (const pObs of tick.providers) {
+      if (!pObs.unverifiable && pObs.scanned && pObs.ok && pObs.scannedModels !== null) {
+        byProv.set(pObs.providerId, buildNormalizedModelIdSet(pObs.scannedModels));
+      }
+    }
+    return byProv;
+  });
+
   const modelsList: FieldModelSummary[] = [];
   for (const [providerId, modelSet] of [...knownModelsByProvider.entries()].sort((a, b) =>
     a[0].localeCompare(b[0])
@@ -1296,9 +1364,13 @@ export async function runFieldReportCommand(
             timelineId: evtId,
           });
         } else if (pObs.scanned && pObs.ok && pObs.scannedModels !== null) {
+          const normScannedSet = scannedNormSetByTickAndProvider[idx]?.get(providerId);
           observations.push({
             timestamp: tick.startedAt,
-            status: pObs.scannedModels.includes(modelId) ? 'present' : 'absent',
+            status:
+              normScannedSet && catalogContainsModelId(normScannedSet, modelId)
+                ? 'present'
+                : 'absent',
             timelineId: evtId,
           });
         }
@@ -1432,6 +1504,18 @@ export async function runFieldReportCommand(
     severityCounts[a.severity] += 1;
   }
 
+  const priorVerificationStatus = readPriorVerificationStatus(outDir);
+  const verificationStatusChanges = evaluateProviderVerificationChanges(
+    parsedTicks.flatMap((tick) =>
+      tick.providers.map((provider) => ({
+        providerId: provider.providerId,
+        timestamp: tick.startedAt,
+        unverifiable: provider.unverifiable,
+      }))
+    ),
+    priorVerificationStatus
+  );
+
   const rawSummary: FieldReportSummaryPayload = {
     schemaVersion: 1,
     generatedAt,
@@ -1448,6 +1532,7 @@ export async function runFieldReportCommand(
       freezes: timeline.filter((e) => e.kind === 'freeze').length,
       unfreezes: timeline.filter((e) => e.kind === 'unfreeze').length,
       providers: providersList.length,
+      providers_status_changed: verificationStatusChanges.providersStatusChanged,
       models: modelsList.length,
     },
     anomalyCount: anomalies.length,
@@ -1464,6 +1549,14 @@ export async function runFieldReportCommand(
       activeConsentTargets: consentState.activeTargets.length,
       latestTickMode:
         parsedTicks.length > 0 ? parsedTicks[parsedTicks.length - 1]!.mode : null,
+    },
+    verificationStatusChanges: {
+      changedProviderIds: verificationStatusChanges.changedProviderIds,
+      requiresAbsentCrossCheck: verificationStatusChanges.requiresAbsentCrossCheck,
+      latestStatus: verificationStatusChanges.latestStatus,
+      note: verificationStatusChanges.requiresAbsentCrossCheck
+        ? 'OP-01: cross-check ABSENT models against the raw catalog before accepting this day as clean.'
+        : null,
     },
     inboxSummary: {
       totalItems: filteredInboxItems.length,
