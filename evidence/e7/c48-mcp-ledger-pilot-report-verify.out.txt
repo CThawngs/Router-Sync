@@ -1,0 +1,1897 @@
+
+> routersync@0.1.0 test:file <private-provider-2>
+> vitest run "packages/mcp-server/test/c46-f5-mcp-negative-gates.test.ts" "packages/mcp-server/test/mcp.test.ts" "packages/cli/test/c46-f6-pilot-report.test.ts" "packages/cli/test/verify.test.ts"
+
+
+ RUN  v4.1.12 <private-provider-1>
+
+ ✓ |packages| packages/mcp-server/test/c46-f5-mcp-negative-gates.test.ts (6 tests) 2362ms
+     ✓ F5-4 & F5-5: MCP submit_research enforces weekly 5-session cap, maxWeeklyResearchSessions=0, same-week sessionId reuse + dedup vs consumedAt, and rejects cross-week W48->W49 sessionId replay  663ms
+     ✓ F5-6, F5-7 & F5-8: MCP apply_plan enforces missing/off/unconsented token gates, single-use consumed approvalToken replay rejection, and wrong planHash / tampered HMAC / expired TTL rejections with 0 mutations  641ms
+     ✓ F5-9 (MCP): active freeze AND corrupted freeze.json block apply_plan WITH valid token AND WITHOUT token (auto-safe) on router + harness without consuming approvalToken (kills M10)  439ms
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A4 & A5: Canonical Verification Labels & Word-Boundary Matching > A4: word-boundary matching prevents cross-model deprecation notice leaks
+VERIFY-SUMMARY models=2 remaining=0 proposals=2
+  LABEL ĐÃ-XÁC-NHẬN-CÒN: 2
+  LABEL ĐÃ-XÁC-NHẬN-NGỪNG: 0
+  LABEL SẮP-NGỪNG: 0
+  LABEL NGHI-NGỪNG: 0
+  LABEL CHƯA-XÁC-MINH: 0
+  LABEL QUOTA: 0
+  LABEL CHƯA-QUÉT: 0
+  LABEL QUOTA-NO-LIST: 0
+  PROPOSALS (F5): 2 combo/agent updates staged
+VERIFY requests=7 paid=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A8: Research Submission & Inbox Management > research submit validates schema, truncates snippet to <= 300, and does zero router writes
+RESEARCH-SUBMIT id=test-provider/test-model conclusion=ĐÃ-NGỪNG-HOÀN-TOÀN sourceTier=secondary url=https://official-docs.example.com/deprecations snippet_len=300 sessionId=auto-2026-W49-66b95e5c-328 status=ACCEPTED (untrusted evidence saved, zero router writes)
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A8: Research Submission & Inbox Management > inbox list, ack, and snooze manage items without router writes
+INBOX-ACK id=item-1 status=ACKNOWLEDGED at=2026-11-30T01:50:29.692Z
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A8: Research Submission & Inbox Management > inbox list, ack, and snooze manage items without router writes
+INBOX-SNOOZE id=item-2 days=3 snoozeUntil=2026-12-03T01:50:29.696Z status=SNOOZED
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > second tick run within 15 minutes yields 0 requests and UNCHANGED
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=2 unchanged=0 backoff=0 inbox_added=2
+  PROVIDER prefix=node-b label=OK status=200 models=2 changed=yes added=0 grace=0 dead=0
+  PROVIDER prefix=groq label=OK status=200 models=2 changed=yes added=0 grace=0 dead=0
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > second tick run within 15 minutes yields 0 requests and UNCHANGED
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=0 unchanged=2 backoff=0 inbox_added=0
+  PROVIDER prefix=node-b label=UNCHANGED status=200 models=2 changed=no reason=MIN_INTERVAL_SKIPPED added=0 grace=0 dead=0
+  PROVIDER prefix=groq label=UNCHANGED status=200 models=2 changed=no reason=MIN_INTERVAL_SKIPPED added=0 grace=0 dead=0
+TICK requests=0 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > records AUTH_ERROR and alerts inbox when provider returns HTTP 401
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=0 unchanged=0 backoff=0 inbox_added=2
+  PROVIDER prefix=node-b label=AUTH_ERROR status=401 models=0 changed=no reason=AUTH_ERROR added=0 grace=0 dead=0 backoff=120s
+  PROVIDER prefix=groq label=AUTH_ERROR status=401 models=0 changed=no reason=AUTH_ERROR added=0 grace=0 dead=0 backoff=120s
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > E8: tick generates ABSENT-STABLE across 3 cycles (>=24h) and does not re-add after 4th cycle
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=2 unchanged=0 backoff=0 inbox_added=3
+  PROVIDER prefix=node-b label=OK status=200 models=9 changed=yes added=0 grace=0 dead=1
+  PROVIDER prefix=groq label=OK status=200 models=9 changed=yes added=0 grace=0 dead=0
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > E8: tick generates ABSENT-STABLE across 3 cycles (>=24h) and does not re-add after 4th cycle
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=1 unchanged=1 backoff=0 inbox_added=0
+  PROVIDER prefix=node-b label=OK status=200 models=9 changed=yes added=0 grace=0 dead=1
+  PROVIDER prefix=groq label=UNCHANGED status=200 models=9 changed=no added=0 grace=0 dead=0
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > E9: node-b 94->69 bulk drop capped; no ABSENT-STABLE created when shrink > 10%
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=2 unchanged=0 backoff=0 inbox_added=53
+  PROVIDER prefix=node-b label=OK status=200 models=69 changed=yes added=0 grace=0 dead=25
+  PROVIDER prefix=groq label=OK status=200 models=69 changed=yes added=0 grace=0 dead=0
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > E9: node-b 94->69 bulk drop capped; no ABSENT-STABLE created when shrink > 10%
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=1 unchanged=1 backoff=0 inbox_added=0
+  PROVIDER prefix=node-b label=OK status=200 models=69 changed=yes added=0 grace=0 dead=25
+  PROVIDER prefix=groq label=UNCHANGED status=200 models=69 changed=no added=0 grace=0 dead=0
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > E10: tick prunes absenceCounts older than 7 days for groq
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=2 unchanged=0 backoff=0 inbox_added=1
+  PROVIDER prefix=node-b label=OK status=200 models=95 changed=yes added=0 grace=94 dead=0
+  PROVIDER prefix=groq label=OK status=200 models=1 changed=yes added=0 grace=0 dead=0
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > G3a: NEW-CANDIDATE skips blacklisted model id
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=2 unchanged=0 backoff=0 inbox_added=3
+  PROVIDER prefix=node-b label=OK status=200 models=3 changed=yes added=2 grace=0 dead=0
+  PROVIDER prefix=groq label=OK status=200 models=1 changed=yes added=0 grace=0 dead=0
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > G3b: isAdded only true for provider that actually added the model
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=2 unchanged=0 backoff=0 inbox_added=1
+  PROVIDER prefix=node-b label=OK status=200 models=2 changed=yes added=1 grace=0 dead=0
+  PROVIDER prefix=groq label=OK status=200 models=1 changed=yes added=0 grace=0 dead=0
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > G3c: AUTH_ERROR inbox id stable across two ticks
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=0 unchanged=0 backoff=0 inbox_added=2
+  PROVIDER prefix=node-b label=AUTH_ERROR status=401 models=0 changed=no reason=AUTH_ERROR added=0 grace=0 dead=0 backoff=120s
+  PROVIDER prefix=groq label=AUTH_ERROR status=401 models=0 changed=no reason=AUTH_ERROR added=0 grace=0 dead=0 backoff=120s
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > G3c: AUTH_ERROR inbox id stable across two ticks
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=0 unchanged=0 backoff=0 inbox_added=0
+  PROVIDER prefix=node-b label=AUTH_ERROR status=401 models=0 changed=no reason=AUTH_ERROR added=0 grace=0 dead=0 backoff=240s
+  PROVIDER prefix=groq label=AUTH_ERROR status=401 models=0 changed=no reason=AUTH_ERROR added=0 grace=0 dead=0 backoff=240s
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > G3d: inbox trim keeps unacknowledged and active snoozed items past 200
+TICK-SUMMARY mode=propose scanned=2 skipped=0 changed=0 unchanged=0 backoff=0 inbox_added=0
+  PROVIDER prefix=node-b label=TRANSIENT status=200 models=0 changed=no reason=TRANSIENT added=0 grace=0 dead=0 backoff=120s
+  PROVIDER prefix=groq label=TRANSIENT status=200 models=0 changed=no reason=TRANSIENT added=0 grace=0 dead=0 backoff=120s
+TICK requests=9 paid-requests=0 tokens=0 llm-calls=0
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > G4: rank preview writes zero new files in temp dir without write flags
+==============================================================================
+ROUTERSYNC MODEL RANKING — PREVIEW ONLY (Policy §8.4 + Dynamic Tiers + D1)
+==============================================================================
+Lost Providers Count (Target 0): 0
+Config: <HOME>\Temp\rs-policy-HI1Eia\routersync\ranking.yaml (custom loaded)
+Active Tiers in Config: (neutral - no custom tiers)
+Excluded Combos: test-1, test-2, test-3
+Mode: PREVIEW-ONLY (Không thay đổi dữ liệu trong router DB)
+Criteria: Lexicographic Priority (1:Phân cấp thứ bậc mô hình -> 2:Độ lớn ngữ cảnh (Context Window))
+Tail Interleaving (D1): Bật (xen kẽ provider round-robin ở Fallback & UNRATED)
+------------------------------------------------------------------------------
+
+[9ROUTER] Combo: test-combo
+  Số bước: 2 -> 2 (Loại bỏ: 0 [])
+  Số bước đổi vị trí: 0
+  Nhà cung cấp mất đại diện: 0
+  Top 5 Trước:
+    1. provider-a/model-1
+    2. provider-a/model-2
+  Top 5 Sau khi Xếp Hạng:
+    1. [UNRATED] provider-a/model-1
+    2. [UNRATED] provider-a/model-2
+  Độ phủ Provider Sau: provider-a:2
+
+[OMNIROUTE] Combo: omni-test-combo
+  Số bước: 2 -> 2 (Loại bỏ: 0 [])
+  Số bước đổi vị trí: 0
+  Nhà cung cấp mất đại diện: 0
+  Top 5 Trước:
+    1. provider-b/model-1
+    2. provider-b/model-2
+  Top 5 Sau khi Xếp Hạng:
+    1. [UNRATED] provider-b/model-1
+    2. [UNRATED] provider-b/model-2
+  Độ phủ Provider Sau: provider-b:2
+
+==============================================================================
+TỔNG KẾT: Hoàn thành xếp hạng xem trước trên 2 combo.
+TỔNG NHÀ CUNG CẤP MẤT ĐẠI DIỆN: 0
+LƯU Ý: Đây là bản xem trước an toàn (PREVIEW-ONLY). Router DB hoàn toàn giữ nguyên.
+==============================================================================
+
+stdout | packages/cli/test/verify.test.ts > Round C4c1 Verification Engine & Wire-Up > A9 & A3: Tick Idempotency, 15m Gate, and Unified Accounting > G4: rank preview writes zero new files in temp dir without write flags
+==============================================================================
+ROUTERSYNC MODEL RANKING — PREVIEW ONLY (Policy §8.4 + Dynamic Tiers + D1)
+==============================================================================
+Lost Providers Count (Target 0): 0
+Config: <HOME>\Temp\rs-policy-HI1Eia\routersync\ranking.yaml (custom loaded)
+Active Tiers in Config: (neutral - no custom tiers)
+Excluded Combos: test-1, test-2, test-3
+Mode: PREVIEW-ONLY (Không thay đổi dữ liệu trong router DB)
+Criteria: Lexicographic Priority (1:Phân cấp thứ bậc mô hình -> 2:Độ lớn ngữ cảnh (Context Window))
+Tail Interleaving (D1): Bật (xen kẽ provider round-robin ở Fallback & UNRATED)
+------------------------------------------------------------------------------
+
+[9ROUTER] Combo: test-combo
+  Số bước: 2 -> 2 (Loại bỏ: 0 [])
+  Số bước đổi vị trí: 0
+  Nhà cung cấp mất đại diện: 0
+  Top 5 Trước:
+    1. provider-a/model-1
+    2. provider-a/model-2
+  Top 5 Sau khi Xếp Hạng:
+    1. [UNRATED] provider-a/model-1
+    2. [UNRATED] provider-a/model-2
+  Độ phủ Provider Sau: provider-a:2
+
+[OMNIROUTE] Combo: omni-test-combo
+  Số bước: 2 -> 2 (Loại bỏ: 0 [])
+  Số bước đổi vị trí: 0
+  Nhà cung cấp mất đại diện: 0
+  Top 5 Trước:
+    1. provider-b/model-1
+    2. provider-b/model-2
+  Top 5 Sau khi Xếp Hạng:
+    1. [UNRATED] provider-b/model-1
+    2. [UNRATED] provider-b/model-2
+  Độ phủ Provider Sau: provider-b:2
+
+==============================================================================
+TỔNG KẾT: Hoàn thành xếp hạng xem trước trên 2 combo.
+TỔNG NHÀ CUNG CẤP MẤT ĐẠI DIỆN: 0
+LƯU Ý: Đây là bản xem trước an toàn (PREVIEW-ONLY). Router DB hoàn toàn giữ nguyên.
+==============================================================================
+
+ ✓ |packages| packages/cli/test/verify.test.ts (35 tests) 2342ms
+       ✓ E9: node-b 94->69 bulk drop capped; no ABSENT-STABLE created when shrink > 10%  352ms
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "timestamp": "2026-11-25T10:00:00.000Z",
+  "startedAt": "2026-11-25T10:00:00.000Z",
+  "endedAt": "2026-11-25T10:00:00.339Z",
+  "durationMs": 339,
+  "resources": {
+    "rssBytes": 195837952,
+    "heapUsedBytes": 58625096,
+    "cpuUserMs": 375,
+    "cpuSystemMs": 94
+  },
+  "mode": "observe",
+  "effectiveMode": "observe",
+  "requests": 8,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 0,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 10,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {},
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "no_actionable_alerts",
+    "durationMs": 0
+  }
+}
+
+{
+  "schemaVersion": 1,
+  "checkedAt": "2026-11-25T10:00:01.000Z",
+  "status": "READY_FOR_OWNER_LIVE_PILOT",
+  "vietnameseGateStatus": "sẵn sàng chạy thật",
+  "pilotTargets": {
+    "routerTarget": "router:nine/rs-pilot",
+    "harnessTarget": "harness:hermes"
+  },
+  "pilotPhase": "NEEDS_INITIAL_PROPOSE_CONSENT",
+  "checks": [
+    {
+      "id": "freeze_clear",
+      "passed": true,
+      "detail": "Emergency freeze circuit breaker is clear (frozen=false)."
+    },
+    {
+      "id": "config_and_doctor_health",
+      "passed": true,
+      "detail": "Config schema valid, 0 circular dependencies, status.json fresh (0m <= 30m threshold)."
+    },
+    {
+      "id": "pilot_targets_readable",
+      "passed": true,
+      "detail": "Pilot targets readable: router:nine/rs-pilot (nine-rehearsal.sqlite) + harness:hermes (config.yaml)."
+    },
+    {
+      "id": "tmpdir_backup_rollback_rehearsal",
+      "passed": true,
+      "detail": "Isolated backup + parser + byte-exact SHA-256 rollback rehearsal passed in os.tmpdir()/rs-livecheck-tMZTxY (0 live mutations)."
+    },
+    {
+      "id": "consent_and_promotion_state",
+      "passed": true,
+      "detail": "Consent & apply-history HMAC integrity verified (pilotPhase=NEEDS_INITIAL_PROPOSE_CONSENT)."
+    },
+    {
+      "id": "cost_and_release_hygiene",
+      "passed": true,
+      "detail": "tier0Tokens=0, tier0LlmCalls=0, tier0PaidRequests=0, weeklySessions=0/5 (budgetExceeded=false). 8 publishable + 2 private manifests consistent at version 0.1.0 (prepareV1Release dry-run verified)."
+    },
+    {
+      "id": "live_gate_hint",
+      "passed": true,
+      "detail": "routerDb (nine-rehearsal.sqlite): trong os.tmpdir() — không cần cờ; harnessConfig (config.yaml): trong os.tmpdir() — không cần cờ."
+    }
+  ],
+  "blockingReasons": [],
+  "ownerNextCommands": [
+    "routersync consent grant --target router:nine/rs-pilot --level propose",
+    "routersync consent grant --target harness:hermes --level propose",
+    "routersync plan"
+  ]
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "ok": true,
+  "policyId": "ecc2c1062f6e3dfd06b64b1d4a4cd71f",
+  "updatedAt": "2026-11-30T01:50:33.759Z",
+  "entry": {
+    "target": "router:nine/rs-pilot",
+    "targetKind": "router",
+    "routerId": "nine",
+    "comboName": "rs-pilot",
+    "level": "propose",
+    "grantedAt": "2026-11-30T01:50:33.759Z",
+    "expiresAt": "2026-12-30T01:50:33.759Z"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "ok": true,
+  "policyId": "ecc2c1062f6e3dfd06b64b1d4a4cd71f",
+  "updatedAt": "2026-11-30T01:50:33.786Z",
+  "entry": {
+    "target": "harness:hermes",
+    "targetKind": "harness",
+    "harnessId": "hermes",
+    "level": "propose",
+    "grantedAt": "2026-11-30T01:50:33.786Z",
+    "expiresAt": "2026-12-30T01:50:33.786Z"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "ok": true,
+  "configFile": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-e2e-b50ETt\\router\\routersync.yaml",
+  "plans": [
+    {
+      "routerId": "nine",
+      "adapter": "9router",
+      "plan": {
+        "id": "plan_1796003433812_oyhppz0",
+        "target": "nine",
+        "timestamp": "2026-11-30T01:50:33.812Z",
+        "additions": [],
+        "modifications": [
+          {
+            "id": "rs-pilot",
+            "name": "rs-pilot",
+            "strategy": "priority",
+            "models": [
+              "openai/gpt-4.1",
+              "openai/gpt-4.1-mini",
+              "openai/gpt-4.1-nano",
+              "openai/o3-mini",
+              "openai/o4-mini",
+              "openai/gpt-4o",
+              "openai/gpt-4o-mini",
+              "openai/gpt-4.5",
+              "openai/gpt-5-nano",
+              "openai/gpt-4o-legacy"
+            ],
+            "managed": true,
+            "minSteps": 1,
+            "freeOnly": false,
+            "autoMaintain": false,
+            "updatedAt": "2026-11-30T01:50:33.812Z"
+          }
+        ],
+        "deletions": [],
+        "reasons": {
+          "rs-pilot": "UPDATED: models or strategy adjusted"
+        }
+      },
+      "totalSteps": 10,
+      "keepSteps": 10
+    }
+  ]
+}
+
+ ✓ |packages| packages/mcp-server/test/mcp.test.ts (22 tests) 1338ms
+{
+  "app": "hermes",
+  "directionAMode": "write-adapter",
+  "editable": true,
+  "targetProviders": [
+    "openai"
+  ],
+  "additions": [
+    {
+      "provider": "openai",
+      "model": "gpt-4.1-nano"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-4.5"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-4o"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-4o-legacy"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-4o-mini"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-5-nano"
+    },
+    {
+      "provider": "openai",
+      "model": "o3-mini"
+    },
+    {
+      "provider": "openai",
+      "model": "o4-mini"
+    }
+  ],
+  "removals": [],
+  "defaultSlotWarnings": [],
+  "configPath": "<HOME>\\.hermes\\config.yaml",
+  "guidance": [
+    "Use /reload-mcp in active chat for MCP changes; restart gateway or start a new CLI turn for config.yaml model/provider changes."
+  ],
+  "planHash": "1aeb98212c17f108445f111499687298f31796def6578c24ca928ac1514c39ae",
+  "reloadRequired": true,
+  "runningProcesses": []
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+
+======================================================
+[routersync] REVIEWING PENDING CHANGES BEFORE WRITING
+======================================================
+Router [nine] (9router):
+  Additions: 0, Modifications: 1, Deletions: 0
+======================================================
+
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "mode": "live-write",
+  "status": "SUCCESS",
+  "results": [
+    {
+      "success": true,
+      "target": "9router",
+      "appliedAt": "2026-11-30T01:50:34.942Z",
+      "planId": "plan_1796003434908_unc36gx",
+      "readBackVerified": true,
+      "staleDetected": false,
+      "readBackLevel": "db-only (degraded)",
+      "canonicalReadBackLevel": "db-only",
+      "degradedReason": "no-api-path"
+    }
+  ],
+  "timestamp": "2026-11-30T01:50:34.941Z",
+  "snapshots": [
+    {
+      "routerId": "nine",
+      "snapshotId": "snap_1796003434929_l90fjlv",
+      "file": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-e2e-b50ETt\\state\\snapshots\\snap_1796003434929_l90fjlv.json"
+    }
+  ]
+}
+
+{
+  "app": "hermes",
+  "configPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-e2e-b50ETt\\home\\.hermes\\config.yaml",
+  "backupPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-e2e-b50ETt\\home\\.hermes\\config.yaml.pre-pilot.bak",
+  "applied": true,
+  "rolledBack": false,
+  "readBackVerified": true,
+  "reloadRequired": true,
+  "runningProcesses": [],
+  "planHash": "1aeb98212c17f108445f111499687298f31796def6578c24ca928ac1514c39ae",
+  "preSha256": "58dad241e4ef1e1402cfd59e378e6fecf84a5104f9cb15c1914deb6c83f27d6a",
+  "postSha256": "e4dbd714e923f06d38d7cb93956c1863c04bdf0c8aeba94737cd1805a1c5c8e6",
+  "message": "Đã cập nhật danh sách model của Hermes Agent (Nous Research) an toàn (đã sao lưu & kiểm chứng đọc lại)."
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "ok": true,
+  "policyId": "ecc2c1062f6e3dfd06b64b1d4a4cd71f",
+  "updatedAt": "2026-11-30T01:50:35.086Z",
+  "entry": {
+    "target": "router:nine/rs-pilot",
+    "targetKind": "router",
+    "routerId": "nine",
+    "comboName": "rs-pilot",
+    "level": "auto-safe",
+    "grantedAt": "2026-11-30T01:50:35.086Z",
+    "expiresAt": "2026-12-30T01:50:35.086Z",
+    "verifiedProposeReceiptId": "ac0d767a67c823b42ecc88ec54f568bb"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "ok": true,
+  "policyId": "ecc2c1062f6e3dfd06b64b1d4a4cd71f",
+  "updatedAt": "2026-11-30T01:50:35.101Z",
+  "entry": {
+    "target": "harness:hermes",
+    "targetKind": "harness",
+    "harnessId": "hermes",
+    "level": "auto-safe",
+    "grantedAt": "2026-11-30T01:50:35.101Z",
+    "expiresAt": "2026-12-30T01:50:35.101Z",
+    "verifiedProposeReceiptId": "8ca82e7397b18567e834b77d8ebe21ae"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "timestamp": "2026-11-25T10:15:00.000Z",
+  "startedAt": "2026-11-25T10:15:00.000Z",
+  "endedAt": "2026-11-25T10:15:00.169Z",
+  "durationMs": 169,
+  "resources": {
+    "rssBytes": 197758976,
+    "heapUsedBytes": 69420424,
+    "cpuUserMs": 141,
+    "cpuSystemMs": 47
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 1,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 0,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 1,
+    "minMs": 1,
+    "maxMs": 1,
+    "p50Ms": 1
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 10,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [
+        "gpt-4o-legacy"
+      ],
+      "deadConfirmed": [],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {},
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "no_actionable_alerts",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "timestamp": "2026-11-25T10:30:00.000Z",
+  "startedAt": "2026-11-25T10:30:00.000Z",
+  "endedAt": "2026-11-25T10:30:00.245Z",
+  "durationMs": 245,
+  "resources": {
+    "rssBytes": 198389760,
+    "heapUsedBytes": 65048160,
+    "cpuUserMs": 125,
+    "cpuSystemMs": 31
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 1,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 1,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 9,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [
+        "gpt-4o-legacy"
+      ],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {
+    "openai": [
+      "openai/gpt-4o-legacy"
+    ]
+  },
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "unconfigured",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "timestamp": "2026-11-26T10:15:00.000Z",
+  "startedAt": "2026-11-26T10:15:00.000Z",
+  "endedAt": "2026-11-26T10:15:00.258Z",
+  "durationMs": 258,
+  "resources": {
+    "rssBytes": 198766592,
+    "heapUsedBytes": 62212024,
+    "cpuUserMs": 218,
+    "cpuSystemMs": 47
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 8,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 2,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 9,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [
+        "gpt-4o-legacy"
+      ],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {
+    "openai": [
+      "openai/gpt-4o-legacy"
+    ]
+  },
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "unconfigured",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "ok": true,
+  "frozen": true,
+  "frozenAt": "2026-11-30T01:50:35.837Z",
+  "reason": "live-pilot-drill"
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "ok": true,
+  "frozen": false,
+  "unfrozenAt": "2026-11-30T01:50:35.847Z"
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched
+{
+  "ok": true,
+  "rollbackVerified": true,
+  "snapshotId": "snap_1796003434929_l90fjlv",
+  "target": "9router",
+  "combos": 1
+}
+
+{
+  "app": "hermes",
+  "configPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-e2e-b50ETt\\home\\.hermes\\config.yaml",
+  "backupPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-e2e-b50ETt\\home\\.hermes\\config.yaml.pre-pilot.bak",
+  "restored": true,
+  "byteIdenticalToPreApply": true,
+  "postSha256": "58dad241e4ef1e1402cfd59e378e6fecf84a5104f9cb15c1914deb6c83f27d6a"
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a steady pilot after verified rollback
+{
+  "timestamp": "2026-11-25T11:00:00.000Z",
+  "startedAt": "2026-11-25T11:00:00.000Z",
+  "endedAt": "2026-11-25T11:00:00.167Z",
+  "durationMs": 167,
+  "resources": {
+    "rssBytes": 200650752,
+    "heapUsedBytes": 62915896,
+    "cpuUserMs": 79,
+    "cpuSystemMs": 31
+  },
+  "mode": "observe",
+  "effectiveMode": "observe",
+  "requests": 8,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 0,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 10,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {},
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "no_actionable_alerts",
+    "durationMs": 0
+  }
+}
+
+{
+  "schemaVersion": 1,
+  "checkedAt": "2026-11-25T11:00:01.000Z",
+  "status": "READY_FOR_OWNER_LIVE_PILOT",
+  "vietnameseGateStatus": "sẵn sàng chạy thật",
+  "pilotTargets": {
+    "routerTarget": "router:nine/rs-pilot",
+    "harnessTarget": "harness:hermes"
+  },
+  "pilotPhase": "NEEDS_INITIAL_PROPOSE_CONSENT",
+  "checks": [
+    {
+      "id": "freeze_clear",
+      "passed": true,
+      "detail": "Emergency freeze circuit breaker is clear (frozen=false)."
+    },
+    {
+      "id": "config_and_doctor_health",
+      "passed": true,
+      "detail": "Config schema valid, 0 circular dependencies, status.json fresh (0m <= 30m threshold)."
+    },
+    {
+      "id": "pilot_targets_readable",
+      "passed": true,
+      "detail": "Pilot targets readable: router:nine/rs-pilot (nine-steady.sqlite) + harness:hermes (config.yaml)."
+    },
+    {
+      "id": "tmpdir_backup_rollback_rehearsal",
+      "passed": true,
+      "detail": "Isolated backup + parser + byte-exact SHA-256 rollback rehearsal passed in os.tmpdir()/rs-livecheck-FGsnNV (0 live mutations)."
+    },
+    {
+      "id": "consent_and_promotion_state",
+      "passed": true,
+      "detail": "Consent & apply-history HMAC integrity verified (pilotPhase=NEEDS_INITIAL_PROPOSE_CONSENT)."
+    },
+    {
+      "id": "cost_and_release_hygiene",
+      "passed": true,
+      "detail": "tier0Tokens=0, tier0LlmCalls=0, tier0PaidRequests=0, weeklySessions=0/5 (budgetExceeded=false). 8 publishable + 2 private manifests consistent at version 0.1.0 (prepareV1Release dry-run verified)."
+    },
+    {
+      "id": "live_gate_hint",
+      "passed": true,
+      "detail": "routerDb (nine-steady.sqlite): trong os.tmpdir() — không cần cờ; harnessConfig (config.yaml): trong os.tmpdir() — không cần cờ."
+    }
+  ],
+  "blockingReasons": [],
+  "ownerNextCommands": [
+    "routersync consent grant --target router:nine/rs-pilot --level propose",
+    "routersync consent grant --target harness:hermes --level propose",
+    "routersync plan"
+  ]
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a steady pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "11fb71f6a0357b0cf8db63ad62509cf0",
+  "updatedAt": "2026-11-30T01:50:36.640Z",
+  "entry": {
+    "target": "router:nine/rs-pilot",
+    "targetKind": "router",
+    "routerId": "nine",
+    "comboName": "rs-pilot",
+    "level": "propose",
+    "grantedAt": "2026-11-30T01:50:36.640Z",
+    "expiresAt": "2026-12-30T01:50:36.640Z"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a steady pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "11fb71f6a0357b0cf8db63ad62509cf0",
+  "updatedAt": "2026-11-30T01:50:36.664Z",
+  "entry": {
+    "target": "harness:hermes",
+    "targetKind": "harness",
+    "harnessId": "hermes",
+    "level": "propose",
+    "grantedAt": "2026-11-30T01:50:36.664Z",
+    "expiresAt": "2026-12-30T01:50:36.664Z"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a steady pilot after verified rollback
+
+======================================================
+[routersync] REVIEWING PENDING CHANGES BEFORE WRITING
+======================================================
+Router [nine] (9router):
+  Additions: 0, Modifications: 1, Deletions: 0
+======================================================
+
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a steady pilot after verified rollback
+{
+  "mode": "live-write",
+  "status": "SUCCESS",
+  "results": [
+    {
+      "success": true,
+      "target": "9router",
+      "appliedAt": "2026-11-30T01:50:36.692Z",
+      "planId": "plan_1796003436678_4ll9f38",
+      "readBackVerified": true,
+      "staleDetected": false,
+      "readBackLevel": "db-only (degraded)",
+      "canonicalReadBackLevel": "db-only",
+      "degradedReason": "no-api-path"
+    }
+  ],
+  "timestamp": "2026-11-30T01:50:36.692Z",
+  "snapshots": [
+    {
+      "routerId": "nine",
+      "snapshotId": "snap_1796003436685_e8yjcwh",
+      "file": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-9iQzRy\\state\\snapshots\\snap_1796003436685_e8yjcwh.json"
+    }
+  ]
+}
+
+{
+  "app": "hermes",
+  "configPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-9iQzRy\\home\\.hermes\\config.yaml",
+  "backupPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-9iQzRy\\home\\.hermes\\config.yaml.pre-pilot.bak",
+  "applied": true,
+  "rolledBack": false,
+  "readBackVerified": true,
+  "reloadRequired": true,
+  "runningProcesses": [],
+  "planHash": "1aeb98212c17f108445f111499687298f31796def6578c24ca928ac1514c39ae",
+  "preSha256": "1381934b9d32721f97c577c3d6eba3a292712901f038b141f9499a1fbbb4caba",
+  "postSha256": "7f6fb38623ae83694d41c1cf7c7246e38cdfdc38ad08bb6fc27cd5ebc33efe13",
+  "message": "Đã cập nhật danh sách model của Hermes Agent (Nous Research) an toàn (đã sao lưu & kiểm chứng đọc lại)."
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a steady pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "11fb71f6a0357b0cf8db63ad62509cf0",
+  "updatedAt": "2026-11-30T01:50:37.491Z",
+  "entry": {
+    "target": "router:nine/rs-pilot",
+    "targetKind": "router",
+    "routerId": "nine",
+    "comboName": "rs-pilot",
+    "level": "auto-safe",
+    "grantedAt": "2026-11-30T01:50:37.491Z",
+    "expiresAt": "2026-12-30T01:50:37.491Z",
+    "verifiedProposeReceiptId": "b01254eb056f5ee2ba25e9e00e49d47f"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a steady pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "11fb71f6a0357b0cf8db63ad62509cf0",
+  "updatedAt": "2026-11-30T01:50:37.503Z",
+  "entry": {
+    "target": "harness:hermes",
+    "targetKind": "harness",
+    "harnessId": "hermes",
+    "level": "auto-safe",
+    "grantedAt": "2026-11-30T01:50:37.503Z",
+    "expiresAt": "2026-12-30T01:50:37.503Z",
+    "verifiedProposeReceiptId": "f0865f57d230143956ab96743abfc092"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a steady pilot after verified rollback
+{
+  "timestamp": "2026-11-25T11:10:00.000Z",
+  "startedAt": "2026-11-25T11:10:00.000Z",
+  "endedAt": "2026-11-25T11:10:00.102Z",
+  "durationMs": 102,
+  "resources": {
+    "rssBytes": 202383360,
+    "heapUsedBytes": 80444776,
+    "cpuUserMs": 31,
+    "cpuSystemMs": 31
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 1,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 0,
+  "unchangedProviders": 1,
+  "backoffSkipped": 0,
+  "inboxAdded": 0,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "UNCHANGED",
+      "status": 200,
+      "models": 10,
+      "changed": false,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {},
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "no_actionable_alerts",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a steady pilot after verified rollback
+{
+  "ok": true,
+  "rollbackVerified": true,
+  "snapshotId": "snap_1796003436685_e8yjcwh",
+  "target": "9router",
+  "combos": 1
+}
+
+{
+  "app": "hermes",
+  "configPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-9iQzRy\\home\\.hermes\\config.yaml",
+  "backupPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-9iQzRy\\home\\.hermes\\config.yaml.pre-pilot.bak",
+  "restored": true,
+  "byteIdenticalToPreApply": true,
+  "postSha256": "1381934b9d32721f97c577c3d6eba3a292712901f038b141f9499a1fbbb4caba"
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a steady pilot after verified rollback
+C47_PILOT {"scenario":"steady","simulatedClock":true,"comboSize":10,"tickCount":2,"status":"INCOMPLETE","exitCode":1,"removedModelCount":0,"falseRemovals":0,"measuredCount":0,"maxMs":null,"verifiedRollbacks":2,"harnessShaMatched":true}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "timestamp": "2026-11-25T11:00:00.000Z",
+  "startedAt": "2026-11-25T11:00:00.000Z",
+  "endedAt": "2026-11-25T11:00:00.134Z",
+  "durationMs": 134,
+  "resources": {
+    "rssBytes": 202321920,
+    "heapUsedBytes": 79428392,
+    "cpuUserMs": 63,
+    "cpuSystemMs": 47
+  },
+  "mode": "observe",
+  "effectiveMode": "observe",
+  "requests": 8,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 0,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 10,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {},
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "no_actionable_alerts",
+    "durationMs": 0
+  }
+}
+
+{
+  "schemaVersion": 1,
+  "checkedAt": "2026-11-25T11:00:01.000Z",
+  "status": "READY_FOR_OWNER_LIVE_PILOT",
+  "vietnameseGateStatus": "sẵn sàng chạy thật",
+  "pilotTargets": {
+    "routerTarget": "router:nine/rs-pilot",
+    "harnessTarget": "harness:hermes"
+  },
+  "pilotPhase": "NEEDS_INITIAL_PROPOSE_CONSENT",
+  "checks": [
+    {
+      "id": "freeze_clear",
+      "passed": true,
+      "detail": "Emergency freeze circuit breaker is clear (frozen=false)."
+    },
+    {
+      "id": "config_and_doctor_health",
+      "passed": true,
+      "detail": "Config schema valid, 0 circular dependencies, status.json fresh (0m <= 30m threshold)."
+    },
+    {
+      "id": "pilot_targets_readable",
+      "passed": true,
+      "detail": "Pilot targets readable: router:nine/rs-pilot (nine-steady.sqlite) + harness:hermes (config.yaml)."
+    },
+    {
+      "id": "tmpdir_backup_rollback_rehearsal",
+      "passed": true,
+      "detail": "Isolated backup + parser + byte-exact SHA-256 rollback rehearsal passed in os.tmpdir()/rs-livecheck-fXSi3J (0 live mutations)."
+    },
+    {
+      "id": "consent_and_promotion_state",
+      "passed": true,
+      "detail": "Consent & apply-history HMAC integrity verified (pilotPhase=NEEDS_INITIAL_PROPOSE_CONSENT)."
+    },
+    {
+      "id": "cost_and_release_hygiene",
+      "passed": true,
+      "detail": "tier0Tokens=0, tier0LlmCalls=0, tier0PaidRequests=0, weeklySessions=0/5 (budgetExceeded=false). 8 publishable + 2 private manifests consistent at version 0.1.0 (prepareV1Release dry-run verified)."
+    },
+    {
+      "id": "live_gate_hint",
+      "passed": true,
+      "detail": "routerDb (nine-steady.sqlite): trong os.tmpdir() — không cần cờ; harnessConfig (config.yaml): trong os.tmpdir() — không cần cờ."
+    }
+  ],
+  "blockingReasons": [],
+  "ownerNextCommands": [
+    "routersync consent grant --target router:nine/rs-pilot --level propose",
+    "routersync consent grant --target harness:hermes --level propose",
+    "routersync plan"
+  ]
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "0aed22254aaf68f7e7d9f08d9086118f",
+  "updatedAt": "2026-11-30T01:50:38.280Z",
+  "entry": {
+    "target": "router:nine/rs-pilot",
+    "targetKind": "router",
+    "routerId": "nine",
+    "comboName": "rs-pilot",
+    "level": "propose",
+    "grantedAt": "2026-11-30T01:50:38.280Z",
+    "expiresAt": "2026-12-30T01:50:38.280Z"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "0aed22254aaf68f7e7d9f08d9086118f",
+  "updatedAt": "2026-11-30T01:50:38.304Z",
+  "entry": {
+    "target": "harness:hermes",
+    "targetKind": "harness",
+    "harnessId": "hermes",
+    "level": "propose",
+    "grantedAt": "2026-11-30T01:50:38.304Z",
+    "expiresAt": "2026-12-30T01:50:38.304Z"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+
+======================================================
+[routersync] REVIEWING PENDING CHANGES BEFORE WRITING
+======================================================
+Router [nine] (9router):
+  Additions: 0, Modifications: 1, Deletions: 0
+======================================================
+
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "mode": "live-write",
+  "status": "SUCCESS",
+  "results": [
+    {
+      "success": true,
+      "target": "9router",
+      "appliedAt": "2026-11-30T01:50:38.346Z",
+      "planId": "plan_1796003438323_mhu0g4t",
+      "readBackVerified": true,
+      "staleDetected": false,
+      "readBackLevel": "db-only (degraded)",
+      "canonicalReadBackLevel": "db-only",
+      "degradedReason": "no-api-path"
+    }
+  ],
+  "timestamp": "2026-11-30T01:50:38.346Z",
+  "snapshots": [
+    {
+      "routerId": "nine",
+      "snapshotId": "snap_1796003438339_nt6ub79",
+      "file": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-h1hXEP\\state\\snapshots\\snap_1796003438339_nt6ub79.json"
+    }
+  ]
+}
+
+{
+  "app": "hermes",
+  "configPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-h1hXEP\\home\\.hermes\\config.yaml",
+  "backupPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-h1hXEP\\home\\.hermes\\config.yaml.pre-pilot.bak",
+  "applied": true,
+  "rolledBack": false,
+  "readBackVerified": true,
+  "reloadRequired": true,
+  "runningProcesses": [],
+  "planHash": "1aeb98212c17f108445f111499687298f31796def6578c24ca928ac1514c39ae",
+  "preSha256": "1381934b9d32721f97c577c3d6eba3a292712901f038b141f9499a1fbbb4caba",
+  "postSha256": "7f6fb38623ae83694d41c1cf7c7246e38cdfdc38ad08bb6fc27cd5ebc33efe13",
+  "message": "Đã cập nhật danh sách model của Hermes Agent (Nous Research) an toàn (đã sao lưu & kiểm chứng đọc lại)."
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "0aed22254aaf68f7e7d9f08d9086118f",
+  "updatedAt": "2026-11-30T01:50:38.435Z",
+  "entry": {
+    "target": "router:nine/rs-pilot",
+    "targetKind": "router",
+    "routerId": "nine",
+    "comboName": "rs-pilot",
+    "level": "auto-safe",
+    "grantedAt": "2026-11-30T01:50:38.435Z",
+    "expiresAt": "2026-12-30T01:50:38.435Z",
+    "verifiedProposeReceiptId": "2d912e0de0d578f2b263a0080881ad0d"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "0aed22254aaf68f7e7d9f08d9086118f",
+  "updatedAt": "2026-11-30T01:50:38.447Z",
+  "entry": {
+    "target": "harness:hermes",
+    "targetKind": "harness",
+    "harnessId": "hermes",
+    "level": "auto-safe",
+    "grantedAt": "2026-11-30T01:50:38.447Z",
+    "expiresAt": "2026-12-30T01:50:38.447Z",
+    "verifiedProposeReceiptId": "e12035fc6c7b417b347397330fac4920"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "timestamp": "2026-11-25T11:10:00.000Z",
+  "startedAt": "2026-11-25T11:10:00.000Z",
+  "endedAt": "2026-11-25T11:10:00.125Z",
+  "durationMs": 125,
+  "resources": {
+    "rssBytes": 204263424,
+    "heapUsedBytes": 62786384,
+    "cpuUserMs": 94,
+    "cpuSystemMs": 16
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 1,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 0,
+  "unchangedProviders": 1,
+  "backoffSkipped": 0,
+  "inboxAdded": 0,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "UNCHANGED",
+      "status": 200,
+      "models": 10,
+      "changed": false,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {},
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "no_actionable_alerts",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "timestamp": "2026-11-25T11:30:00.000Z",
+  "startedAt": "2026-11-25T11:30:00.000Z",
+  "endedAt": "2026-11-25T11:30:00.075Z",
+  "durationMs": 75,
+  "resources": {
+    "rssBytes": 206520320,
+    "heapUsedBytes": 74441216,
+    "cpuUserMs": 31,
+    "cpuSystemMs": 15
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 1,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 0,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 1,
+    "minMs": 75,
+    "maxMs": 75,
+    "p50Ms": 75
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 10,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [
+        "gpt-4o-legacy"
+      ],
+      "deadConfirmed": [],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {},
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "no_actionable_alerts",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "timestamp": "2026-11-25T11:45:00.000Z",
+  "startedAt": "2026-11-25T11:45:00.000Z",
+  "endedAt": "2026-11-25T11:45:00.075Z",
+  "durationMs": 75,
+  "resources": {
+    "rssBytes": 214093824,
+    "heapUsedBytes": 103089768,
+    "cpuUserMs": 79,
+    "cpuSystemMs": 47
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 1,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 1,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 9,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [
+        "gpt-4o-legacy"
+      ],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {
+    "openai": [
+      "openai/gpt-4o-legacy"
+    ]
+  },
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "unconfigured",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "timestamp": "2026-11-26T11:30:00.000Z",
+  "startedAt": "2026-11-26T11:30:00.000Z",
+  "endedAt": "2026-11-26T11:30:00.075Z",
+  "durationMs": 75,
+  "resources": {
+    "rssBytes": 243372032,
+    "heapUsedBytes": 132562376,
+    "cpuUserMs": 109,
+    "cpuSystemMs": 78
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 8,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 2,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 9,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [
+        "gpt-4o-legacy"
+      ],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {
+    "openai": [
+      "openai/gpt-4o-legacy"
+    ]
+  },
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "unconfigured",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+{
+  "ok": true,
+  "rollbackVerified": true,
+  "snapshotId": "snap_1796003438339_nt6ub79",
+  "target": "9router",
+  "combos": 1
+}
+
+{
+  "app": "hermes",
+  "configPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-h1hXEP\\home\\.hermes\\config.yaml",
+  "backupPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-h1hXEP\\home\\.hermes\\config.yaml.pre-pilot.bak",
+  "restored": true,
+  "byteIdenticalToPreApply": true,
+  "postSha256": "1381934b9d32721f97c577c3d6eba3a292712901f038b141f9499a1fbbb4caba"
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a absence-only pilot after verified rollback
+C47_PILOT {"scenario":"absence-only","simulatedClock":true,"comboSize":10,"tickCount":5,"status":"PASS","exitCode":0,"removedModelCount":1,"falseRemovals":0,"measuredCount":1,"maxMs":75,"verifiedRollbacks":3,"harnessShaMatched":true}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+{
+  "timestamp": "2026-11-25T11:00:00.000Z",
+  "startedAt": "2026-11-25T11:00:00.000Z",
+  "endedAt": "2026-11-25T11:00:00.129Z",
+  "durationMs": 129,
+  "resources": {
+    "rssBytes": 241131520,
+    "heapUsedBytes": 95176128,
+    "cpuUserMs": 47,
+    "cpuSystemMs": 31
+  },
+  "mode": "observe",
+  "effectiveMode": "observe",
+  "requests": 8,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 0,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 10,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {},
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "no_actionable_alerts",
+    "durationMs": 0
+  }
+}
+
+{
+  "schemaVersion": 1,
+  "checkedAt": "2026-11-25T11:00:01.000Z",
+  "status": "READY_FOR_OWNER_LIVE_PILOT",
+  "vietnameseGateStatus": "sẵn sàng chạy thật",
+  "pilotTargets": {
+    "routerTarget": "router:nine/rs-pilot",
+    "harnessTarget": "harness:hermes"
+  },
+  "pilotPhase": "NEEDS_INITIAL_PROPOSE_CONSENT",
+  "checks": [
+    {
+      "id": "freeze_clear",
+      "passed": true,
+      "detail": "Emergency freeze circuit breaker is clear (frozen=false)."
+    },
+    {
+      "id": "config_and_doctor_health",
+      "passed": true,
+      "detail": "Config schema valid, 0 circular dependencies, status.json fresh (0m <= 30m threshold)."
+    },
+    {
+      "id": "pilot_targets_readable",
+      "passed": true,
+      "detail": "Pilot targets readable: router:nine/rs-pilot (nine-steady.sqlite) + harness:hermes (config.yaml)."
+    },
+    {
+      "id": "tmpdir_backup_rollback_rehearsal",
+      "passed": true,
+      "detail": "Isolated backup + parser + byte-exact SHA-256 rollback rehearsal passed in os.tmpdir()/rs-livecheck-XW0o6a (0 live mutations)."
+    },
+    {
+      "id": "consent_and_promotion_state",
+      "passed": true,
+      "detail": "Consent & apply-history HMAC integrity verified (pilotPhase=NEEDS_INITIAL_PROPOSE_CONSENT)."
+    },
+    {
+      "id": "cost_and_release_hygiene",
+      "passed": true,
+      "detail": "tier0Tokens=0, tier0LlmCalls=0, tier0PaidRequests=0, weeklySessions=0/5 (budgetExceeded=false). 8 publishable + 2 private manifests consistent at version 0.1.0 (prepareV1Release dry-run verified)."
+    },
+    {
+      "id": "live_gate_hint",
+      "passed": true,
+      "detail": "routerDb (nine-steady.sqlite): trong os.tmpdir() — không cần cờ; harnessConfig (config.yaml): trong os.tmpdir() — không cần cờ."
+    }
+  ],
+  "blockingReasons": [],
+  "ownerNextCommands": [
+    "routersync consent grant --target router:nine/rs-pilot --level propose",
+    "routersync consent grant --target harness:hermes --level propose",
+    "routersync plan"
+  ]
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "94113de6ea6a657a9c56f8506f4a585a",
+  "updatedAt": "2026-11-30T01:50:39.878Z",
+  "entry": {
+    "target": "router:nine/rs-pilot",
+    "targetKind": "router",
+    "routerId": "nine",
+    "comboName": "rs-pilot",
+    "level": "propose",
+    "grantedAt": "2026-11-30T01:50:39.878Z",
+    "expiresAt": "2026-12-30T01:50:39.878Z"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "94113de6ea6a657a9c56f8506f4a585a",
+  "updatedAt": "2026-11-30T01:50:39.899Z",
+  "entry": {
+    "target": "harness:hermes",
+    "targetKind": "harness",
+    "harnessId": "hermes",
+    "level": "propose",
+    "grantedAt": "2026-11-30T01:50:39.899Z",
+    "expiresAt": "2026-12-30T01:50:39.899Z"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+
+======================================================
+[routersync] REVIEWING PENDING CHANGES BEFORE WRITING
+======================================================
+Router [nine] (9router):
+  Additions: 0, Modifications: 1, Deletions: 0
+======================================================
+
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+{
+  "mode": "live-write",
+  "status": "SUCCESS",
+  "results": [
+    {
+      "success": true,
+      "target": "9router",
+      "appliedAt": "2026-11-30T01:50:39.928Z",
+      "planId": "plan_1796003439913_lnuzo2n",
+      "readBackVerified": true,
+      "staleDetected": false,
+      "readBackLevel": "db-only (degraded)",
+      "canonicalReadBackLevel": "db-only",
+      "degradedReason": "no-api-path"
+    }
+  ],
+  "timestamp": "2026-11-30T01:50:39.928Z",
+  "snapshots": [
+    {
+      "routerId": "nine",
+      "snapshotId": "snap_1796003439922_qmk2h73",
+      "file": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-mt7x2f\\state\\snapshots\\snap_1796003439922_qmk2h73.json"
+    }
+  ]
+}
+
+{
+  "app": "hermes",
+  "configPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-mt7x2f\\home\\.hermes\\config.yaml",
+  "backupPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-mt7x2f\\home\\.hermes\\config.yaml.pre-pilot.bak",
+  "applied": true,
+  "rolledBack": false,
+  "readBackVerified": true,
+  "reloadRequired": true,
+  "runningProcesses": [],
+  "planHash": "1aeb98212c17f108445f111499687298f31796def6578c24ca928ac1514c39ae",
+  "preSha256": "1381934b9d32721f97c577c3d6eba3a292712901f038b141f9499a1fbbb4caba",
+  "postSha256": "7f6fb38623ae83694d41c1cf7c7246e38cdfdc38ad08bb6fc27cd5ebc33efe13",
+  "message": "Đã cập nhật danh sách model của Hermes Agent (Nous Research) an toàn (đã sao lưu & kiểm chứng đọc lại)."
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "94113de6ea6a657a9c56f8506f4a585a",
+  "updatedAt": "2026-11-30T01:50:40.753Z",
+  "entry": {
+    "target": "router:nine/rs-pilot",
+    "targetKind": "router",
+    "routerId": "nine",
+    "comboName": "rs-pilot",
+    "level": "auto-safe",
+    "grantedAt": "2026-11-30T01:50:40.753Z",
+    "expiresAt": "2026-12-30T01:50:40.753Z",
+    "verifiedProposeReceiptId": "e3206b27c3837dffd0c09a1b9dae186d"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+{
+  "ok": true,
+  "policyId": "94113de6ea6a657a9c56f8506f4a585a",
+  "updatedAt": "2026-11-30T01:50:40.770Z",
+  "entry": {
+    "target": "harness:hermes",
+    "targetKind": "harness",
+    "harnessId": "hermes",
+    "level": "auto-safe",
+    "grantedAt": "2026-11-30T01:50:40.770Z",
+    "expiresAt": "2026-12-30T01:50:40.770Z",
+    "verifiedProposeReceiptId": "4f6448678a611adb2bdb4b27efa81bc9"
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+{
+  "timestamp": "2026-11-25T11:10:00.000Z",
+  "startedAt": "2026-11-25T11:10:00.000Z",
+  "endedAt": "2026-11-25T11:10:00.159Z",
+  "durationMs": 159,
+  "resources": {
+    "rssBytes": 256258048,
+    "heapUsedBytes": 112218296,
+    "cpuUserMs": 93,
+    "cpuSystemMs": 15
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 1,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 0,
+  "unchangedProviders": 1,
+  "backoffSkipped": 0,
+  "inboxAdded": 0,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 0,
+    "minMs": null,
+    "maxMs": null,
+    "p50Ms": null
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "UNCHANGED",
+      "status": 200,
+      "models": 10,
+      "changed": false,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {},
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "no_actionable_alerts",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+{
+  "timestamp": "2026-11-25T11:30:00.000Z",
+  "startedAt": "2026-11-25T11:30:00.000Z",
+  "endedAt": "2026-11-25T11:30:00.075Z",
+  "durationMs": 75,
+  "resources": {
+    "rssBytes": 268337152,
+    "heapUsedBytes": 123733080,
+    "cpuUserMs": 46,
+    "cpuSystemMs": 31
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 1,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 0,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 1,
+    "minMs": 75,
+    "maxMs": 75,
+    "p50Ms": 75
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 10,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [
+        "gpt-4o-legacy"
+      ],
+      "deadConfirmed": [],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {},
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "no_actionable_alerts",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+{
+  "timestamp": "2026-11-25T11:45:00.000Z",
+  "startedAt": "2026-11-25T11:45:00.000Z",
+  "endedAt": "2026-11-25T11:45:00.075Z",
+  "durationMs": 75,
+  "resources": {
+    "rssBytes": 277360640,
+    "heapUsedBytes": 84211456,
+    "cpuUserMs": 110,
+    "cpuSystemMs": 47
+  },
+  "mode": "auto-safe",
+  "effectiveMode": "auto-safe",
+  "requests": 1,
+  "paidRequests": 0,
+  "tokens": 0,
+  "llmCalls": 0,
+  "changedProviders": 1,
+  "unchangedProviders": 0,
+  "backoffSkipped": 0,
+  "inboxAdded": 3,
+  "researchQueueCount": 0,
+  "detectionLatency": {
+    "measuredCount": 1,
+    "minMs": 75,
+    "maxMs": 75,
+    "p50Ms": 75
+  },
+  "providers": [
+    {
+      "prefix": "openai",
+      "label": "OK",
+      "status": 200,
+      "models": 9,
+      "changed": true,
+      "added": [],
+      "graceAbsent": [],
+      "deadConfirmed": [
+        "gpt-4o-legacy"
+      ],
+      "backoffSec": 0
+    }
+  ],
+  "shrinkBlockReasons": {},
+  "absentNotInCombo": {
+    "openai": [
+      "openai/gpt-4o-legacy"
+    ]
+  },
+  "webhookDelivery": {
+    "status": "skipped",
+    "ok": true,
+    "reason": "unconfigured",
+    "durationMs": 0
+  }
+}
+
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+{
+  "ok": true,
+  "rollbackVerified": true,
+  "snapshotId": "snap_1796003439922_qmk2h73",
+  "target": "9router",
+  "combos": 1
+}
+
+{
+  "app": "hermes",
+  "configPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-mt7x2f\\home\\.hermes\\config.yaml",
+  "backupPath": "C:\\Users\\<USER>\\AppData\\Local\\Temp\\rs-c46-f6-steady-e2e-mt7x2f\\home\\.hermes\\config.yaml.pre-pilot.bak",
+  "restored": true,
+  "byteIdenticalToPreApply": true,
+  "postSha256": "1381934b9d32721f97c577c3d6eba3a292712901f038b141f9499a1fbbb4caba"
+}
+stdout | packages/cli/test/c46-f6-pilot-report.test.ts > C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator > reports a official-notice pilot after verified rollback
+C47_PILOT {"scenario":"official-notice","simulatedClock":true,"comboSize":10,"tickCount":4,"status":"PASS","exitCode":0,"removedModelCount":1,"falseRemovals":0,"measuredCount":2,"maxMs":75,"verifiedRollbacks":3,"harnessShaMatched":true}
+
+ ✓ |packages| packages/cli/test/c46-f6-pilot-report.test.ts (21 tests) 15415ms
+     ✓ fails closed (exitCode = 1) on invalid --serving-reflection-ms, empty/whitespace D3 flags (--router-target "", --harness-target "   ", -c ""), and unknown CLI flags  403ms
+     ✓ enforces the isolated fail-closed state corruption matrix (each condition mutated independently)  1091ms
+     ✓ fails closed on each of the 5 S9 quantitative criteria and kills Q1, Q2, Q3, Q4, Q5, D1, D2 mutants individually  3541ms
+     ✓ requires verified rollback for a measured pilot to pass and leaves <stateDir> untouched  3184ms
+     ✓ reports a steady pilot after verified rollback  1720ms
+     ✓ reports a absence-only pilot after verified rollback  1612ms
+     ✓ reports a official-notice pilot after verified rollback  2161ms
+
+ Test Files  4 passed (4)
+      Tests  84 passed (84)
+   Start at  08:50:22
+   Duration  18.90s (transform 3.88s, setup 2.70s, import 5.00s, tests 21.46s, environment 1ms)
+
