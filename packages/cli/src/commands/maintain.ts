@@ -39,6 +39,7 @@ import {
   type ApplyGrant,
 } from '../maintain/grant.js';
 import { classifyFree } from '../track/free-classify.js';
+import { loadRouterDisabledModels, findDisabledPlanAdds } from '../sync/model-tier.js';
 import {
   appendApplyReceipt,
   applyPlanSafe,
@@ -109,6 +110,12 @@ export interface MaintainApplyOptions {
   isTTY?: boolean | undefined;
   promptFn?: ((promptText: string) => Promise<string>) | undefined;
   secretResolver?: (() => string | undefined) | undefined;
+  /**
+   * Programmatic test seam only — never exposed as CLI flag in index.ts.
+   * Replaces the freshly computed plan (and skips the plan-hash comparison) so the
+   * fail-closed apply guards can be exercised against a crafted plan.
+   */
+  planResultOverride?: MaintainPlanResult | undefined;
 }
 
 const SAFE_COMBO_LIST_RE =
@@ -378,6 +385,10 @@ export async function buildMaintainPlan(
     combos: maintainCombos,
     providers,
     agents: agentTargets,
+    // C60 / RS-FIELD-06: read the router's disabled models read-only so Tier B
+    // models can never be planned as plain combo additions.
+    disabledModels:
+      routerCfg.adapter === '9router' ? Array.from(loadRouterDisabledModels(process.env)) : [],
   };
 
   const planResult = computePlan(planInput);
@@ -1064,17 +1075,33 @@ export async function runMaintainApplyCommand(options: MaintainApplyOptions): Pr
   }
 
   // Build the pure plan
-  const { routerCfg, adapter, liveCombos, planResult } = await buildMaintainPlan(
-    options.configPath,
-    options.router,
-    options.stateDir
-  );
+  const {
+    routerCfg,
+    adapter,
+    liveCombos,
+    planResult: computedPlanResult,
+  } = await buildMaintainPlan(options.configPath, options.router, options.stateDir);
+
+  // Programmatic test seam: a crafted plan replaces the computed one (see MaintainApplyOptions).
+  const planResult = options.planResultOverride ?? computedPlanResult;
 
   // Compare plan hash
-  if (options.planHash !== planResult.planHash) {
+  if (!options.planResultOverride && options.planHash !== planResult.planHash) {
     throw new Error(
       `Plan hash mismatch: provided '${options.planHash}', computed '${planResult.planHash}'`
     );
+  }
+
+  // C60 / RS-FIELD-06: FAIL CLOSED. If the plan still carries an addition whose model
+  // is disabled in the router right now, refuse before any write.
+  const disabledModelsNow =
+    routerCfg.adapter === '9router' ? loadRouterDisabledModels(process.env) : new Set<string>();
+  const disabledAdds = findDisabledPlanAdds(planResult.adds, disabledModelsNow);
+  if (disabledAdds.length > 0) {
+    const detail = disabledAdds.map((d) => `${d.combo}:${d.model}`).join(',');
+    console.error(`maintain apply blocked: plan adds model(s) disabled in router (${detail})`);
+    console.error(`MAINTAIN-REFUSED reason=model-disabled detail=${detail}`);
+    process.exit(1);
   }
 
   // Find target combos
