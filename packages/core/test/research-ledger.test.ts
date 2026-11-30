@@ -321,6 +321,47 @@ describe('C45-WP3 Part 1: Official Provider Domain Registry & Sanitized Evidence
       expect(fs.readFileSync(ledgerPath, 'utf8')).toBe(malformed);
     });
 
+    it('rejects a schema-valid ledger whose stored lineage id is not reproducible', () => {
+      // The record passes the schema (a 64-hex lineage id is a non-empty
+      // string), but it no longer matches the identity derived from
+      // provider + model + normalized URL, so the whole ledger is invalid.
+      const record = {
+        recordId: 'record-with-wrong-lineage',
+        lineageId: 'a'.repeat(64),
+        id: 'openai/gpt-4o-legacy',
+        provider: 'openai',
+        modelId: 'gpt-4o-legacy',
+        verdict: 'deprecated',
+        conclusion: 'Deprecated',
+        url: 'https://platform.openai.com/docs/deprecations',
+        sourceTier: 'official',
+        domainVerified: true,
+        matchedOfficialDomain: 'openai.com',
+        snippet: 'Official excerpt',
+        quote: 'Official excerpt',
+        publishedAt: null,
+        shutdownDate: null,
+        replacementModelId: null,
+        pricingTier: null,
+        accessedAt: '2026-11-28',
+        submittedAt: '2026-11-28T01:00:00.000Z',
+        submittedVia: 'cli',
+        untrusted: true,
+        consumedAt: null,
+      };
+      fs.writeFileSync(
+        path.join(tmpDir, 'research-evidence.json'),
+        JSON.stringify([record]),
+        'utf8'
+      );
+
+      const result = readResearchEvidenceStrict(tmpDir);
+
+      expect(result).toMatchObject({ present: true, valid: false, records: [] });
+      expect(result.errorCode).toBe('SCHEMA_VALIDATION_ERROR');
+      expect(result.errorMessage).toBe('Research evidence ledger contains a lineage mismatch.');
+    });
+
     it('derives lineage for a legacy record without a stored lineage ID', () => {
       const legacyRecord = {
         recordId: 'legacy-record',

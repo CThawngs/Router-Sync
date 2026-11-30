@@ -19,8 +19,14 @@ import {
   resolveDeepCanonicalPath,
   upsertStandingConsentTarget,
   type ApplyHistoryReceipt,
+  type ResearchEvidenceRecord,
 } from '@routersync/core';
 import { runPilotReportCommand } from '../src/commands/pilot-report.js';
+import {
+  verifyRemovalProvenance,
+  type PilotProvenanceInput,
+  type PilotRemovalProvenanceEntry,
+} from '../src/commands/pilot-report-provenance.js';
 
 const NOW_MS = Date.parse('2026-11-25T10:00:00.000Z');
 const TARGET = 'router:omniroute/rs-pilot';
@@ -184,6 +190,141 @@ afterEach(() => {
     }
   }
 });
+
+const OFFICIAL_SOURCE_URL = 'https://platform.openai.com/docs/deprecations';
+
+/**
+ * Build a complete, self-consistent official-notice provenance chain.
+ *
+ * Every link (receipt -> archived plan -> action -> detection -> research
+ * ledger) is valid by default, so a regression test can break exactly one
+ * link and assert the single diagnostic it must produce.
+ */
+function buildOfficialProvenanceInput(overrides: {
+  action?: Record<string, unknown>;
+  receipt?: Partial<PilotRemovalProvenanceEntry>;
+  researchRecord?: Partial<ResearchEvidenceRecord>;
+  detection?: Record<string, unknown>;
+} = {}): PilotProvenanceInput {
+  const sourcePublishedAt = new Date(NOW_MS - 10_000).toISOString();
+  const planCreatedAt = new Date(NOW_MS - 5_000).toISOString();
+  const evidenceId = 'official-evidence-1';
+  const episodeId = JSON.stringify([FULL_STEP, evidenceId, sourcePublishedAt]);
+  const lineageId = researchEvidenceLineageIdentity({
+    provider: PROVIDER,
+    modelId: MODEL_ID,
+    url: OFFICIAL_SOURCE_URL,
+  });
+
+  const action: Record<string, unknown> = {
+    targetType: 'router',
+    router: 'omniroute',
+    comboName: 'rs-pilot',
+    provider: PROVIDER,
+    modelId: MODEL_ID,
+    fullStep: FULL_STEP,
+    action: 'REMOVE_MODEL',
+    reason: 'OFFICIAL_DEPRECATION: provider notice',
+    detectionKind: 'official-notice',
+    sourcePublishedAt,
+    sourceFirstChangedAt: sourcePublishedAt,
+    planCreatedAt,
+    firstPlanCreatedAt: planCreatedAt,
+    detectionLatencyMs: 5_000,
+    episodeId,
+    evidenceId,
+    sourceUrl: OFFICIAL_SOURCE_URL,
+    sourceRecordId: 'official-record',
+    sourceLineageId: lineageId,
+    sourceShutdownDate: null,
+    sourceDomainVerified: true,
+    sourceSyntheticNotice: false,
+    ...overrides.action,
+  };
+
+  const planHash = computeCanonicalTickPlanHash({
+    routerActions: [action as never],
+    harnessActions: [],
+  })!;
+
+  const entry: PilotRemovalProvenanceEntry = {
+    receiptId: 'receipt-1',
+    target: TARGET,
+    provider: PROVIDER,
+    modelId: MODEL_ID,
+    removalPath: 'official-notice',
+    appliedAt: APPLIED_AT,
+    detectionEvidenceId: evidenceId,
+    detectionEpisodeId: episodeId,
+    sourceUrl: OFFICIAL_SOURCE_URL,
+    sourceRecordId: 'official-record',
+    sourceLineageId: lineageId,
+    syntheticNotice: false,
+    planHash,
+    ...overrides.receipt,
+  };
+
+  const researchRecord: ResearchEvidenceRecord = {
+    recordId: 'official-record',
+    lineageId,
+    id: 'official-proof',
+    provider: PROVIDER,
+    modelId: MODEL_ID,
+    verdict: 'deprecated',
+    conclusion: 'Official deprecation notice.',
+    url: OFFICIAL_SOURCE_URL,
+    sourceTier: 'official',
+    domainVerified: true,
+    matchedOfficialDomain: 'platform.openai.com',
+    snippet: 'Official deprecation notice.',
+    quote: 'Official deprecation notice.',
+    publishedAt: sourcePublishedAt,
+    shutdownDate: null,
+    replacementModelId: null,
+    pricingTier: null,
+    accessedAt: new Date(NOW_MS - 20_000).toISOString(),
+    submittedAt: new Date(NOW_MS - 19_000).toISOString(),
+    submittedVia: 'cli',
+    untrusted: true,
+    consumedAt: null,
+    ...overrides.researchRecord,
+  };
+
+  const detection: Record<string, unknown> = {
+    recordKey: episodeId,
+    provider: PROVIDER,
+    modelId: MODEL_ID,
+    fullStep: FULL_STEP,
+    evidenceId,
+    sourcePublishedAt,
+    sourceUrl: OFFICIAL_SOURCE_URL,
+    sourceRecordId: 'official-record',
+    sourceLineageId: lineageId,
+    sourceShutdownDate: null,
+    sourceDomainVerified: true,
+    firstQualifyingScanStartedAt: sourcePublishedAt,
+    episodeStartedAt: sourcePublishedAt,
+    firstPlanCreatedAt: planCreatedAt,
+    publicationToPlanMs: 5_000,
+    detectionMs: 5_000,
+    synthetic: false,
+    targetsAffected: [TARGET],
+    ...overrides.detection,
+  };
+
+  return {
+    entries: [entry],
+    archivedPlans: new Map([[planHash, {
+      planHash,
+      planCreatedAt,
+      routerActions: [action],
+      harnessActions: [],
+    }]]),
+    researchRecords: [researchRecord],
+    absenceEpisodes: [],
+    officialDetections: [detection],
+  };
+}
 
 describe('C48/S9 provenance and settlement hardening', () => {
   it('fails closed as INCOMPLETE when a removal receipt has no archived plan artifact', async () => {
@@ -893,5 +1034,39 @@ describe('C48/S9 provenance and settlement hardening', () => {
     expect(report.criteria.rollbackByteExactMatch.rolledBackReceiptsCount).toBe(2);
     expect(report.criteria.rollbackByteExactMatch.verifiedReceiptsCount).toBe(2);
     expect(report.criteria.rollbackByteExactMatch.failedReceiptsCount).toBe(0);
+  });
+
+  it('reports a plan whose source publication is after the plan creation as a conflict', () => {
+    // The action claims the official notice was published 10s before the plan,
+    // but the plan itself was created 20s before that, so the chain is
+    // contradictory (FAIL), not merely incomplete.
+    const result = verifyRemovalProvenance(buildOfficialProvenanceInput({
+      action: { planCreatedAt: new Date(NOW_MS - 20_000).toISOString() },
+    }));
+
+    expect(result.missingProofs).toEqual([]);
+    expect(result.conflicts).toHaveLength(1);
+    expect(result.conflicts[0]).toContain('source publication is after the plan');
+  });
+
+  it('reports a research-ledger record whose stored lineage id is not reproducible as a conflict', () => {
+    const result = verifyRemovalProvenance(buildOfficialProvenanceInput({
+      researchRecord: { lineageId: 'not-the-derived-lineage' },
+    }));
+
+    expect(result.missingProofs).toEqual([]);
+    expect(result.conflicts).toHaveLength(1);
+    expect(result.conflicts[0]).toContain('research-ledger lineage is not reproducible');
+  });
+
+  it('reports a receipt without a research-ledger lineage id as missing proof', () => {
+    const result = verifyRemovalProvenance(buildOfficialProvenanceInput({
+      receipt: { sourceLineageId: undefined },
+    }));
+
+    expect(result.conflicts).toEqual([]);
+    expect(result.missingProofs).toContain(
+      'receipt receipt-1: official removal for router:omniroute/rs-pilot/openai/gpt-4o-legacy has no research-ledger lineage id.'
+    );
   });
 });

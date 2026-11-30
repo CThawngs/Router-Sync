@@ -143,13 +143,28 @@ Supporting suites:
 
 | Suite | Coverage |
 |---|---|
-| `packages/cli/test/c48-provenance-hardening.test.ts` | Fail-closed provenance: missing artifact vs tampered artifact, successor-notice chronology, lineage-first ledger lookup, synthetic rejection in `live` vs warning in `isolated-fixture`, removal dedupe with retained rolled-back evidence. |
+| `packages/cli/test/c48-provenance-hardening.test.ts` | Fail-closed provenance: missing artifact vs tampered artifact, successor-notice chronology, lineage-first ledger lookup, synthetic rejection in `live` vs warning in `isolated-fixture`, removal dedupe with retained rolled-back evidence, plus verifier-level regressions for the action chronology conflict, the non-reproducible ledger lineage conflict, and the missing receipt lineage diagnostic. |
 | `packages/core/test/c48-apply-history-integrity.test.ts` | Ledger integrity: duplicate receipt ids, unparseable `appliedAt`, fail-closed append that preserves bytes, ordering tuple `(appliedAtMs, ledgerIndex)`, rollback pivot, and failure-target selection (latest unsuperseded failure per logical target; proposal-only receipts never clear a removal failure). |
-| `packages/core/test/research-ledger.test.ts` | Stable lineage identity, strict whole-file reader, malformed-ledger append. |
+| `packages/core/test/research-ledger.test.ts` | Stable lineage identity, strict whole-file reader, malformed-ledger append, and rejection of a schema-valid ledger whose stored lineage id is not reproducible. |
 | `packages/cli/test/c46-f6-pilot-report.test.ts` | Criterion 1-5 regressions and mutant kills against the upgraded fixture. |
 | `packages/mcp-server/test/apply-plan.test.ts` | The MCP plan hash binds removal provenance: swapping the research-ledger record id fails Gate 2 with `PLAN_HASH_MISMATCH` without consuming the approval token. |
 
-Sixteen targeted mutations across `write-adapter.ts`, `apps.ts`, `tick.ts`, `pilot-report.ts`, and `rollback.ts` must trip their focused assertions, with byte-exact restoration after each. The final verification record must also include `vitest related --run`, the focused regression suites, typecheck, lint, workflow validation, and build.
+Twenty-six targeted mutations — 21 code mutations and 5 contract mutations — across `write-adapter.ts`, `apps.ts`, `tick.ts`, `pilot-report.ts`, `pilot-report-provenance.ts`, `apply-history.ts`, `ledger.ts`, `research.ts`, `sandbox-guard.ts`, and `apply-plan.ts` must trip their focused assertions, with byte-exact restoration after each. The final verification record must also include `vitest related --run`, the focused regression suites, typecheck, lint, workflow validation, and build.
+
+### 7.1 Independent mutation sweep
+
+An independent QA sweep applied each mutation to a single file, ran one focused suite against it, and reverted the file byte-exactly; the working tree was verified clean between mutations.
+
+The first sweep killed 22 of 26 mutants. The four survivors were test-coverage gaps rather than production defects, and each is now pinned by a dedicated regression test:
+
+| Survivor | Gap | Regression test |
+|---|---|---|
+| M01 | The action-level chronology conflict (`sourcePublishedAt` after `planCreatedAt`) was never asserted directly. | `packages/cli/test/c48-provenance-hardening.test.ts` — "reports a plan whose source publication is after the plan creation as a conflict". |
+| M02 | The verifier's "research-ledger lineage is not reproducible" conflict was never asserted directly. | The same suite — "reports a research-ledger record whose stored lineage id is not reproducible as a conflict". The guard is unreachable through `readResearchEvidenceStrict`, which normalizes `lineageId` before the verifier runs, so it is pinned as a unit test against the exported verifier rather than removed. |
+| M03 | A receipt without `sourceLineageId` still failed closed through the fallback lookup, so only the diagnostic text was untested. | The same suite — "reports a receipt without a research-ledger lineage id as missing proof". |
+| M06 | A schema-valid ledger with a wrong 64-hex `lineageId` was not distinguished from a schema violation. | `packages/core/test/research-ledger.test.ts` — "rejects a schema-valid ledger whose stored lineage id is not reproducible". |
+
+All 26 mutants are now killed. The sweep confirmed that no production guard was weakened or removed to reach a green result.
 
 ## 8. Rollback
 
