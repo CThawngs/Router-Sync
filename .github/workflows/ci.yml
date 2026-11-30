@@ -158,7 +158,7 @@ jobs:
       - run: pnpm build
       - name: Pack, install, measure
         run: node tools/ci/footprint.mjs
-      - uses: actions/upload-artifact@v6.0.0
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: footprint-${{ matrix.os }}
           path: footprint.json
