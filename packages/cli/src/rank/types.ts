@@ -54,7 +54,8 @@ export interface RankingConfig {
    * Per-combo ranking overrides. Key = exact combo name or simple prefix glob
    * (`name*`). `tierRules` / `providerPriority` / `demoteProviders` /
    * `criteria` / `modelScores` / `interleaving` override the config values;
-   * `blacklist` merges additively with the config blacklist.
+   * `blacklist` merges additively with the config blacklist; `addModels`
+   * are merged into the combo's raw model list before gating.
    */
   comboOverrides: Record<string, ComboRankingOverride>;
 }
@@ -86,6 +87,12 @@ export interface ComboRankingOverride {
   } | undefined;
   /** Merged additively with the config blacklist. */
   blacklist?: string[] | undefined;
+  /**
+   * Curated free models missing from this combo that are merged into the raw
+   * model list before gating, so they pass the same blacklist / non-chat /
+   * price gates as models already present. Default `[]` (no-op).
+   */
+  addModels?: string[] | undefined;
 }
 
 export type PriceStatus = 'FREE' | 'PRICE_UNVERIFIED' | 'PAID';

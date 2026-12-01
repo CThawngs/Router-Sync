@@ -10,6 +10,8 @@
  *   (exact name + prefix glob)
  *  - Backward compatibility with a legacy ranking.yaml
  *  - Invariant I3 (>= 2 steps) and the 10% shrink cap preserved
+ *  - demoteProviders + interleaving (D1): demoted stay at strict bottom tail
+ *  - addModels override: merge, dedup, gate, idempotency
  */
 
 import { describe, it, expect } from 'vitest';
@@ -72,6 +74,45 @@ describe('demoteProviders strictly at bottom tail', () => {
     const res = rankComboModels('dev', '9router', MODELS, config);
     const ids = res.rankedModels.map((m) => m.id);
     expect(ids.at(-1)).toBe('nvidia/nvidia/nemotron-4-340b:free');
+  });
+});
+
+describe('demoteProviders + interleaving (D1)', () => {
+  it('keeps tiered AND tier-99 demoted providers strictly at the final indices when interleaving is on', () => {
+    const models = [
+      'openrouter/meta-llama/llama-3.3-70b:free',
+      'hf/bigscience/bloom-560m',
+      'nvidia/nvidia/nemotron-3-ultra',
+      'nvidia/nvidia/nemotron-4-340b:free',
+      'oc/glm-5.3-flash-free',
+    ];
+    const config = baseConfig({
+      tierRules: {
+        tier1_dev_flagship_coding: ['nvidia/nemotron-3-ultra'],
+      },
+      providerPriority: ['openrouter', 'oc', 'hf', 'gemini'],
+      demoteProviders: ['nvidia'],
+      interleaving: { enabled: true, applyToTiers: [99], preserveUnratedOrder: true },
+      criteria: [
+        { id: 'tierHierarchy', name: 'Tier', priority: 1 },
+        { id: 'providerPriority', name: 'Provider priority', priority: 2 },
+      ],
+      modelScores: [],
+    });
+    const res = rankComboModels('dev', '9router', models, config);
+    const ids = res.rankedModels.map((m) => m.id);
+    const nvidiaIdxs = ids
+      .map((id, i) => (id.startsWith('nvidia/') ? i : -1))
+      .filter((i) => i >= 0);
+    expect(nvidiaIdxs.length).toBe(2);
+    // contiguous final indices, after every non-demoted model
+    expect(nvidiaIdxs).toEqual([ids.length - 2, ids.length - 1]);
+    const firstNvidia = Math.min(...nvidiaIdxs);
+    for (const id of ids) {
+      if (!id.startsWith('nvidia/')) {
+        expect(ids.indexOf(id)).toBeLessThan(firstNvidia);
+      }
+    }
   });
 });
 
@@ -142,6 +183,69 @@ describe('backward compatibility with legacy ranking.yaml', () => {
     expect(a.top15After).toEqual(b.top15After);
     expect(a.droppedCount).toBe(b.droppedCount);
     expect(resolveComboConfig('any-combo', legacy)).toBe(legacy);
+  });
+});
+
+describe('addModels override', () => {
+  const addConfig = baseConfig({
+    blacklist: [],
+    demoteProviders: ['nvidia'],
+    providerPriority: ['openrouter', 'oc'],
+    interleaving: { enabled: false, applyToTiers: [99], preserveUnratedOrder: true },
+    criteria: [
+      { id: 'tierHierarchy', name: 'Tier', priority: 1 },
+      { id: 'providerPriority', name: 'Provider priority', priority: 2 },
+    ],
+    modelScores: [],
+    comboOverrides: {
+      '9Router-Dev': {
+        addModels: [
+          'oc/glm-5.3-flash-free',   // already present → must be deduped
+          'oc/minimax-m3.1-flash-free',
+          'ds/deepseek-chat',          // paid (ds direct API) → dropped by price gate
+          'nvidia/nvidia/nemotron-4-340b:free', // demoted provider → retained at strict tail
+          'cohere/cohere-transcribe-03-2026',   // non-chat → dropped
+        ],
+      },
+    },
+  });
+
+  it('adds missing free models into ranked slots and dedupes already-present models', () => {
+    const models = [
+      'openrouter/meta-llama/llama-3.3-70b:free',
+      'oc/glm-5.3-flash-free',
+    ];
+    const res = rankComboModels('9Router-Dev', '9router', models, addConfig);
+    const ids = res.rankedModels.map((m) => m.id);
+    expect(ids).toContain('oc/minimax-m3.1-flash-free');
+    expect(ids.filter((id) => id === 'oc/glm-5.3-flash-free').length).toBe(1);
+    expect(ids[0]).toBe('openrouter/meta-llama/llama-3.3-70b:free');
+  });
+
+  it('drops blacklisted / non-chat / paid addModels through the same gates', () => {
+    const models = ['openrouter/meta-llama/llama-3.3-70b:free'];
+    const res = rankComboModels('9Router-Dev', '9router', models, addConfig);
+    const ids = res.rankedModels.map((m) => m.id);
+    expect(ids).not.toContain('ds/deepseek-chat');
+    expect(ids).not.toContain('cohere/cohere-transcribe-03-2026');
+    expect(res.droppedCount).toBe(0);
+    // demoted nvidia is retained (strict tail), not dropped
+    expect(ids.at(-1)).toBe('nvidia/nvidia/nemotron-4-340b:free');
+  });
+
+  it('is 100% idempotent on re-rank: moved=0, dropped=0', () => {
+    const models = ['openrouter/meta-llama/llama-3.3-70b:free', 'oc/glm-5.3-flash-free'];
+    const first = rankComboModels('9Router-Dev', '9router', models, addConfig);
+    const second = rankComboModels(
+      '9Router-Dev',
+      '9router',
+      first.rankedModels.map((m) => m.raw),
+      addConfig
+    );
+    expect(second.positionChangesCount).toBe(0);
+    expect(second.droppedCount).toBe(0);
+    expect(second.shrinkCappedCount).toBe(0);
+    expect(second.top15After).toEqual(first.top15After);
   });
 });
 

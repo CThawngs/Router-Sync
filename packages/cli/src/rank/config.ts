@@ -47,6 +47,7 @@ const comboOverrideSchema = z.object({
     preserveUnratedOrder: z.boolean().optional(),
   }).optional(),
   blacklist: z.array(z.string()).optional(),
+  addModels: z.array(z.string()).optional(),
 });
 
 export const rankingConfigSchema = z.preprocess(
@@ -127,7 +128,7 @@ export function buildMissingPolicyGuidance(targetPath: string): string {
     `[routersync] No ranking policy file at ${targetPath}\n` +
     `  Template: ${example}\n` +
     `  Copy it to the location for your platform:\n` +
-    `    Windows: copy "${example}" "%APPDATA%\\\\routersync\\\\ranking.yaml"\n` +
+    `    Windows: copy "${example}" "%APPDATA%\\routersync\\ranking.yaml"\n` +
     `    POSIX  : mkdir -p "$(dirname "${posixPath}")" && cp "${example}" "${posixPath}"\n` +
     `  Built-in defaults are used for read-only runs; every write path refuses while this file is missing.\n`
   );

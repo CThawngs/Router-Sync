@@ -159,14 +159,14 @@ export interface NineRouterAdapterOptions {
    * path is real product code and must be covered by tests.
    */
   stateDir?: string | undefined;
+  /** Inject SqliteDriver factory for testing. */
+  openDb?: OpenSqliteDriver | undefined;
+  fetchFn?: typeof fetch | undefined;
   /**
    * When true, readCatalog() free-only view keeps only confirmed-free models;
    * paid models are never marked free (see isFreeModel rules).
    */
   freeOnly?: boolean | undefined;
-  /** Inject SqliteDriver factory for testing. */
-  openDb?: OpenSqliteDriver | undefined;
-  fetchFn?: typeof fetch | undefined;
 }
 
 // --------------------------------------------------------------------------
@@ -209,8 +209,8 @@ const ZERO_PAYMENT_PROVIDERS = new Set([
  * - `ocz/*`: free only when ending in `-free` or `:free`.
  * - `oc/*`: free when ending in `-free` or `:free` or the known free id
  *   `oc/big-pickle`.
- * - Providers in `SUFFIX_FREE_PROVIDERS` (e.g. `bzl/*`, `kc/*`, `kira/*`):
- *   free only when ending in `-free` or `:free`.
+ * - Providers in `SUFFIX_FREE_PROVIDERS` (e.g. `bzl/*`, `kc/*`, `kira/*`): free
+ *   only when ending in `-free` or `:free`.
  * - Zero-payment providers: free.
  * - Explicit `-free` / `:free` tags on any other provider: free.
  * - Everything else: not free (PRICE_UNVERIFIED is never promoted to free).
@@ -251,11 +251,16 @@ export function normalizeNineRouterId(modelId: string): string {
  */
 const NON_CHAT_PATTERNS: RegExp[] = [
   /\bembed(?:ding)?\b/i,
+  /nvclip/i,
+  /riva-translate/i,
+  /\blyria\b/i,
+  /safeguard/i,
+  /prompt-guard/i,
   /tts/i,
   /orpheus/i,
   /whisper/i,
   /transcribe/i,
-  /\/parse\b/i,
+  /(?:^|[\/-])parse(?:$|[\/-])/i,
   /\breward\b/i,
   /video-detector/i,
   /dall-e/i,
@@ -319,11 +324,11 @@ export class NineRouterAdapter implements RouterAdapter {
     this.freeOnly = Boolean(options.freeOnly);
 
     if (options.clientApiKey || options.apiKey) {
-      this.apiKey = options.apiKey;
+      this.apiKey = options.clientApiKey ?? options.apiKey;
     } else if (!this.isCustomDbPath) {
       // Priority: Least privilege client keys first, fallback to admin/general keys (SPEC §31 / G0-5)
       const resolved = resolveRouterKey('9router', process.env);
-      this.apiKey = undefined;
+      this.apiKey = resolved ? process.env[resolved.name] : undefined;
     }
 
     this.fetchFn   = options.fetchFn   ?? globalThis.fetch;
@@ -873,9 +878,9 @@ export class NineRouterAdapter implements RouterAdapter {
             // Remove strategies ONLY for RouterSync-managed combos added during execution
             for (const current of currentRows) {
               // Managed recognition (T3-15): `routersync-` prefix, ids written by
-          // this session, the state-dir ledger, and LEGACY kind='custom' rows
-          // (recognized only for cleanup/rollback). The `rs-` prefix was
-          // dropped — too easy to collide with user-chosen names.
+              // this session, the state-dir ledger, and LEGACY kind='custom' rows
+              // (recognized only for cleanup/rollback). The `rs-` prefix was
+              // dropped — too easy to collide with user-chosen names.
               const isManaged =
                 (current.id.startsWith('routersync-') ||
                   current.kind === 'custom' ||

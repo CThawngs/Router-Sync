@@ -43,6 +43,7 @@ function matchOverrideKey(key: string, comboName: string): boolean {
  * - `tierRules` / `providerPriority` / `demoteProviders` / `criteria` /
  *   `modelScores` / `interleaving` override the config values.
  * - `blacklist` merges additively with the config blacklist.
+ * - `addModels` are merged into the combo's raw model list before gating.
  */
 export function resolveComboConfig(comboName: string, config: RankingConfig): RankingConfig {
   const overrides = config.comboOverrides ?? {};
@@ -242,7 +243,53 @@ export function rankComboModels(
     }
   }
 
-  // Invariant I3 verification: minimum 2 steps required
+  // Wave 2: `addModels` — curated free models missing from this combo are
+  // merged AFTER gating existing steps and applying the shrink cap, passing
+  // through the exact same safety gates (operatorDisabled, providerInactive,
+  // blacklist, non-chat, price). Rejected candidates are skipped cleanly so
+  // they can never sneak in via shrink-cap overflow or break re-rank
+  // idempotency (moved=0, dropped=0). Existing `rawModels` is never mutated.
+  const matchedOverride = Object.entries(config.comboOverrides ?? {}).find(([key]) =>
+    matchOverrideKey(key, comboName)
+  )?.[1];
+  const addModels: string[] = matchedOverride?.addModels ?? [];
+  if (addModels.length > 0) {
+    const seenIds = new Set<string>();
+    for (const raw of rawModels) seenIds.add(extractModelId(raw));
+    for (const candidate of addModels) {
+      const id = candidate.trim();
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const { provider } = extractProvider(id);
+      const catalogMeta = catalog[id];
+      const priceStatus = classifyPrice(id, provider, comboConfig.zeroPaymentProviders, catalogMeta);
+
+      if (comboConfig.operatorDisabled && isBlacklisted(id, comboConfig.operatorDisabled) && options.allowOperatorDisabled) continue;
+      if (comboConfig.providerInactive && isBlacklisted(id, comboConfig.providerInactive) && options.allowProviderInactive) continue;
+      if (isBlacklisted(id, comboConfig.blacklist)) continue;
+      if (isNonChat(id, comboConfig.nonChatPatterns)) continue;
+      if (priceStatus !== 'FREE') continue;
+
+      const tier = assignTier(id, comboConfig.tierRules);
+      const { scores, stability, contextWindow } = computeModelScores(id, tier, comboConfig, catalogMeta);
+      retained.push({
+        id,
+        raw: id,
+        provider,
+        tier,
+        scores,
+        totalScore: 0,
+        originalIndex: -1,
+        priceStatus,
+        isDropped: false,
+        stability,
+        contextWindow,
+      });
+    }
+  }
+
+    // Invariant I3 verification: minimum 2 steps required
   if (retained.length < 2) {
     throw new Error(
       `[INVARIANT VIOLATION I3] Combo '${comboName}' (${routerId}) chỉ còn ${retained.length} bước sau khi lọc (< 2 bước tối thiểu). Dừng xử lý để bảo vệ tính sẵn sàng của combo.`
@@ -258,14 +305,23 @@ export function rankComboModels(
     comboConfig.providerPriority,
   ));
 
-  // 4. Provider Interleaving (D1) on Tail (Tier 6 and UNRATED)
-  let finalRanked = retained;
+  // 4. Provider Interleaving (D1) on Tail (Tier 6 and UNRATED).
+  // Demoted providers are partitioned out BEFORE interleaving so they can
+  // never be pulled into the head or round-robined back into the tail — they
+  // stay at the strict bottom tail regardless of tier or providerPriority.
+  let finalRanked: ModelRankItem[];
   if (comboConfig.interleaving.enabled) {
-    finalRanked = applyRankingInterleave(
-      retained,
+    const demoteSet = new Set(comboConfig.demoteProviders.map((p) => p.toLowerCase()));
+    const nonDemoted = retained.filter((m) => !demoteSet.has(m.provider));
+    const demoted = retained.filter((m) => demoteSet.has(m.provider));
+    const interleavedNonDemoted = applyRankingInterleave(
+      nonDemoted,
       comboConfig.interleaving.applyToTiers,
       comboConfig.interleaving.preserveUnratedOrder
     );
+    finalRanked = [...interleavedNonDemoted, ...demoted];
+  } else {
+    finalRanked = retained;
   }
 
   const top15After: string[] = finalRanked.slice(0, 15).map((m) => m.id);
