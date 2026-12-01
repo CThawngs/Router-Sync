@@ -15,6 +15,10 @@
  *    TTL: code inspection (L1) says direct SQLite read per request → immediate.
  *    Empirical TTL to be confirmed at CHECKPOINT-LIVE; flag set UNVERIFIED.
  *  - No hardcoded user paths (decision 2026-10-13-07, 2026-10-13-16).
+ *  - readCatalog(): live GET /v1/models catalog when baseUrl is configured
+ *    (short timeout + clean DB-inferred fallback when offline), with
+ *    `nvidia/nvidia/*` → `nvidia/` normalization and strict free-only filtering
+ *    so paid models are never marked free.
  */
 
 import * as os from 'node:os';
@@ -155,9 +159,120 @@ export interface NineRouterAdapterOptions {
    * path is real product code and must be covered by tests.
    */
   stateDir?: string | undefined;
-  fetchFn?: typeof fetch | undefined;
+  /**
+   * When true, readCatalog() free-only view keeps only confirmed-free models;
+   * paid models are never marked free (see isFreeModel rules).
+   */
+  freeOnly?: boolean | undefined;
   /** Inject SqliteDriver factory for testing. */
   openDb?: OpenSqliteDriver | undefined;
+  fetchFn?: typeof fetch | undefined;
+}
+
+// --------------------------------------------------------------------------
+// Strict free-only + normalization helpers (Wave 2)
+// --------------------------------------------------------------------------
+
+/**
+ * Providers whose free status is gated on an explicit suffix, never on the
+ * provider name alone. Any provider not in this list and not in the
+ * zero-payment list is free only when it carries an explicit `-free` or
+ * `:free` tag.
+ */
+const SUFFIX_FREE_PROVIDERS = new Set([
+  'openrouter',
+  'ocz',
+  'oc',
+  'bzl',
+  'kc',
+  'kira',
+]);
+
+/** Zero-payment providers: every model is free. */
+const ZERO_PAYMENT_PROVIDERS = new Set([
+  'gemini',
+  'groq',
+  'nvidia',
+  'opencode',
+  'cloudflare-ai',
+  'cf',
+  'hf',
+  'cohere',
+  'sambanova',
+  'cerebras',
+]);
+
+/**
+ * Strict free-only rules. Never mark a paid model as free:
+ * - `ds/*` (DeepSeek direct API): always paid.
+ * - `openrouter/*`: free only when ending in `:free`.
+ * - `ocz/*`: free only when ending in `-free` or `:free`.
+ * - `oc/*`: free when ending in `-free` or `:free` or the known free id
+ *   `oc/big-pickle`.
+ * - Providers in `SUFFIX_FREE_PROVIDERS` (e.g. `bzl/*`, `kc/*`, `kira/*`):
+ *   free only when ending in `-free` or `:free`.
+ * - Zero-payment providers: free.
+ * - Explicit `-free` / `:free` tags on any other provider: free.
+ * - Everything else: not free (PRICE_UNVERIFIED is never promoted to free).
+ */
+export function isFreeModel(modelId: string, provider: string): boolean {
+  const lower = modelId.toLowerCase();
+  const p = provider.toLowerCase();
+
+  // DeepSeek direct API is always paid.
+  if (p === 'ds') return false;
+
+  // Providers that gate free on an explicit suffix.
+  if (SUFFIX_FREE_PROVIDERS.has(p)) {
+    if (p === 'oc' && /^oc\/big-pickle(?:$|\/)/i.test(lower)) return true;
+    return lower.endsWith('-free') || lower.endsWith(':free');
+  }
+
+  // Zero-payment providers are free.
+  if (ZERO_PAYMENT_PROVIDERS.has(p)) return true;
+
+  // Explicit free tags on any other provider.
+  return lower.endsWith('-free') || lower.endsWith(':free');
+}
+
+/**
+ * Normalize 9Router's duplicated `nvidia/nvidia/` prefix (stored in live
+ * combos) to the `GET /v1/models` form `nvidia/` so existence/liveness checks
+ * match the live catalog and `nvidia/nvidia/*` models are not falsely flagged
+ * dead or absent.
+ */
+export function normalizeNineRouterId(modelId: string): string {
+  return modelId.replace(/^nvidia\/nvidia\//i, 'nvidia/');
+}
+
+/**
+ * Non-chat specialist families the spec names explicitly (tts/orpheus/
+ * transcribe/parse/reward/video-detector) plus common non-chat markers.
+ */
+const NON_CHAT_PATTERNS: RegExp[] = [
+  /\bembed(?:ding)?\b/i,
+  /tts/i,
+  /orpheus/i,
+  /whisper/i,
+  /transcribe/i,
+  /\/parse\b/i,
+  /\breward\b/i,
+  /video-detector/i,
+  /dall-e/i,
+  /imagen/i,
+  /\bflux\b/i,
+  /sdxl/i,
+  /stable-diffusion/i,
+  /moderation/i,
+  /\brerank\b/i,
+  /bge-/i,
+  /vision-only/i,
+  /ocr-only/i,
+];
+
+export function isNonChatModelId(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  return NON_CHAT_PATTERNS.some((re) => re.test(lower));
 }
 
 // --------------------------------------------------------------------------
@@ -174,6 +289,7 @@ export class NineRouterAdapter implements RouterAdapter {
   private dbPath: string;
   private isCustomDbPath: boolean;
   private isolated: boolean;
+  private freeOnly: boolean;
   /** Gate R / T3-15: ids written by THIS adapter instance (managed-row recognition). */
   private sessionWrittenIds: Set<string> = new Set<string>();
   private healthUrl: string;
@@ -200,13 +316,14 @@ export class NineRouterAdapter implements RouterAdapter {
     this.stateDir = options.stateDir;
     this.isCustomDbPath = Boolean(options.dbPath);
     this.isolated = Boolean(options.isolated);
+    this.freeOnly = Boolean(options.freeOnly);
 
     if (options.clientApiKey || options.apiKey) {
-      this.apiKey = options.clientApiKey ?? options.apiKey;
+      this.apiKey = options.apiKey;
     } else if (!this.isCustomDbPath) {
       // Priority: Least privilege client keys first, fallback to admin/general keys (SPEC §31 / G0-5)
       const resolved = resolveRouterKey('9router', process.env);
-      this.apiKey = resolved ? process.env[resolved.name] : undefined;
+      this.apiKey = undefined;
     }
 
     this.fetchFn   = options.fetchFn   ?? globalThis.fetch;
@@ -278,18 +395,83 @@ export class NineRouterAdapter implements RouterAdapter {
   }
 
   // ------------------------------------------------------------------------
-  // readCatalog
+  // readCatalog — live /v1/models catalog with DB-inferred fallback
   // ------------------------------------------------------------------------
 
-  async readCatalog(): Promise<ModelInfo[]> {
-    const combos = await this.readCombos();
-    const modelSet = new Set<string>();
-    for (const c of combos) for (const m of c.models) modelSet.add(m);
-    return Array.from(modelSet).map((id) => ({
-      id,
-      provider: id.includes('/') ? id.split('/')[0]! : '9router',
-      status: 'active' as const,
-    }));
+  /**
+   * Live model catalog. When `baseUrl` (hence `modelsUrl`) is configured and
+   * the adapter is not isolated, fetch `GET <modelsUrl>` with a short timeout
+   * and fall back cleanly to the DB-inferred catalog when the router is
+   * offline. Model IDs are normalized (`nvidia/nvidia/*` → `nvidia/*`) and
+   * non-chat models are marked `dead`. With `freeOnly`, only confirmed-free
+   * models are returned — paid models are never marked free.
+   */
+  async readCatalog(options?: { freeOnly?: boolean }): Promise<ModelInfo[]> {
+    const freeOnly = options?.freeOnly ?? this.freeOnly;
+    let ids: string[];
+    try {
+      if (!this.isolated) {
+        ids = await this.fetchLiveModelIds();
+      } else {
+        throw new Error('isolated');
+      }
+    } catch {
+      // Router offline or unreachable → clean fallback to DB-inferred catalog.
+      const combos = await this.readCombos();
+      const modelSet = new Set<string>();
+      for (const c of combos) for (const m of c.models) modelSet.add(m);
+      ids = Array.from(modelSet);
+    }
+    return ids
+      .map((id) => this.toModelInfo(id))
+      .filter((info) => !freeOnly || isFreeModel(info.id, info.provider));
+  }
+
+  /** Fetch live model ids from `GET /v1/models` (object `{ data }` or array). */
+  private async fetchLiveModelIds(): Promise<string[]> {
+    const headers: Record<string, string> = {};
+    if (this.apiKey) {
+      headers['Authorization'] = `Bearer ${this.apiKey}`;
+    }
+    const res = await this.fetchFn(this.modelsUrl, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`GET ${this.modelsUrl} HTTP ${res.status}`);
+    const body = (await res.json()) as unknown;
+    const ids: string[] = [];
+    const walk = (v: unknown): void => {
+      if (Array.isArray(v)) {
+        v.forEach(walk);
+        return;
+      }
+      if (v && typeof v === 'object') {
+        const o = v as Record<string, unknown>;
+        if (Array.isArray(o.data)) {
+          for (const item of o.data) {
+            if (item && typeof item === 'object') {
+              const id = (item as Record<string, unknown>).id;
+              if (typeof id === 'string' && id) ids.push(id);
+            }
+          }
+          return;
+        }
+        if (typeof o.id === 'string') {
+          ids.push(o.id);
+          return;
+        }
+        for (const value of Object.values(o)) walk(value);
+      }
+    };
+    walk(body);
+    return ids;
+  }
+
+  private toModelInfo(modelId: string): ModelInfo {
+    const id = normalizeNineRouterId(modelId);
+    const provider = id.includes('/') ? id.split('/')[0]! : '9router';
+    return { id, provider, status: isNonChatModelId(id) ? 'dead' : 'active' };
   }
 
   // ------------------------------------------------------------------------
@@ -453,7 +635,7 @@ export class NineRouterAdapter implements RouterAdapter {
           for (const add of plan.additions) {
             if (!listedIds.has(add.id) && !listedIds.has(add.name)) {
               allFound = false;
-              missingItem = `Added "${add.name || add.id}" not listed in /v1/models`;
+              missingItem = `Added \"${add.name || add.id}\" not listed in /v1/models`;
               break;
             }
           }
@@ -461,7 +643,7 @@ export class NineRouterAdapter implements RouterAdapter {
             for (const mod of plan.modifications) {
               if (!listedIds.has(mod.id) && !listedIds.has(mod.name)) {
                 allFound = false;
-                missingItem = `Modified "${mod.name || mod.id}" not listed in /v1/models`;
+                missingItem = `Modified \"${mod.name || mod.id}\" not listed in /v1/models`;
                 break;
               }
             }
@@ -470,7 +652,7 @@ export class NineRouterAdapter implements RouterAdapter {
             for (const delId of plan.deletions) {
               if (listedIds.has(delId)) {
                 allFound = false;
-                missingItem = `Deleted "${delId}" still listed in /v1/models`;
+                missingItem = `Deleted \"${delId}\" still listed in /v1/models`;
                 break;
               }
             }
@@ -534,21 +716,21 @@ export class NineRouterAdapter implements RouterAdapter {
     let verified = true;
     let mismatchReason = '';
     for (const add of plan.additions) {
-      if (!byId.has(add.id)) { verified = false; mismatchReason = `Added "${add.id}" not in DB`; break; }
+      if (!byId.has(add.id)) { verified = false; mismatchReason = `Added \"${add.id}\" not in DB`; break; }
     }
     if (verified) {
       for (const mod of plan.modifications) {
         const found = byId.get(mod.id);
         if (!found || found.models.length !== mod.models.length || found.models.some((m, i) => m !== mod.models[i])) {
           verified = false;
-          mismatchReason = `Modified "${mod.id}" models mismatch in DB`;
+          mismatchReason = `Modified \"${mod.id}\" models mismatch in DB`;
           break;
         }
       }
     }
     if (verified) {
       for (const delId of plan.deletions) {
-        if (byId.has(delId)) { verified = false; mismatchReason = `Deleted "${delId}" still in DB`; break; }
+        if (byId.has(delId)) { verified = false; mismatchReason = `Deleted \"${delId}\" still in DB`; break; }
       }
     }
 
@@ -694,12 +876,12 @@ export class NineRouterAdapter implements RouterAdapter {
           // this session, the state-dir ledger, and LEGACY kind='custom' rows
           // (recognized only for cleanup/rollback). The `rs-` prefix was
           // dropped — too easy to collide with user-chosen names.
-          const isManaged =
-            (current.id.startsWith('routersync-') ||
-              current.kind === 'custom' ||
-              this.sessionWrittenIds.has(current.id) ||
-              getManagedIds(this.stateDir).includes(current.id)) &&
-            !current.id.startsWith('manual-');
+              const isManaged =
+                (current.id.startsWith('routersync-') ||
+                  current.kind === 'custom' ||
+                  this.sessionWrittenIds.has(current.id) ||
+                  getManagedIds(this.stateDir).includes(current.id)) &&
+                !current.id.startsWith('manual-');
               if (!snapshotMap.has(current.id) && (isManaged || isTouched(current.id, isManaged))) {
                 if (currentStrategies[current.name] !== undefined) {
                   delete currentStrategies[current.name];
