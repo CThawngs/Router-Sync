@@ -1,0 +1,381 @@
+{
+  "c63_m6_integration": {
+    "plan_date": "2026-12-01",
+    "branch": "feat/c63-m6-integration",
+    "status": "DRAFT",
+    "owners": ["PM", "Ops"],
+    "sign_off": {
+      "pm": false,
+      "ops": false,
+      "cto": false,
+      "engineer": false,
+      "legal": false,
+      "finance": false,
+      "ceo": false
+    },
+    "inputs": {
+      "m3_design": {
+        "branch": "feat/c63-lineage-ranking",
+        "status": "CTO_APPROVED",
+        "decision_record": "M3-Lineage-Ranking-Design-ADR"
+      },
+      "m5_implementation": {
+        "branch": "feat/c63-lineage-ranking-implementation",
+        "status": "PENDING",
+        "owner": "Engineer"
+      },
+      "c62_w3_pricing_gate": {
+        "tier_thresholds": 4,
+        "tiers": ["FREE", "LITE", "STD", "PREM"],
+        "thresholds_usd_per_1k_calls": {
+          "FREE": 0,
+          "LITE": 1,
+          "STD": 5,
+          "PREM": null
+        }
+      },
+      "current_routing": {
+        "combos": ["9Router-Agent", "9Router-Dev", "OmniRoute-test"],
+        "active_models": 231,
+        "expanded_models": 694
+      },
+      "c62_w7_synthesis": {
+        "verdict": "GO",
+        "new_available_models": 463,
+        "net_monthly_benefit_usd": 380,
+        "payback_months": 3.9
+      }
+    },
+    "lineage_ranking_rule": {
+      "rule": "Higher version number = newer and preferred per model family",
+      "vietnamese": "Số phiên bản lớn hơn thì mới hơn và mạnh hơn",
+      "applied_at": [
+        "Catalog ingestion (C62-W2 Price Gate)",
+        "Routing decision point (tie-breaker)",
+        "Combo selector version-line sorting"
+      ],
+      "family_rankings": {
+        "Gemini": ["4-carbon", "4-neon", "4-hydrogen", "3-pro", "2.0-flash", "1.5-pro"],
+        "Claude": ["3.5-sonnet", "3-opus", "3-haiku"],
+        "GPT": ["4o", "4-turbo", "4o-mini"],
+        "Llama": ["3.1-70b", "3.1-8b", "3.2-3b"],
+        "Qwen": ["2.5-72b", "2.5-7b"],
+        "Mistral": ["Large-2411"],
+        "DeepSeek": ["V4.1", "V4", "V3.2", "V3.1"]
+      },
+      "schema_changes": {
+        "ComboSpecSchema": {
+          "versionPriority": {
+            "type": "enum",
+            "values": ["semver", "none"],
+            "default": "none"
+          }
+        },
+        "TieredModelEntrySchema": {
+          "tierPriority": {
+            "type": "integer",
+            "minimum": 0,
+            "optional": true
+          }
+        }
+      },
+      "combo_selector_logic": {
+        "file": "packages/cli/src/rank/combo-selector.ts",
+        "function": "rankByVersionLine",
+        "algorithm": "Parse major version from model ID, sort descending"
+      }
+    },
+    "ops_deliverables": {
+      "feature_flag_rollout": {
+        "phases": [
+          {
+            "phase": "Canary",
+            "environment": "test-3 (9Router-Agent)",
+            "scope": "Single combo, 9 free models",
+            "traffic_percent": 5,
+            "duration_hours": 48,
+            "gate": "Health: latency <2s, error <1%, lineage accuracy ≥98%"
+          },
+          {
+            "phase": "Staging",
+            "environment": "staging-9router + staging-omniroute",
+            "scope": "All combos, 43 FREE + 133 LITE",
+            "traffic_percent": 25,
+            "duration_hours": 72,
+            "gate": "Cost tracking, no DEAD/HANG spike, fallback rate <2%"
+          },
+          {
+            "phase": "Gradual",
+            "environment": "Production 9Router + OmniRoute",
+            "scope": "Full 463-model pool",
+            "traffic_percent": "50% → 100%",
+            "duration_days": 5,
+            "gate": "99.9% pooled availability, cost within budget"
+          },
+          {
+            "phase": "Full",
+            "environment": "All environments",
+            "scope": "All models, all tiers",
+            "traffic_percent": 100,
+            "duration": "Ongoing",
+            "gate": "Post-launch Day 7 metrics review"
+          }
+        ],
+        "flag_config": "config/feature-flags/lineage-ranking.yaml",
+        "rollback_trigger": "error_rate > 5% OR latency_p99 > 10s OR lineage_accuracy < 95%",
+        "max_rollback_time_seconds": 300,
+        "auto_rollback": true
+      },
+      "monitoring_alerts": [
+        {
+          "name": "LineageRankingHighLatency",
+          "metric": "histogram_quantile(0.99, rate(lineage_rank_duration_seconds_bucket[5m]))",
+          "threshold": "> 0.2s",
+          "severity": "warning",
+          "owner": "Ops"
+        },
+        {
+          "name": "LineageFallbackRateHigh",
+          "metric": "rate(lineage_fallback_total[5m]) / rate(lineage_requests_total[5m])",
+          "threshold": "> 0.05",
+          "severity": "critical",
+          "owner": "Ops"
+        },
+        {
+          "name": "LineageAccuracyDegraded",
+          "metric": "lineage_accuracy_ratio",
+          "threshold": "< 0.95",
+          "severity": "critical",
+          "owner": "PM + Data-AI"
+        },
+        {
+          "name": "ModelDistributionShift",
+          "metric": "abs(changes(model_distribution_by_tier[1h]))",
+          "threshold": "> 15",
+          "severity": "warning",
+          "owner": "Data-AI"
+        },
+        {
+          "name": "ComboBuilderDurationHigh",
+          "metric": "histogram_quantile(0.95, rate(combo_builder_duration_seconds_bucket[5m]))",
+          "threshold": "> 12s",
+          "severity": "warning",
+          "owner": "Engineer"
+        },
+        {
+          "name": "CatalogDrift",
+          "metric": "catalog_drift_count",
+          "threshold": "> 0",
+          "severity": "warning",
+          "owner": "Engineer"
+        }
+      ],
+      "dr_rollback_procedures": [
+        {
+          "scenario": "Lineage misrouting",
+          "detection": "Alert: LineageAccuracyDegraded",
+          "action": "feature_flag:set(lineage_ranking.enabled=false)",
+          "rto_seconds": 30,
+          "rpo": 0
+        },
+        {
+          "scenario": "Combo builder timeout",
+          "detection": "Alert: ComboBuilderDurationHigh",
+          "action": "Revert combo-selector.ts to pre-C63 commit",
+          "rto_seconds": 300,
+          "rpo": 0
+        },
+        {
+          "scenario": "Catalog sync corruption",
+          "detection": "Alert: CatalogDrift",
+          "action": "Manual re-sync from OpenRouter + OmniRoute sources",
+          "rto_seconds": 900,
+          "rpo_seconds": 3600
+        },
+        {
+          "scenario": "Cost overrun",
+          "detection": "Finance alert: tier spend > 150% baseline",
+          "action": "Disable PREM tier flag; throttle LITE/STD",
+          "rto_seconds": 120,
+          "rpo": 0
+        },
+        {
+          "scenario": "Full feature failure",
+          "detection": "Multiple critical alerts",
+          "action": "git revert <C63 merge commit> + redeploy",
+          "rto_seconds": 600,
+          "rpo": 0
+        }
+      ],
+      "capacity_planning": {
+        "catalog_size": {
+          "current_9router": 939,
+          "current_omniroute": 4880,
+          "new_available": 463,
+          "delta_percent_9router": 49
+        },
+        "combo_builder_p95_ms": {
+          "current": 7647,
+          "projected": 8500,
+          "delta_percent": 11
+        },
+        "daemon_memory_mb": {
+          "current": 512,
+          "projected": 650,
+          "delta_percent": 27
+        },
+        "sync_duration_seconds": {
+          "current": 45,
+          "projected": 65,
+          "delta_percent": 44
+        },
+        "api_rate_limits": {
+          "openrouter_req_min": 60,
+          "impact": "Unchanged - batch endpoints + local cache"
+        },
+        "storage_catalog_json_mb": {
+          "current": 2,
+          "projected": 3.5,
+          "delta_percent": 75
+        },
+        "scaling_actions": [
+          "Parallel combo building per tier (FREE/LITE/STD/PREM)",
+          "Catalog delta sync (only changed models)",
+          "Redis cache for lineage ranking lookups (< 5ms p99)",
+          "Pre-compute family rankings at catalog ingest time"
+        ]
+      }
+    },
+    "pm_deliverables": {
+      "changelog": {
+        "version": "1.0",
+        "release_candidate": true,
+        "highlights": [
+          "Automatic model preference by version lineage",
+          "Zero-config upgrades for new model versions",
+          "Tier-aware routing (no cross-tier promotion)",
+          "Task-specific override matrix (Phase 2)"
+        ],
+        "user_impact_table": {
+          "before": [
+            "Manual pin maintenance for model versions",
+            "Static combo definitions",
+            "New model = manual config update",
+            "Fallback order arbitrary"
+          ],
+          "after": [
+            "Auto-promotion based on version number",
+            "Dynamic combo ranking with lineage",
+            "New model = auto-ranked at ingest",
+            "Fallback order = version lineage"
+          ]
+        },
+        "breaking_changes": "None - existing pin directives override lineage, combo definitions unchanged, API contracts unchanged"
+      },
+      "migration_guide": {
+        "file": "docs/migration/c63-lineage-ranking.md",
+        "sections": [
+          "For 9Router-Agent/9Router-Dev users (no action required)",
+          "Explicit pin directives still take precedence",
+          "Explicit fallback chain override syntax",
+          "OmniRoute users - same logic, separate rankings",
+          "Verification commands: doctor --lineage-check, verify --combo, status --lineage"
+        ]
+      },
+      "acceptance_criteria": [
+        {
+          "criterion": "Lineage Accuracy",
+          "target": "≥ 98%",
+          "measurement": "M4 verification: 463 NEW_AVAILABLE models ranked correctly per family",
+          "gate": "G1"
+        },
+        {
+          "criterion": "Ranking Latency",
+          "target": "< 50ms p99",
+          "measurement": "Synthetic requests across all 463 models",
+          "gate": "G1"
+        },
+        {
+          "criterion": "Zero Regression",
+          "target": "0",
+          "measurement": "All existing combo tests pass (W2/W6 baselines)",
+          "gate": "G1"
+        },
+        {
+          "criterion": "Cost Compliance",
+          "target": "100%",
+          "measurement": "All routed models within tier thresholds (C62-W3)",
+          "gate": "G2"
+        },
+        {
+          "criterion": "Availability",
+          "target": "99.9%",
+          "measurement": "Pooled 9Router + OmniRoute over 7 days",
+          "gate": "G3"
+        },
+        {
+          "criterion": "Rollback Time",
+          "target": "< 300s",
+          "measurement": "Feature flag toggle + config revert",
+          "gate": "G1"
+        },
+        {
+          "criterion": "Documentation",
+          "target": "100%",
+          "measurement": "Changelog, migration guide, API docs updated",
+          "gate": "G1"
+        }
+      ],
+      "m4_verification_baseline": {
+        "source": "C62-W4 Researcher validation",
+        "models_tested": 463,
+        "or_unknown_free_models": 9,
+        "all_invalid": true,
+        "accuracy_target": "98%",
+        "note": "M4 catalog verification on 463 NEW_AVAILABLE models establishes baseline"
+      },
+      "release_checklist": [
+        {"item": "Feature Flag", "status": "NOT_STARTED", "owner": "Ops", "evidence": "config/feature-flags/lineage-ranking.yaml deployed"},
+        {"item": "Monitoring/Alerts", "status": "NOT_STARTED", "owner": "Ops", "evidence": "4 new Grafana alerts firing correctly in staging"},
+        {"item": "Rollback Procedure", "status": "NOT_STARTED", "owner": "Ops", "evidence": "DR runbook documented, tested in staging"},
+        {"item": "Capacity Validation", "status": "NOT_STARTED", "owner": "Engineer", "evidence": "Load test 463-model pool, combo builder < 12s p95"},
+        {"item": "Changelog Published", "status": "NOT_STARTED", "owner": "PM", "evidence": "CHANGELOG.md + release notes"},
+        {"item": "Migration Guide", "status": "NOT_STARTED", "owner": "PM", "evidence": "docs/migration/c63-lineage-ranking.md"},
+        {"item": "API Docs Updated", "status": "NOT_STARTED", "owner": "Engineer", "evidence": "OpenAPI spec includes versionPriority, tierPriority"},
+        {"item": "M4 Accuracy Baseline", "status": "DONE", "owner": "Data-AI", "evidence": "98% target documented"},
+        {"item": "CTO Schema Approval", "status": "PENDING", "owner": "CTO", "evidence": "packages/core/src/domain/schema.ts diff"},
+        {"item": "Legal RACI Gate 1", "status": "BLOCKER", "owner": "Legal", "evidence": "Independent evidence for OR_UNKNOWN removal"},
+        {"item": "PM Sign-off", "status": "PENDING", "owner": "PM", "evidence": "This plan approved"},
+        {"item": "Ops Sign-off", "status": "PENDING", "owner": "Ops", "evidence": "This plan approved"},
+        {"item": "CEO Final Approval", "status": "PENDING", "owner": "CEO", "evidence": "Gate G4 production deploy"}
+      ]
+    },
+    "timeline": {
+      "week_1": "Canary Prep - Feature flag config, monitoring dashboards, canary combo selection",
+      "week_2": "Canary Execution - 9 free models on test-3, health validation, lineage accuracy measurement",
+      "week_3": "Staging Rollout - LITE models on staging, cost tracking live, fallback rate monitoring",
+      "week_4": "Gradual Phase 1 - 50% production traffic, full FREE+LITE pool",
+      "week_5": "Gradual Phase 2 - 75% production, STD models added",
+      "week_6": "Full Rollout - 100% production, PREM opt-in available, all 463 models",
+      "week_7": "Stabilization - Post-launch monitoring, Day 7 metrics review, override matrix v1",
+      "week_8": "Closure - Sign-offs complete, runbooks finalized, retro"
+    },
+    "dependencies_blockers": [
+      {"dependency": "C62-W7 GO verdict", "status": "DONE", "owner": "PM/COO"},
+      {"dependency": "C62 Legal Gate 1", "status": "BLOCKER", "owner": "Legal", "resolution": "48h observation + OpenRouter ticket needed"},
+      {"dependency": "CTO Schema Approval (G1)", "status": "PENDING", "owner": "CTO", "resolution": "versionPriority, tierPriority schema diff"},
+      {"dependency": "M5 Implementation Branch", "status": "PENDING", "owner": "Engineer", "resolution": "feat/c63-lineage-ranking-implementation"},
+      {"dependency": "OpenRouter DPA Review", "status": "PENDING", "owner": "Legal", "resolution": "Gate 2 for production data"},
+      {"dependency": "Finance Cost Baseline (G8)", "status": "PENDING", "owner": "Finance", "resolution": "Blended $/1M ≤ $0.80 post-rollout"}
+    ],
+    "sign_off_matrix": [
+      {"role": "Product Manager", "gates": "Changelog, Migration Guide, Acceptance Criteria, Release Checklist G1/G2/G3", "status": "PENDING"},
+      {"role": "Ops", "gates": "Feature Flag, Monitoring, DR/Rollback, Capacity", "status": "PENDING"},
+      {"role": "CTO", "gates": "Schema changes, architectural review", "status": "PENDING"},
+      {"role": "Engineer", "gates": "M5 code delivery, combo-selector.ts, load testing", "status": "PENDING"},
+      {"role": "Legal", "gates": "Gate 1 evidence, Gate 2 DPA", "status": "PENDING"},
+      {"role": "Finance", "gates": "Cost baseline, budget approval", "status": "PENDING"},
+      {"role": "CEO", "gates": "Production deploy approval (Final A for G4)", "status": "PENDING"}
+    ]
+  }
+}
