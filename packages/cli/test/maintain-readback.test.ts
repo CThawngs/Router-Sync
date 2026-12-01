@@ -82,7 +82,9 @@ function makeFixture(kind: FixtureKind, options: FixtureOptions): Fixture {
   if (kind === 'nine') {
     db.exec(
       'CREATE TABLE combos (id TEXT, name TEXT, kind TEXT, models TEXT, createdAt TEXT, updatedAt TEXT);' +
-        'CREATE TABLE settings (id INTEGER, data TEXT);'
+        'CREATE TABLE settings (id INTEGER, data TEXT);' +
+        // The disabled-model evidence table (empty: nothing disabled).
+        'CREATE TABLE kv (scope TEXT, key TEXT, value TEXT);'
     );
     db.prepare('INSERT INTO combos VALUES (?, ?, ?, ?, ?, ?)').run(
       'test-1',
@@ -95,7 +97,9 @@ function makeFixture(kind: FixtureKind, options: FixtureOptions): Fixture {
     db.prepare('INSERT INTO settings VALUES (?, ?)').run(1, '{}');
   } else {
     db.exec(
-      'CREATE TABLE combos (id TEXT, name TEXT, data TEXT, created_at TEXT, updated_at TEXT, sort_order INTEGER, system_message TEXT);'
+      'CREATE TABLE combos (id TEXT, name TEXT, data TEXT, created_at TEXT, updated_at TEXT, sort_order INTEGER, system_message TEXT);' +
+        // The disabled-model evidence table (empty: nothing disabled).
+        'CREATE TABLE key_value (namespace TEXT, key TEXT, value TEXT);'
     );
     db.prepare('INSERT INTO combos VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       'test-1',

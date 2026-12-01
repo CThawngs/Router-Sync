@@ -6,6 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { RouterModelState } from '@routersync/core';
 import { classifyMaintainAdd } from '../sync/model-tier.js';
 
 export interface MaintainComboRule {
@@ -49,6 +50,12 @@ export interface MaintainPlanInput {
    * can never be added to a combo by this planner (C60 / RS-FIELD-06).
    */
   disabledModels?: string[];
+  /**
+   * Authoritative router state (read-only snapshot). When present the planner
+   * asks the router itself whether a candidate model is disabled, and refuses a
+   * candidate whose router state is internally inconsistent (UNKNOWN).
+   */
+  routerState?: RouterModelState | undefined;
 }
 
 export interface PlanRemove {
@@ -223,15 +230,15 @@ export function computePlan(input: MaintainPlanInput): MaintainPlanResult {
           if (matchRegex && !matchRegex.test(item.id)) continue;
 
           // Tier gate (C60 / RS-FIELD-06): a model the router has disabled must be
-          // enabled first; an unresolvable model id must be configured first.
-          // Neither may become a plain add.
-          const tier = classifyMaintainAdd(item.id, disabledModels);
+          // enabled first; a model whose router state is indeterminate must be
+          // configured first. Neither may become a plain add.
+          const tier = classifyMaintainAdd(item.id, disabledModels, input.routerState);
           if (tier === 'NEEDS_ENABLE') {
-            addBlocked(combo.id, 'MODEL_DISABLED_NEEDS_ENABLE', item.id);
+            addBlocked(combo.id, 'model-disabled-needs-enable', item.id);
             continue;
           }
           if (tier === 'NEEDS_CONFIGURE') {
-            addBlocked(combo.id, 'MODEL_TIER_UNKNOWN_NEEDS_CONFIGURE', item.id);
+            addBlocked(combo.id, 'model-tier-unknown-needs-configure', item.id);
             continue;
           }
 
