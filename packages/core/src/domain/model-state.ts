@@ -16,7 +16,7 @@ import {
   NINE_ROUTER_EXPECTED_APP_VERSION,
 } from './9router-provider-models.js';
 
-export { NINE_ROUTER_EXPECTED_APP_VERSION };
+export { NINE_ROUTER_EXPECTED_APP_VERSION, NINE_ROUTER_PROVIDER_ALIASES };
 
 export interface ModelTierClassification {
   tier: ModelTier;
@@ -46,7 +46,17 @@ export function getProviderAliases(provider: string): string[] {
   return [norm, ...aliases];
 }
 
-function getEquivalentProviderPrefixes(
+/**
+ * Expand a provider id into every prefix that addresses the same provider.
+ *
+ * The expansion is bidirectional: the registry maps a provider id onto the
+ * prefix the 9Router UI uses, and the reverse direction resolves a UI prefix
+ * back onto the provider id. Callers that look a model up in a disabled-model
+ * set must use the same expansion as the reader that built the set, otherwise
+ * a model disabled under one spelling stays invisible under the other
+ * (C60 / RS-FIELD-06).
+ */
+export function getEquivalentProviderPrefixes(
   provider: string,
   registryAliases: Readonly<Record<string, string>>,
 ): string[] {

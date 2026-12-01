@@ -200,6 +200,11 @@ describe('C3s S0d valid grant reaches write layer on tmp DB copy', () => {
     dev.exec(
       'CREATE TABLE combos (id TEXT, name TEXT, kind TEXT, models TEXT, createdAt TEXT, updatedAt TEXT);' +
         'CREATE TABLE settings (id INTEGER, data TEXT);' +
+        // C60 / RS-FIELD-06: the maintain path reads the router disabled-model
+        // evidence from the `kv` table and fails closed when that table is
+        // absent. A real 9Router DB always has it, so the synthetic fixture
+        // must have it too (same shape as maintain-readback.test.ts).
+        'CREATE TABLE kv (scope TEXT, key TEXT, value TEXT);' +
         `INSERT INTO combos VALUES ('test-01','test-01',NULL,'${JSON.stringify(['p1/m1', 'p1/m2', 'p1/m3'])}','${now}','${now}');` +
         `INSERT INTO settings VALUES (1,'{}');`
     );

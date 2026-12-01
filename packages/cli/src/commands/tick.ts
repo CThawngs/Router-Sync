@@ -52,7 +52,6 @@ import {
   researchEvidenceIdentity,
   researchEvidenceLineageIdentity,
   loadResearchQueue,
-  locateRouterDb,
   openBetterSqlite3,
   readRouterModelState,
   saveResearchEvidence,
@@ -78,6 +77,9 @@ import {
 } from '../apps/write-adapter.js';
 import { buildViews } from './sync/sync-plan.js';
 import { canonicalPrefix, fetchModelList, type ProviderTarget } from '../sync/providers.js';
+import { loadRouterDisabledModels, resolveModelTier } from '../sync/model-tier.js';
+
+export { loadRouterDisabledModels, resolveModelTier };
 import {
   buildNormalizedModelIdSet,
   catalogContainsModelId,
@@ -818,74 +820,6 @@ export function loadAllRouterCombos(): Array<{ name: string; router: string; mod
   return list;
 }
 
-export function loadRouterDisabledModels(env?: NodeJS.ProcessEnv): Set<string> {
-  const disabled = new Set<string>();
-  for (const r of ['9router'] as const) {
-    try {
-      const dbPath = locateRouterDb(r, env);
-      if (dbPath && fs.existsSync(dbPath)) {
-        const db = openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 2000 });
-        try {
-          if (r === '9router') {
-            const rows = db.prepare("SELECT key, value FROM kv WHERE scope = 'disabledModels'").all() as Array<{ key: string; value: string }>;
-            for (const row of rows) {
-              try {
-                const arr = JSON.parse(row.value || '[]');
-                if (Array.isArray(arr)) {
-                  for (const m of arr) {
-                    if (typeof m === 'string') {
-                      const normId = m.startsWith('models/') ? m.slice('models/'.length) : m;
-                      for (const alias of getProviderAliases(row.key)) {
-                        disabled.add(`${alias}/${m}`);
-                        disabled.add(`${alias}/${normId}`);
-                      }
-                    }
-                  }
-                }
-              } catch {}
-            }
-          }
-        } finally {
-          db.close();
-        }
-      }
-    } catch {
-      // ignore unreadable router DB
-    }
-  }
-  return disabled;
-}
-
-export function resolveModelTier(
-  prefix: string,
-  modelId: string,
-  usedSteps: Set<string>,
-  disabledModels: Set<string>,
-  routerState?: RouterModelState
-): 'A' | 'B' | 'C' | 'UNKNOWN' {
-  const cleanProv = prefix.trim().toLowerCase();
-  const normId = modelId.startsWith('models/') ? modelId.slice('models/'.length) : modelId;
-  const aliases = getProviderAliases(cleanProv);
-
-  for (const a of aliases) {
-    if (disabledModels.has(`${a}/${modelId}`) || disabledModels.has(`${a}/${normId}`)) {
-      return 'B';
-    }
-  }
-  if (routerState) {
-    const classification = routerState.classify(prefix, modelId);
-    if (classification.inconsistent) {
-      return 'UNKNOWN';
-    }
-    return classification.tier;
-  }
-  for (const a of aliases) {
-    if (usedSteps.has(`${a}/${modelId}`) || usedSteps.has(`${a}/${normId}`)) {
-      return 'A';
-    }
-  }
-  return 'C';
-}
 
 export async function runTickCommand(options: TickCommandOptions = {}): Promise<TickRunSummary> {
   applyLowResourcePriority();

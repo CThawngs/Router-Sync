@@ -72,6 +72,8 @@ function makeIsolatedRouterFixture(dir: string): { dbPath: string; configPath: s
   db.exec(
     'CREATE TABLE combos (id TEXT, name TEXT, kind TEXT, models TEXT, createdAt TEXT, updatedAt TEXT);' +
       'CREATE TABLE settings (id INTEGER, data TEXT);' +
+      // The disabled-model evidence table (empty: nothing disabled).
+      'CREATE TABLE kv (scope TEXT, key TEXT, value TEXT);' +
       `INSERT INTO combos VALUES ('test-1','test-1',NULL,'${JSON.stringify(['p1/m1', 'p1/m2', 'p1/m3'])}','${now}','${now}');` +
       `INSERT INTO combos VALUES ('test-2','test-2',NULL,'${JSON.stringify(['p1/m1', 'p1/m2'])}','${now}','${now}');` +
       `INSERT INTO combos VALUES ('coding-main','coding-main',NULL,'${JSON.stringify(['p1/m1', 'p1/m2'])}','${now}','${now}');` +

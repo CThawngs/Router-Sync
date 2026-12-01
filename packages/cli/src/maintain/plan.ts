@@ -6,6 +6,8 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { RouterModelState } from '@routersync/core';
+import { classifyMaintainAdd } from '../sync/model-tier.js';
 
 export interface MaintainComboRule {
   providers?: string[];
@@ -42,6 +44,18 @@ export interface MaintainPlanInput {
   combos: MaintainCombo[];
   providers: Record<string, MaintainProviderItem>;
   agents?: MaintainAgentTarget[];
+  /**
+   * Router `disabledModels` entries (fully-qualified `provider/model`).
+   * Models listed here are Tier B: they must be enabled in the router first and
+   * can never be added to a combo by this planner (C60 / RS-FIELD-06).
+   */
+  disabledModels?: string[];
+  /**
+   * Authoritative router state (read-only snapshot). When present the planner
+   * asks the router itself whether a candidate model is disabled, and refuses a
+   * candidate whose router state is internally inconsistent (UNKNOWN).
+   */
+  routerState?: RouterModelState | undefined;
 }
 
 export interface PlanRemove {
@@ -202,6 +216,7 @@ export function computePlan(input: MaintainPlanInput): MaintainPlanResult {
     } else if (combo.managed && combo.rule?.providers && !providerNotOkForCombo) {
       const candidateAdds: string[] = [];
       const matchRegex = combo.rule.match ? new RegExp(combo.rule.match) : null;
+      const disabledModels = new Set(input.disabledModels ?? []);
 
       for (const pName of combo.rule.providers) {
         const prov = providers[pName];
@@ -213,6 +228,19 @@ export function computePlan(input: MaintainPlanInput): MaintainPlanResult {
 
           // Match regex filter (M1)
           if (matchRegex && !matchRegex.test(item.id)) continue;
+
+          // Tier gate (C60 / RS-FIELD-06): a model the router has disabled must be
+          // enabled first; a model whose router state is indeterminate must be
+          // configured first. Neither may become a plain add.
+          const tier = classifyMaintainAdd(item.id, disabledModels, input.routerState);
+          if (tier === 'NEEDS_ENABLE') {
+            addBlocked(combo.id, 'model-disabled-needs-enable', item.id);
+            continue;
+          }
+          if (tier === 'NEEDS_CONFIGURE') {
+            addBlocked(combo.id, 'model-tier-unknown-needs-configure', item.id);
+            continue;
+          }
 
           // Free-only check (M10)
           if (combo.freeOnly) {

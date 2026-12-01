@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import * as readline from 'node:readline';
 import * as crypto from 'node:crypto';
-import { loadConfigFile, expandTilde } from '../config/loader.js';
+import { loadConfigFile, expandTilde, resolveRouterDbPath } from '../config/loader.js';
 import { parse as parseYaml } from 'yaml';
 import { createAdapterForRouter } from '../adapters.js';
 import {
@@ -39,6 +39,7 @@ import {
   type ApplyGrant,
 } from '../maintain/grant.js';
 import { classifyFree } from '../track/free-classify.js';
+import { loadRouterModelState, findBlockedPlanAdds, type RouterModelStateLoadResult } from '../sync/model-tier.js';
 import {
   appendApplyReceipt,
   applyPlanSafe,
@@ -109,6 +110,12 @@ export interface MaintainApplyOptions {
   isTTY?: boolean | undefined;
   promptFn?: ((promptText: string) => Promise<string>) | undefined;
   secretResolver?: (() => string | undefined) | undefined;
+  /**
+   * Programmatic test seam only — never exposed as CLI flag in index.ts.
+   * Replaces the freshly computed plan (and skips the plan-hash comparison) so the
+   * fail-closed apply guards can be exercised against a crafted plan.
+   */
+  planResultOverride?: MaintainPlanResult | undefined;
 }
 
 const SAFE_COMBO_LIST_RE =
@@ -275,6 +282,7 @@ export async function buildMaintainPlan(
   adapter: any;
   liveCombos: ComboDefinition[];
   planResult: MaintainPlanResult;
+  routerStateLoad: RouterModelStateLoadResult;
 }> {
   const { config } = loadConfigFile(configPath);
   const routerCfg = targetRouter
@@ -372,12 +380,24 @@ export async function buildMaintainPlan(
     { id: 'openclaw', status: 'unverified' },
   ];
 
+  // C60 / RS-FIELD-06: read the router's disabled models read-only so Tier B
+  // models can never be planned as plain combo additions. The read uses the same
+  // database path as the write adapter, and it fails closed: an unreadable or
+  // incomplete router state is a refusal, never an empty "nothing disabled".
+  const routerStateLoad = loadRouterModelState({
+    router: routerCfg.adapter,
+    dbPath: resolveRouterDbPath(routerCfg),
+    env: process.env,
+  });
+
   const planInput: MaintainPlanInput = {
     router: routerCfg.id,
     policyMode: config.policy?.mode,
     combos: maintainCombos,
     providers,
     agents: agentTargets,
+    disabledModels: Array.from(routerStateLoad.disabledModels),
+    routerState: routerStateLoad.routerState,
   };
 
   const planResult = computePlan(planInput);
@@ -388,6 +408,7 @@ export async function buildMaintainPlan(
     adapter,
     liveCombos,
     planResult,
+    routerStateLoad,
   };
 }
 
@@ -395,11 +416,21 @@ export async function buildMaintainPlan(
  * CLI command `routersync maintain plan`
  */
 export async function runMaintainPlanCommand(options: MaintainPlanOptions): Promise<void> {
-  const { routerCfg, planResult } = await buildMaintainPlan(
+  const { routerCfg, planResult, routerStateLoad } = await buildMaintainPlan(
     options.configPath,
     options.router,
     options.stateDir
   );
+
+  // C60 / RS-FIELD-06: without a trustworthy router state we cannot tell which
+  // models the router has disabled, so refuse instead of planning.
+  if (!routerStateLoad.ok) {
+    console.error(
+      `maintain plan blocked: router model state is indeterminate (reason=${routerStateLoad.reason})`
+    );
+    console.error(`MAINTAIN-REFUSED reason=router-state-indeterminate detail=${routerStateLoad.reason}`);
+    process.exit(1);
+  }
 
   if (options.json) {
     console.log(JSON.stringify(planResult, null, 2));
@@ -1064,17 +1095,67 @@ export async function runMaintainApplyCommand(options: MaintainApplyOptions): Pr
   }
 
   // Build the pure plan
-  const { routerCfg, adapter, liveCombos, planResult } = await buildMaintainPlan(
-    options.configPath,
-    options.router,
-    options.stateDir
-  );
+  const {
+    routerCfg,
+    adapter,
+    liveCombos,
+    planResult: computedPlanResult,
+    routerStateLoad,
+  } = await buildMaintainPlan(options.configPath, options.router, options.stateDir);
+
+  // C60 / RS-FIELD-06: FAIL CLOSED. An indeterminate router state means we
+  // cannot tell which models the router has disabled, so refuse before any
+  // write - an empty disabled set is never assumed.
+  if (!routerStateLoad.ok) {
+    console.error(
+      `maintain apply blocked: router model state is indeterminate (reason=${routerStateLoad.reason})`
+    );
+    console.error(`MAINTAIN-REFUSED reason=router-state-indeterminate detail=${routerStateLoad.reason}`);
+    process.exit(1);
+  }
+
+  // Programmatic test seam: a crafted plan replaces the computed one (see MaintainApplyOptions).
+  const planResult = options.planResultOverride ?? computedPlanResult;
 
   // Compare plan hash
-  if (options.planHash !== planResult.planHash) {
+  if (!options.planResultOverride && options.planHash !== planResult.planHash) {
     throw new Error(
       `Plan hash mismatch: provided '${options.planHash}', computed '${planResult.planHash}'`
     );
+  }
+
+  // C60 / RS-FIELD-06: FAIL CLOSED. Re-read the router state after the plan was
+  // computed, so a model the router disabled in the meantime (or a state that
+  // became unreadable) still blocks the apply. Same helper as plan time, so the
+  // two paths cannot disagree.
+  const routerStateNow = loadRouterModelState({
+    router: routerCfg.adapter,
+    dbPath: resolveRouterDbPath(routerCfg),
+    env: process.env,
+  });
+  if (!routerStateNow.ok) {
+    console.error(
+      `maintain apply blocked: router model state is indeterminate (reason=${routerStateNow.reason})`
+    );
+    console.error(`MAINTAIN-REFUSED reason=router-state-indeterminate detail=${routerStateNow.reason}`);
+    process.exit(1);
+  }
+
+  const blockedAdds = findBlockedPlanAdds(
+    planResult.adds,
+    routerStateNow.disabledModels,
+    routerStateNow.routerState
+  );
+  if (blockedAdds.length > 0) {
+    const detail = blockedAdds.map((b) => `${b.combo}:${b.model}`).join(',');
+    const hasDisabled = blockedAdds.some((b) => b.reason === 'model-disabled-needs-enable');
+    console.error(
+      `maintain apply blocked: plan adds model(s) the router will not accept (${detail})`
+    );
+    console.error(
+      `MAINTAIN-REFUSED reason=${hasDisabled ? 'model-disabled' : 'model-tier-unknown'} detail=${detail}`
+    );
+    process.exit(1);
   }
 
   // Find target combos
