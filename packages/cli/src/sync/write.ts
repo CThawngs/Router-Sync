@@ -19,9 +19,12 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import {
+  appendApplyReceipt,
+  assertControlledWriteSandbox,
   assertFingerprint,
   locateRouterDb,
   openBetterSqlite3,
+  resolveControlStateDir,
   type SqliteDriver,
 } from '@routersync/core';
 import { NINEROUTER_SCHEMA } from '@routersync/adapter-9router';
@@ -188,6 +191,70 @@ export interface ReorderOutcome {
   before: Record<string, number>;
   after: Record<string, number>;
   errors: string[];
+}
+
+/**
+ * RS-FIELD-07: audit context for a router write. When supplied, every combo the
+ * write function actually updated gets one signed `ApplyHistoryReceipt` in
+ * `<stateDir>/apply-history.json`, carrying the plan hash, build identifier,
+ * backup path and the content-fence digest observed before and after the write.
+ */
+export interface WriteAuditContext {
+  operation: 'rank-apply' | 'sync-removal' | 'undo-restore';
+  planHash: string;
+  backupPath: string;
+  /** Content-fence digest sampled by the caller before the write started. */
+  fenceBeforeDigest: string;
+  readBackVerified?: boolean;
+}
+
+/** Build identifier taken from the CLI package manifest so it never drifts. */
+function buildIdentifier(): string {
+  try {
+    const manifest = new URL('../../package.json', import.meta.url);
+    const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8')) as { version?: string };
+    return `@routersync/cli@${parsed.version ?? '0.0.0'}`;
+  } catch {
+    return '@routersync/cli@0.0.0';
+  }
+}
+
+/**
+ * RS-FIELD-07: append one receipt per written combo. A receipt is only written
+ * after the narrow writer has already committed, and only for combos it touched.
+ */
+function recordWriteReceipt(
+  router: RouterName,
+  written: Array<{ name: string }>,
+  errors: string[],
+  audit: WriteAuditContext | undefined
+): void {
+  if (!audit || written.length === 0) return;
+  const stateDir = resolveControlStateDir();
+  const appliedAt = new Date().toISOString();
+  const build = buildIdentifier();
+  // Sample the post-write fence here, after the handle closed, so the receipt
+  // records the real digest rather than a caller-supplied guess.
+  const fenceAfterDigest = tableFence(router).digest;
+  for (const entry of written) {
+    appendApplyReceipt(stateDir, {
+      target: `router:${router}/${entry.name}`,
+      planHash: audit.planHash,
+      appliedAt,
+      appliedAtLevel: 'propose',
+      authorizedVia: 'interactive-tty',
+      success: errors.length === 0,
+      readBackVerified: audit.readBackVerified === true,
+      readBackLevel: 'db-only',
+      rolledBack: false,
+      snapshotOrBackupRef: audit.backupPath,
+      build,
+      operation: audit.operation,
+      source: 'routersync-cli',
+      preDigest: audit.fenceBeforeDigest,
+      postDigest: fenceAfterDigest,
+    });
+  }
 }
 
 function backupsDir(): string {
@@ -426,10 +493,18 @@ export function readCombosWithDetails(router: RouterName): Map<string, ComboDeta
  * aborts that change with a recorded error instead of falling back to a
  * positional guess.
  */
-export function applyStepRemovals(router: RouterName, changes: ComboChange[]): ApplyOutcome {
+export function applyStepRemovals(
+  router: RouterName,
+  changes: ComboChange[],
+  audit?: WriteAuditContext
+): ApplyOutcome {
   const outcome: ApplyOutcome = { written: [], before: {}, after: {}, errors: [] };
   if (changes.length === 0) return outcome;
   assertWritePathAllowed(locateRouterDb(router));
+  // RS-FIELD-07: refuse any path outside os.tmpdir() unless the owner opted in
+  // for this shell with ROUTERSYNC_ALLOW_LIVE_ROUTER_WRITE=1. Throws before the
+  // database is opened, so a refused write mutates zero bytes.
+  assertControlledWriteSandbox(locateRouterDb(router), 'router-db');
 
   const db = openBetterSqlite3(locateRouterDb(router), {
     busyTimeoutMs: 5000,
@@ -495,6 +570,7 @@ export function applyStepRemovals(router: RouterName, changes: ComboChange[]): A
     db.close();
   }
 
+  recordWriteReceipt(router, outcome.written, outcome.errors, audit);
   return outcome;
 }
 
@@ -504,11 +580,15 @@ export function applyStepRemovals(router: RouterName, changes: ComboChange[]): A
  */
 export function applyStepReordering(
   router: RouterName,
-  changes: ComboReorderChange[]
+  changes: ComboReorderChange[],
+  audit?: WriteAuditContext
 ): ReorderOutcome {
   const outcome: ReorderOutcome = { written: [], before: {}, after: {}, errors: [] };
   if (changes.length === 0) return outcome;
   assertWritePathAllowed(locateRouterDb(router));
+  // RS-FIELD-07: same hermetic gate as removals — no live-router write without
+  // the explicit per-shell opt-in flag.
+  assertControlledWriteSandbox(locateRouterDb(router), 'router-db');
 
   const db = openBetterSqlite3(locateRouterDb(router), {
     busyTimeoutMs: 5000,
@@ -580,6 +660,7 @@ export function applyStepReordering(
     db.close();
   }
 
+  recordWriteReceipt(router, outcome.written, outcome.errors, audit);
   return outcome;
 }
 
@@ -587,9 +668,15 @@ export function applyStepReordering(
  * Row-level restore of the `combos` table from a backup file. Only combo step
  * lists are copied back; nothing else is read from the backup into the router.
  */
-export function restoreCombosFromBackup(router: RouterName, backupPath: string): ApplyOutcome {
+export function restoreCombosFromBackup(
+  router: RouterName,
+  backupPath: string,
+  audit?: WriteAuditContext
+): ApplyOutcome {
   const outcome: ApplyOutcome = { written: [], before: {}, after: {}, errors: [] };
   assertWritePathAllowed(locateRouterDb(router));
+  // RS-FIELD-07: undo/restore is a router DB write too — same hermetic gate.
+  assertControlledWriteSandbox(locateRouterDb(router), 'router-db');
   const backup = openBetterSqlite3(backupPath, { readOnly: true, busyTimeoutMs: 5000 });
   let saved: Map<string, { id: string; models: string[]; data?: string }>;
   try {
@@ -678,6 +765,7 @@ export function restoreCombosFromBackup(router: RouterName, backupPath: string):
     db.close();
   }
 
+  recordWriteReceipt(router, outcome.written, outcome.errors, audit);
   return outcome;
 }
 

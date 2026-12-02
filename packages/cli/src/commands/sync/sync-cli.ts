@@ -286,7 +286,12 @@ async function applyPlan(views: RouterView[], plan: SyncPlan): Promise<void> {
 
     const fenceBefore = tableFence(view.name);
     const fenceDetailBefore = tableFenceDetail(view.name);
-    const outcome = applyStepRemovals(view.name, changes);
+    const outcome = applyStepRemovals(view.name, changes, {
+      operation: 'sync-removal',
+      planHash: plan.planHash,
+      backupPath: backup.path,
+      fenceBeforeDigest: fenceBefore.digest,
+    });
     const fenceAfter = tableFence(view.name);
     const fenceDetailAfter = tableFenceDetail(view.name);
 
@@ -403,7 +408,12 @@ export async function runUndoCommand(options: UndoCommandOptions = {}): Promise<
   grantLiveWriteToken();
 
   const fenceBefore = tableFence(routerName);
-  const outcome = restoreCombosFromBackup(routerName, backupPath);
+  const outcome = restoreCombosFromBackup(routerName, backupPath, {
+    operation: 'undo-restore',
+    planHash: record?.planHash ?? `undo-${routerName}`,
+    backupPath,
+    fenceBeforeDigest: fenceBefore.digest,
+  });
   const fenceAfter = tableFence(routerName);
 
   for (const entry of outcome.written) {

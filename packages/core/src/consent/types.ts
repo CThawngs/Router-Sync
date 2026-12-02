@@ -142,6 +142,12 @@ export interface ApplyHistoryReceipt {
   readBackLevel: string;
   rolledBack: boolean;
   snapshotOrBackupRef: string;
+  /** RS-FIELD-07: build identifier of the writer that produced this receipt. */
+  build?: string | undefined;
+  /** RS-FIELD-07: write path that produced this receipt (rank-apply, sync-removal, undo-restore). */
+  operation?: string | undefined;
+  /** RS-FIELD-07: originating command surface. */
+  source?: string | undefined;
   preDigest?: string | undefined;
   postDigest?: string | undefined;
   rollbackVerified?: boolean | undefined;
