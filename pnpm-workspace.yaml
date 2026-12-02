@@ -14,6 +14,11 @@ overrides:
   body-parser: 2.4.0
   qs: 6.17.1
   fast-uri: 3.1.9
+  # C68 P0-2: security audit fixes (GHSA-ghv9-86vm-4v8m critical,
+  # GHSA-37g9-w4hg-h9qr high). Both are transitive and only reachable in
+  # dev/test tooling; pin the patched lines so `pnpm audit` stays clean.
+  cross-spawn: ^7.1.0
+  ws: ^8.23.0
 
 # Dependabot resolves against a minimum release age. Newly published patched
 # versions must be exempt so its updater can install this lockfile.
