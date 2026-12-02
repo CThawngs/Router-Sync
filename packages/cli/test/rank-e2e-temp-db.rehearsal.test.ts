@@ -320,6 +320,13 @@ describe('RS-WAVE2 E2E rehearsal (isolated temp SQLite DB)', () => {
       expect(devAfter.slice(0, devNv[0]!).some((id) => id.startsWith('nvidia/'))).toBe(false);
       expect(agentAfter.slice(0, agentNv[0]!).some((id) => id.startsWith('nvidia/'))).toBe(false);
 
+      // Intra-family version rule: nemotron-3.5-super-vl ranks ahead of nemotron-3-ultra
+      const idxSuperVl = agentAfter.indexOf('openrouter/nvidia/nemotron-3.5-super-vl:free');
+      const idxUltra = agentAfter.indexOf('openrouter/nvidia/nemotron-3-ultra-550b-a55b:free');
+      if (idxSuperVl >= 0 && idxUltra >= 0) {
+        expect(idxSuperVl).toBeLessThan(idxUltra);
+      }
+
       // Distinct Top-15 between Dev and Agent
       expect(devAfter.slice(0, 15)).not.toEqual(agentAfter.slice(0, 15));
       expect(dev.rankedModels[0]?.id).not.toBe(agent.rankedModels[0]?.id);

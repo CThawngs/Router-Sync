@@ -25,6 +25,7 @@ import {
   compareModelsLexicographic,
 } from './comparator.js';
 import { applyRankingInterleave } from './interleave.js';
+import { applyIntraFamilyVersionOrder } from './model-version.js';
 
 /**
  * Match a combo override key against a combo name: exact match, or simple
@@ -297,13 +298,43 @@ export function rankComboModels(
   }
 
   // 3. Strict Lexicographic Priority-Order Sort (Policy §8.4)
+  // To preserve strict weak-ordering transitivity in Array.prototype.sort,
+  // familyVersion (a partial order restricted to same family + sizeClass)
+  // runs as a deterministic, slot-preserving pass immediately after sorting
+  // by total-order criteria, grouped by all strictly higher-priority criteria.
+  const sortedCriteria = [...comboConfig.criteria].sort((x, y) => x.priority - y.priority);
+  const familyCrit = sortedCriteria.find((c) => c.id === 'familyVersion');
+  const totalOrderCriteria = familyCrit
+    ? sortedCriteria.filter((c) => c.id !== 'familyVersion')
+    : sortedCriteria;
+
   retained.sort((a, b) => compareModelsLexicographic(
     a,
     b,
-    comboConfig.criteria,
+    totalOrderCriteria,
     comboConfig.demoteProviders,
     comboConfig.providerPriority,
   ));
+
+  const rankedAfterVersion = familyCrit
+    ? applyIntraFamilyVersionOrder(retained, (item) => {
+        const parts: string[] = [];
+        if (comboConfig.demoteProviders.length > 0) {
+          parts.push(comboConfig.demoteProviders.includes(item.provider) ? 'D' : 'N');
+        }
+        for (const crit of sortedCriteria) {
+          if (crit.priority >= familyCrit.priority) break;
+          if (crit.id === 'providerPriority') {
+            const idx = comboConfig.providerPriority.indexOf(item.provider);
+            parts.push(idx === -1 ? 'P:inf' : `P:${idx}`);
+          } else {
+            const v = item.scores[crit.id];
+            parts.push(v === undefined ? `${crit.id}:u` : `${crit.id}:${v}`);
+          }
+        }
+        return parts.join('|');
+      })
+    : retained;
 
   // 4. Provider Interleaving (D1) on Tail (Tier 6 and UNRATED).
   // Demoted providers are partitioned out BEFORE interleaving so they can
@@ -312,8 +343,8 @@ export function rankComboModels(
   let finalRanked: ModelRankItem[];
   if (comboConfig.interleaving.enabled) {
     const demoteSet = new Set(comboConfig.demoteProviders.map((p) => p.toLowerCase()));
-    const nonDemoted = retained.filter((m) => !demoteSet.has(m.provider));
-    const demoted = retained.filter((m) => demoteSet.has(m.provider));
+    const nonDemoted = rankedAfterVersion.filter((m) => !demoteSet.has(m.provider));
+    const demoted = rankedAfterVersion.filter((m) => demoteSet.has(m.provider));
     const interleavedNonDemoted = applyRankingInterleave(
       nonDemoted,
       comboConfig.interleaving.applyToTiers,
@@ -321,7 +352,7 @@ export function rankComboModels(
     );
     finalRanked = [...interleavedNonDemoted, ...demoted];
   } else {
-    finalRanked = retained;
+    finalRanked = rankedAfterVersion;
   }
 
   const top15After: string[] = finalRanked.slice(0, 15).map((m) => m.id);
