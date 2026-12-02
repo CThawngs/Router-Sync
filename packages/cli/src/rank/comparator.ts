@@ -10,6 +10,7 @@
 
 import type { RankingConfig, RankingCriterion, ModelRankItem } from './types.js';
 import type { CatalogMetadata } from './filters.js';
+import { compareSameFamilyVersion } from './model-version.js';
 
 /**
  * Dynamically resolves tier number from tierRules dictionary.
@@ -90,12 +91,18 @@ export function computeModelScores(
  * Policy §8.4 Strict Lexicographic Comparator.
  * Priority 1 decides first; Priority 2 is evaluated only if Priority 1 ties.
  * Absolutely no weights or arbitrary sum formulas.
+ *
+ * `demoteProviders` is evaluated STRICTLY FIRST so demoted providers always
+ * land at the bottom tail regardless of tier or `providerPriority`.
+ * `providerPriority` criterion: lower index in the list wins; providers not
+ * listed sort after all listed ones.
  */
 export function compareModelsLexicographic(
   a: ModelRankItem,
   b: ModelRankItem,
   criteria: RankingCriterion[],
-  demoteProviders: string[] = []
+  demoteProviders: string[] = [],
+  providerPriority: string[] = []
 ): number {
   if (demoteProviders.length > 0) {
     const aDemoted = demoteProviders.includes(a.provider);
@@ -108,6 +115,28 @@ export function compareModelsLexicographic(
   const sortedCriteria = [...criteria].sort((x, y) => x.priority - y.priority);
 
   for (const crit of sortedCriteria) {
+    // familyVersion compares semantic version ONLY within the same model
+    // family and compatible size class (newer generation ranks first).
+    if (crit.id === 'familyVersion') {
+      const cmp = compareSameFamilyVersion(a.id, b.id);
+      if (cmp !== 0) {
+        return cmp;
+      }
+      continue;
+    }
+
+    // providerPriority is an index-based criterion, not a scored one.
+    if (crit.id === 'providerPriority') {
+      const idxA = providerPriority.indexOf(a.provider);
+      const idxB = providerPriority.indexOf(b.provider);
+      const scoreA = idxA === -1 ? Infinity : idxA;
+      const scoreB = idxB === -1 ? Infinity : idxB;
+      if (scoreA !== scoreB) {
+        return scoreA - scoreB; // lower index = higher priority = ranks first
+      }
+      continue;
+    }
+
     const valA = a.scores[crit.id];
     const valB = b.scores[crit.id];
 

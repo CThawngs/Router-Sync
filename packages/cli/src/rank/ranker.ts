@@ -10,6 +10,7 @@ import type {
   RankingConfig,
   ModelRankItem,
   ComboRankResult,
+  ComboRankingOverride,
 } from './types.js';
 import {
   extractProvider,
@@ -24,6 +25,56 @@ import {
   compareModelsLexicographic,
 } from './comparator.js';
 import { applyRankingInterleave } from './interleave.js';
+import { applyIntraFamilyVersionOrder } from './model-version.js';
+
+/**
+ * Match a combo override key against a combo name: exact match, or simple
+ * prefix glob (`name*` matches `name-suffix`).
+ */
+function matchOverrideKey(key: string, comboName: string): boolean {
+  if (key === comboName) return true;
+  if (key.endsWith('*')) return comboName.startsWith(key.slice(0, -1));
+  return false;
+}
+
+/**
+ * Resolve the effective ranking config for one combo. Without a matching
+ * override the input config is returned untouched (100% backward compatible
+ * with legacy ranking.yaml). With an override:
+ * - `tierRules` / `providerPriority` / `demoteProviders` / `criteria` /
+ *   `modelScores` / `interleaving` override the config values.
+ * - `blacklist` merges additively with the config blacklist.
+ * - `addModels` are merged into the combo's raw model list before gating.
+ */
+export function resolveComboConfig(comboName: string, config: RankingConfig): RankingConfig {
+  const overrides = config.comboOverrides ?? {};
+  let override: ComboRankingOverride | undefined;
+  for (const [key, cand] of Object.entries(overrides)) {
+    if (matchOverrideKey(key, comboName)) {
+      override = cand;
+      break;
+    }
+  }
+  if (!override) return config;
+
+  return {
+    ...config,
+    tierRules: override.tierRules ?? config.tierRules,
+    providerPriority: override.providerPriority ?? config.providerPriority,
+    demoteProviders: override.demoteProviders ?? config.demoteProviders,
+    criteria: override.criteria ?? config.criteria,
+    modelScores: override.modelScores ?? config.modelScores,
+    interleaving: override.interleaving
+      ? {
+          enabled: override.interleaving.enabled ?? config.interleaving.enabled,
+          applyToTiers: override.interleaving.applyToTiers ?? config.interleaving.applyToTiers,
+          preserveUnratedOrder:
+            override.interleaving.preserveUnratedOrder ?? config.interleaving.preserveUnratedOrder,
+        }
+      : config.interleaving,
+    blacklist: [...(config.blacklist ?? []), ...(override.blacklist ?? [])],
+  };
+}
 
 export function extractModelId(rawItem: unknown): string {
   if (typeof rawItem === 'string') {
@@ -70,6 +121,8 @@ export function rankComboModels(
   const pendingOperatorDisabled: string[] = [];
   const pendingProviderInactive: string[] = [];
 
+  // Combo-specific effective config (backward compatible when no override matches).
+  const comboConfig = resolveComboConfig(comboName, config);
   const catalog = loadModelCatalog();
   const top15Before: string[] = rawModels.slice(0, 15).map(extractModelId);
 
@@ -88,7 +141,7 @@ export function rankComboModels(
     const { provider } = extractProvider(id);
     const catalogMeta = catalog[id];
 
-    const priceStatus = classifyPrice(id, provider, config.zeroPaymentProviders, catalogMeta);
+    const priceStatus = classifyPrice(id, provider, comboConfig.zeroPaymentProviders, catalogMeta);
 
     const item: ModelRankItem = {
       id,
@@ -102,7 +155,7 @@ export function rankComboModels(
       isDropped: false,
     };
 
-    if (config.operatorDisabled && isBlacklisted(id, config.operatorDisabled)) {
+    if (comboConfig.operatorDisabled && isBlacklisted(id, comboConfig.operatorDisabled)) {
       item.evidenceLabel = 'OPERATOR-DISABLED';
       if (options.allowOperatorDisabled) {
         item.isDropped = true;
@@ -113,7 +166,7 @@ export function rankComboModels(
       pendingOperatorDisabled.push(id);
     }
 
-    if (config.providerInactive && isBlacklisted(id, config.providerInactive)) {
+    if (comboConfig.providerInactive && isBlacklisted(id, comboConfig.providerInactive)) {
       item.evidenceLabel = 'PROVIDER-INACTIVE';
       if (options.allowProviderInactive) {
         item.isDropped = true;
@@ -124,7 +177,7 @@ export function rankComboModels(
       pendingProviderInactive.push(id);
     }
 
-    if (isBlacklisted(id, config.blacklist)) {
+    if (isBlacklisted(id, comboConfig.blacklist)) {
       item.isDropped = true;
       item.dropReason = 'blacklist';
       item.evidenceLabel = 'DEAD';
@@ -132,7 +185,7 @@ export function rankComboModels(
       continue;
     }
 
-    if (isNonChat(id, config.nonChatPatterns)) {
+    if (isNonChat(id, comboConfig.nonChatPatterns)) {
       item.isDropped = true;
       item.dropReason = 'non-chat';
       item.evidenceLabel = 'NON-CHAT';
@@ -150,11 +203,11 @@ export function rankComboModels(
     }
 
     // 2. Dynamic Tier Assignment & Grounded Scoring
-    item.tier = assignTier(id, config.tierRules);
+    item.tier = assignTier(id, comboConfig.tierRules);
     const { scores, stability, contextWindow } = computeModelScores(
       id,
       item.tier,
-      config,
+      comboConfig,
       catalogMeta
     );
     item.scores = scores;
@@ -175,12 +228,12 @@ export function rankComboModels(
       shrinkCappedCount = overflow.length;
       for (const item of overflow) {
         item.isDropped = false;
-        item.tier = assignTier(item.id, config.tierRules);
+        item.tier = assignTier(item.id, comboConfig.tierRules);
         const catalogMeta = catalog[item.id];
         const { scores, stability, contextWindow } = computeModelScores(
           item.id,
           item.tier,
-          config,
+          comboConfig,
           catalogMeta
         );
         item.scores = scores;
@@ -191,7 +244,53 @@ export function rankComboModels(
     }
   }
 
-  // Invariant I3 verification: minimum 2 steps required
+  // Wave 2: `addModels` — curated free models missing from this combo are
+  // merged AFTER gating existing steps and applying the shrink cap, passing
+  // through the exact same safety gates (operatorDisabled, providerInactive,
+  // blacklist, non-chat, price). Rejected candidates are skipped cleanly so
+  // they can never sneak in via shrink-cap overflow or break re-rank
+  // idempotency (moved=0, dropped=0). Existing `rawModels` is never mutated.
+  const matchedOverride = Object.entries(config.comboOverrides ?? {}).find(([key]) =>
+    matchOverrideKey(key, comboName)
+  )?.[1];
+  const addModels: string[] = matchedOverride?.addModels ?? [];
+  if (addModels.length > 0) {
+    const seenIds = new Set<string>();
+    for (const raw of rawModels) seenIds.add(extractModelId(raw));
+    for (const candidate of addModels) {
+      const id = candidate.trim();
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const { provider } = extractProvider(id);
+      const catalogMeta = catalog[id];
+      const priceStatus = classifyPrice(id, provider, comboConfig.zeroPaymentProviders, catalogMeta);
+
+      if (comboConfig.operatorDisabled && isBlacklisted(id, comboConfig.operatorDisabled) && options.allowOperatorDisabled) continue;
+      if (comboConfig.providerInactive && isBlacklisted(id, comboConfig.providerInactive) && options.allowProviderInactive) continue;
+      if (isBlacklisted(id, comboConfig.blacklist)) continue;
+      if (isNonChat(id, comboConfig.nonChatPatterns)) continue;
+      if (priceStatus !== 'FREE') continue;
+
+      const tier = assignTier(id, comboConfig.tierRules);
+      const { scores, stability, contextWindow } = computeModelScores(id, tier, comboConfig, catalogMeta);
+      retained.push({
+        id,
+        raw: id,
+        provider,
+        tier,
+        scores,
+        totalScore: 0,
+        originalIndex: -1,
+        priceStatus,
+        isDropped: false,
+        stability,
+        contextWindow,
+      });
+    }
+  }
+
+    // Invariant I3 verification: minimum 2 steps required
   if (retained.length < 2) {
     throw new Error(
       `[INVARIANT VIOLATION I3] Combo '${comboName}' (${routerId}) chỉ còn ${retained.length} bước sau khi lọc (< 2 bước tối thiểu). Dừng xử lý để bảo vệ tính sẵn sàng của combo.`
@@ -199,16 +298,61 @@ export function rankComboModels(
   }
 
   // 3. Strict Lexicographic Priority-Order Sort (Policy §8.4)
-  retained.sort((a, b) => compareModelsLexicographic(a, b, config.criteria, config.demoteProviders));
+  // To preserve strict weak-ordering transitivity in Array.prototype.sort,
+  // familyVersion (a partial order restricted to same family + sizeClass)
+  // runs as a deterministic, slot-preserving pass immediately after sorting
+  // by total-order criteria, grouped by all strictly higher-priority criteria.
+  const sortedCriteria = [...comboConfig.criteria].sort((x, y) => x.priority - y.priority);
+  const familyCrit = sortedCriteria.find((c) => c.id === 'familyVersion');
+  const totalOrderCriteria = familyCrit
+    ? sortedCriteria.filter((c) => c.id !== 'familyVersion')
+    : sortedCriteria;
 
-  // 4. Provider Interleaving (D1) on Tail (Tier 6 and UNRATED)
-  let finalRanked = retained;
-  if (config.interleaving.enabled) {
-    finalRanked = applyRankingInterleave(
-      retained,
-      config.interleaving.applyToTiers,
-      config.interleaving.preserveUnratedOrder
+  retained.sort((a, b) => compareModelsLexicographic(
+    a,
+    b,
+    totalOrderCriteria,
+    comboConfig.demoteProviders,
+    comboConfig.providerPriority,
+  ));
+
+  const rankedAfterVersion = familyCrit
+    ? applyIntraFamilyVersionOrder(retained, (item) => {
+        const parts: string[] = [];
+        if (comboConfig.demoteProviders.length > 0) {
+          parts.push(comboConfig.demoteProviders.includes(item.provider) ? 'D' : 'N');
+        }
+        for (const crit of sortedCriteria) {
+          if (crit.priority >= familyCrit.priority) break;
+          if (crit.id === 'providerPriority') {
+            const idx = comboConfig.providerPriority.indexOf(item.provider);
+            parts.push(idx === -1 ? 'P:inf' : `P:${idx}`);
+          } else {
+            const v = item.scores[crit.id];
+            parts.push(v === undefined ? `${crit.id}:u` : `${crit.id}:${v}`);
+          }
+        }
+        return parts.join('|');
+      })
+    : retained;
+
+  // 4. Provider Interleaving (D1) on Tail (Tier 6 and UNRATED).
+  // Demoted providers are partitioned out BEFORE interleaving so they can
+  // never be pulled into the head or round-robined back into the tail — they
+  // stay at the strict bottom tail regardless of tier or providerPriority.
+  let finalRanked: ModelRankItem[];
+  if (comboConfig.interleaving.enabled) {
+    const demoteSet = new Set(comboConfig.demoteProviders.map((p) => p.toLowerCase()));
+    const nonDemoted = rankedAfterVersion.filter((m) => !demoteSet.has(m.provider));
+    const demoted = rankedAfterVersion.filter((m) => demoteSet.has(m.provider));
+    const interleavedNonDemoted = applyRankingInterleave(
+      nonDemoted,
+      comboConfig.interleaving.applyToTiers,
+      comboConfig.interleaving.preserveUnratedOrder
     );
+    finalRanked = [...interleavedNonDemoted, ...demoted];
+  } else {
+    finalRanked = rankedAfterVersion;
   }
 
   const top15After: string[] = finalRanked.slice(0, 15).map((m) => m.id);

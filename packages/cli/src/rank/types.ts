@@ -45,6 +45,54 @@ export interface RankingConfig {
     applyToTiers: number[];
     preserveUnratedOrder: boolean;
   };
+  /**
+   * Ordered provider prefixes; index 0 = highest priority. Unlisted providers
+   * sort after listed ones.
+   */
+  providerPriority: string[];
+  /**
+   * Per-combo ranking overrides. Key = exact combo name or simple prefix glob
+   * (`name*`). `tierRules` / `providerPriority` / `demoteProviders` /
+   * `criteria` / `modelScores` / `interleaving` override the config values;
+   * `blacklist` merges additively with the config blacklist; `addModels`
+   * are merged into the combo's raw model list before gating.
+   */
+  comboOverrides: Record<string, ComboRankingOverride>;
+}
+
+/**
+ * Per-combo ranking override (ranking.yaml `comboOverrides`).
+ * All fields are optional and explicitly include `undefined` so the schema
+ * parse output (all-optional) is assignable under exactOptionalPropertyTypes.
+ */
+export interface ComboRankingOverride {
+  /** Replace tierRules for this combo. */
+  tierRules?: Record<string, string[]> | undefined;
+  /**
+   * Ordered provider prefixes; index 0 = highest priority. Unlisted sort after
+   * listed ones.
+   */
+  providerPriority?: string[] | undefined;
+  /**
+   * Evaluated STRICTLY FIRST — demoted providers always land at the bottom
+   * tail.
+   */
+  demoteProviders?: string[] | undefined;
+  criteria?: RankingCriterion[] | undefined;
+  modelScores?: ModelScoreEntry[] | undefined;
+  interleaving?: {
+    enabled?: boolean | undefined;
+    applyToTiers?: number[] | undefined;
+    preserveUnratedOrder?: boolean | undefined;
+  } | undefined;
+  /** Merged additively with the config blacklist. */
+  blacklist?: string[] | undefined;
+  /**
+   * Curated free models missing from this combo that are merged into the raw
+   * model list before gating, so they pass the same blacklist / non-chat /
+   * price gates as models already present. Default `[]` (no-op).
+   */
+  addModels?: string[] | undefined;
 }
 
 export type PriceStatus = 'FREE' | 'PRICE_UNVERIFIED' | 'PAID';

@@ -35,6 +35,21 @@ export const modelScoreEntrySchema = z.object({
   reason: z.string().optional(),
 });
 
+const comboOverrideSchema = z.object({
+  tierRules: z.record(z.string(), z.array(z.string())).optional(),
+  providerPriority: z.array(z.string()).optional(),
+  demoteProviders: z.array(z.string()).optional(),
+  criteria: z.array(rankingCriterionSchema).optional(),
+  modelScores: z.array(modelScoreEntrySchema).optional(),
+  interleaving: z.object({
+    enabled: z.boolean().optional(),
+    applyToTiers: z.array(z.number().int()).optional(),
+    preserveUnratedOrder: z.boolean().optional(),
+  }).optional(),
+  blacklist: z.array(z.string()).optional(),
+  addModels: z.array(z.string()).optional(),
+});
+
 export const rankingConfigSchema = z.preprocess(
   (val: unknown) => {
     if (val && typeof val === 'object') {
@@ -58,6 +73,7 @@ export const rankingConfigSchema = z.preprocess(
     nonChatPatterns: z.array(z.string()).default([...DEFAULT_NON_CHAT_PATTERNS]),
     zeroPaymentProviders: z.array(z.string()).default([...DEFAULT_ZERO_PAYMENT_PROVIDERS]),
     demoteProviders: z.array(z.string()).default([]),
+    providerPriority: z.array(z.string()).default([]),
     excludeCombos: z.array(z.string()).default(['test-1', 'test-2', 'test-3']),
     criteria: z.array(rankingCriterionSchema).default([
       { id: 'tierHierarchy', name: 'Phân cấp thứ bậc mô hình', priority: 1 },
@@ -74,6 +90,7 @@ export const rankingConfigSchema = z.preprocess(
       applyToTiers: [99],
       preserveUnratedOrder: true,
     }),
+    comboOverrides: z.record(z.string(), comboOverrideSchema).default({}),
   })
 );
 
@@ -85,7 +102,7 @@ export function isWindowsPolicyPlatform(): boolean {
 /**
  * Resolve the user policy file path.
  *
- * Windows: %APPDATA%\routersync\ranking.yaml
+ * Windows: %APPDATA%\\routersync\\ranking.yaml
  * POSIX  : $XDG_CONFIG_HOME/routersync/ranking.yaml, else ~/.config/routersync/ranking.yaml
  */
 export function getDefaultRankingConfigPath(): string {
