@@ -441,7 +441,7 @@ export class NineRouterAdapter implements RouterAdapter {
     const res = await this.fetchFn(this.modelsUrl, {
       method: 'GET',
       headers,
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) throw new Error(`GET ${this.modelsUrl} HTTP ${res.status}`);
     const body = (await res.json()) as unknown;

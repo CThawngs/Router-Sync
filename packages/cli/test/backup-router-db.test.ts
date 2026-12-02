@@ -3,16 +3,18 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { openBetterSqlite3, clearConfiguredRouterDbPaths } from '@routersync/core';
-import { backupRouterDb } from '../src/sync/write.js';
+import { backupRouterDb, applyStepReordering, restoreCombosFromBackup, readCombosWithDetails } from '../src/sync/write.js';
 
 describe('backupRouterDb (pre-write SQLite backup on read-only WAL connection)', () => {
   let tmpDir: string;
   let origNineDb: string | undefined;
+  let origOmniDb: string | undefined;
   let origLocalAppData: string | undefined;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-backup-router-db-'));
     origNineDb = process.env['ROUTERSYNC_9ROUTER_DB'];
+    origOmniDb = process.env['ROUTERSYNC_OMNIROUTE_DB'];
     origLocalAppData = process.env['LOCALAPPDATA'];
     clearConfiguredRouterDbPaths();
   });
@@ -21,6 +23,8 @@ describe('backupRouterDb (pre-write SQLite backup on read-only WAL connection)',
     clearConfiguredRouterDbPaths();
     if (origNineDb === undefined) delete process.env['ROUTERSYNC_9ROUTER_DB'];
     else process.env['ROUTERSYNC_9ROUTER_DB'] = origNineDb;
+    if (origOmniDb === undefined) delete process.env['ROUTERSYNC_OMNIROUTE_DB'];
+    else process.env['ROUTERSYNC_OMNIROUTE_DB'] = origOmniDb;
     if (origLocalAppData === undefined) delete process.env['LOCALAPPDATA'];
     else process.env['LOCALAPPDATA'] = origLocalAppData;
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -68,6 +72,51 @@ describe('backupRouterDb (pre-write SQLite backup on read-only WAL connection)',
       } finally {
         check.close();
       }
+    } finally {
+      writer.close();
+    }
+  });
+
+  it('backs up, reorders, and restores OmniRoute combos (data JSON column) without SQL error', () => {
+    const dbPath = path.join(tmpDir, 'omniroute.sqlite');
+    const localAppData = path.join(tmpDir, 'local-appdata-omni');
+    fs.mkdirSync(localAppData, { recursive: true });
+
+    const writer = openBetterSqlite3(dbPath, { restrictToDir: tmpDir });
+    writer.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE combos (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        data TEXT NOT NULL,
+        sort_order INTEGER DEFAULT 0,
+        system_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE key_value (namespace TEXT, key TEXT, value TEXT);
+    `);
+    const initialData = JSON.stringify({ name: 'OmniCombo', strategy: 'fallback', models: ['nvidia/slow', 'openrouter/fast:free'] });
+    writer.prepare('INSERT INTO combos (id, name, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('o1', 'OmniCombo', initialData, '2026-01-01', '2026-01-01');
+
+    process.env['ROUTERSYNC_OMNIROUTE_DB'] = dbPath;
+    process.env['LOCALAPPDATA'] = localAppData;
+
+    try {
+      const backup = backupRouterDb('omniroute');
+      expect(backup.integrity).toBe('ok');
+
+      const reorder = applyStepReordering('omniroute', [
+        { id: 'o1', name: 'OmniCombo', orderedModelIds: ['openrouter/fast:free', 'nvidia/slow'] },
+      ]);
+      expect(reorder.errors).toEqual([]);
+      expect(readCombosWithDetails('omniroute').get('OmniCombo')?.models).toEqual(['openrouter/fast:free', 'nvidia/slow']);
+
+      const restored = restoreCombosFromBackup('omniroute', backup.path);
+      expect(restored.errors).toEqual([]);
+      expect(restored.before['OmniCombo']).toBe(2);
+      expect(restored.after['OmniCombo']).toBe(2);
+      expect(readCombosWithDetails('omniroute').get('OmniCombo')?.models).toEqual(['nvidia/slow', 'openrouter/fast:free']);
     } finally {
       writer.close();
     }
