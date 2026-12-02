@@ -42,4 +42,48 @@ describe('C14 (c): query_only on read-only connections', () => {
       expect(db.pragma('query_only', { simple: true })).toBe(1);
     } finally { db.close(); }
   });
+
+  it('openBetterSqlite3 readOnly:true allows backup() (WAL + concurrent writer) and restores query_only', () => {
+    // Put source DB into WAL mode and keep an active writer open (simulating a live router).
+    const writer = openBetterSqlite3(dbPath, { restrictToDir: dir });
+    writer.exec("PRAGMA journal_mode = WAL; INSERT INTO t VALUES ('wal-row');");
+
+    const backupPath = path.join(dir, 'snapshot.sqlite');
+    const ro = openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 5000 });
+    try {
+      expect(ro.pragma('query_only')).toBe(1);
+      ro.backup(backupPath);
+      // query_only must be restored immediately after backup() completes
+      expect(ro.pragma('query_only')).toBe(1);
+      expect(() => ro.prepare("INSERT INTO t VALUES ('blocked')").run()).toThrow();
+    } finally {
+      ro.close();
+      writer.close();
+    }
+
+    // Verify the snapshot is intact and contains both committed and WAL rows.
+    const verify = openBetterSqlite3(backupPath, { readOnly: true });
+    try {
+      const ic = verify.prepare('PRAGMA integrity_check').get() as Record<string, unknown>;
+      expect(String(Object.values(ic)[0])).toBe('ok');
+      const rows = verify.prepare('SELECT id FROM t ORDER BY id').all() as Array<{ id: string }>;
+      expect(rows.map((r) => r.id)).toEqual(['a', 'wal-row']);
+    } finally {
+      verify.close();
+    }
+  });
+
+  it('openBetterSqlite3 readOnly:true restores query_only even when backup() fails', () => {
+    const existingDest = path.join(dir, 'already-exists.sqlite');
+    fs.writeFileSync(existingDest, 'occupied', 'utf8');
+    const ro = openBetterSqlite3(dbPath, { readOnly: true });
+    try {
+      // VACUUM INTO refuses to overwrite an existing file
+      expect(() => ro.backup(existingDest)).toThrow();
+      expect(ro.pragma('query_only')).toBe(1);
+      expect(() => ro.prepare("INSERT INTO t VALUES ('blocked')").run()).toThrow();
+    } finally {
+      ro.close();
+    }
+  });
 });
