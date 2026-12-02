@@ -93,8 +93,22 @@ class BetterSqlite3Driver implements SqliteDriver {
   backup(destPath: string): void {
     assertNotLiveRouterDb(destPath);
     const db = this.db;
-    // Use VACUUM INTO as a synchronous alternative (safe in WAL mode).
-    db.exec(`VACUUM INTO '${destPath.replace(/'/g, "''")}'`);
+    // SQLite rejects `VACUUM INTO` when `PRAGMA query_only = ON`, even though
+    // readOnly connections are opened with OS/VFS-level SQLITE_OPEN_READONLY
+    // and `VACUUM INTO` only writes to `destPath`. Suspend `query_only` solely
+    // for the VACUUM INTO call and always restore it in `finally`.
+    const wasQueryOnly = Number(db.pragma('query_only', { simple: true })) === 1;
+    if (wasQueryOnly) {
+      db.pragma('query_only = OFF', { simple: true });
+    }
+    try {
+      // Use VACUUM INTO as a synchronous alternative (safe in WAL mode).
+      db.exec(`VACUUM INTO '${destPath.replace(/'/g, "''")}'`);
+    } finally {
+      if (wasQueryOnly) {
+        db.pragma('query_only = ON', { simple: true });
+      }
+    }
   }
 
   close(): void {
