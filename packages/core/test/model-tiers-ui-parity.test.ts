@@ -43,10 +43,28 @@ const ALIASED_FIXTURE_REGISTRY: Record<string, readonly string[]> = {
 
 const ALIASED_FIXTURE_ALIASES: Record<string, string> = { provx: 'px' };
 
+/**
+ * Open a throwaway fixture database.
+ *
+ * A test fixture has no durability requirement, so it must not pay SQLite's
+ * per-commit fsync. On Windows (especially a loaded CI runner) each committed
+ * `CREATE`/`INSERT` costs ~100 ms or more, and this suite builds several
+ * databases per test, which pushed the Z2 case past the 20 s test timeout on
+ * `windows-latest` (C68 P0-2). `journal_mode = MEMORY` + `synchronous = OFF`
+ * removes the fsync entirely and makes the suite finish in milliseconds on
+ * every platform while producing byte-identical rows for the reader.
+ */
+function openFixtureDb(dbPath: string): ReturnType<typeof openBetterSqlite3> {
+  const db = openBetterSqlite3(dbPath);
+  db.pragma('journal_mode = MEMORY');
+  db.pragma('synchronous = OFF');
+  return db;
+}
+
 /** Build a 9Router-shaped database in a temp dir. */
 function makeFixtureDb(dir: string): string {
   const dbPath = path.join(dir, 'router.sqlite');
-  const db = openBetterSqlite3(dbPath);
+  const db = openFixtureDb(dbPath);
   db.exec(`
     CREATE TABLE _meta (key TEXT, value TEXT);
     INSERT INTO _meta VALUES ('appVersion', '0.5.119');
@@ -162,7 +180,7 @@ describe('9Router tier parity with the provider page (C4x)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-availability-alias-'));
     try {
       const dbPath = makeFixtureDb(tmpDir);
-      const db = openBetterSqlite3(dbPath);
+      const db = openFixtureDb(dbPath);
       db.exec(`
         INSERT INTO providerConnections VALUES ('px', 'Provider X', '{"enabledModels":["reverse-model","disabled-reverse"]}');
         INSERT INTO kv VALUES ('disabledModels', 'provx', '["disabled-reverse"]');
@@ -204,7 +222,7 @@ describe('9Router tier parity with the provider page (C4x)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-custom-combo-source-'));
     try {
       const dbPath = makeFixtureDb(tmpDir);
-      const db = openBetterSqlite3(dbPath);
+      const db = openFixtureDb(dbPath);
       db.exec(`
         INSERT INTO combos VALUES ('c3', 'custom-combo', '["customx/combo-only"]');
         INSERT INTO providerConnections VALUES ('customx', 'Custom X', '{"enabledModels":["live-model"]}');
@@ -334,7 +352,7 @@ describe('9Router tier parity with the provider page (C4x)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-version-check-'));
     try {
       const dbPath = path.join(tmpDir, 'router.sqlite');
-      const db = openBetterSqlite3(dbPath);
+      const db = openFixtureDb(dbPath);
       db.exec(`
         CREATE TABLE _meta (key TEXT, value TEXT);
         CREATE TABLE kv (scope TEXT, key TEXT, value TEXT);
@@ -384,7 +402,7 @@ describe('9Router tier parity with the provider page (C4x)', () => {
 
       // Missing _meta table or missing appVersion key must also be treated as versionMismatch = true
       const dbNoMetaPath = path.join(tmpDir, 'router-nometa.sqlite');
-      const dbNoMeta = openBetterSqlite3(dbNoMetaPath);
+      const dbNoMeta = openFixtureDb(dbNoMetaPath);
       dbNoMeta.exec(`
         CREATE TABLE kv (scope TEXT, key TEXT, value TEXT);
       `);
@@ -399,7 +417,7 @@ describe('9Router tier parity with the provider page (C4x)', () => {
 
       // When appVersion matches 0.5.119
       const db2Path = path.join(tmpDir, 'router2.sqlite');
-      const db2 = openBetterSqlite3(db2Path);
+      const db2 = openFixtureDb(db2Path);
       db2.exec(`
         CREATE TABLE _meta (key TEXT, value TEXT);
         INSERT INTO _meta VALUES ('appVersion', '0.5.119');
