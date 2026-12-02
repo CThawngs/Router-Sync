@@ -635,18 +635,17 @@ export function restoreCombosFromBackup(router: RouterName, backupPath: string):
     assertFingerprint(db, router === '9router' ? NINEROUTER_SCHEMA : OMNIROUTE_SCHEMA);
     db.transaction(() => {
       for (const [name, entry] of saved) {
-        const row = db
-          .prepare('SELECT id, name, models FROM combos WHERE id = ? AND name = ?')
-          .get(entry.id, name) as Record<string, unknown> | undefined;
-        if (!row) {
-          outcome.errors.push(`no-match name=${name}`);
-          continue;
-        }
-        const current = JSON.parse(String(row['models'] ?? '[]')) as string[];
-        outcome.before[name] = current.length;
-        outcome.after[name] = entry.models.length;
-
         if (router === '9router') {
+          const row = db
+            .prepare('SELECT id, name, models FROM combos WHERE id = ? AND name = ?')
+            .get(entry.id, name) as Record<string, unknown> | undefined;
+          if (!row) {
+            outcome.errors.push(`no-match name=${name}`);
+            continue;
+          }
+          const current = JSON.parse(String(row['models'] ?? '[]')) as string[];
+          outcome.before[name] = current.length;
+          outcome.after[name] = entry.models.length;
           db.prepare('UPDATE combos SET models = ?, updatedAt = ? WHERE id = ? AND name = ?').run(
             JSON.stringify(entry.models),
             now,
@@ -654,6 +653,17 @@ export function restoreCombosFromBackup(router: RouterName, backupPath: string):
             name
           );
         } else {
+          const row = db
+            .prepare('SELECT id, name, data FROM combos WHERE id = ? AND name = ?')
+            .get(entry.id, name) as Record<string, unknown> | undefined;
+          if (!row) {
+            outcome.errors.push(`no-match name=${name}`);
+            continue;
+          }
+          const currentData = JSON.parse(String(row['data'] ?? '{}')) as { models?: unknown };
+          const currentModels = Array.isArray(currentData.models) ? currentData.models : [];
+          outcome.before[name] = currentModels.length;
+          outcome.after[name] = entry.models.length;
           db.prepare('UPDATE combos SET data = ?, updated_at = ? WHERE id = ? AND name = ?').run(
             entry.data ?? JSON.stringify({ models: entry.models }),
             now,
