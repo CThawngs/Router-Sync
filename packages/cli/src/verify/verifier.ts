@@ -411,6 +411,18 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
     options.addedModelIds || models.some((x) => x.isAdded !== undefined)
   );
 
+  // Precompute absent steps across the input batch so comboStepCount & dropCount
+  // reflect real combo membership instead of a static 1/5 (20%) default.
+  const absentStepSet = new Set<string>();
+  for (const item of models) {
+    const itemUnscanned = item.isUnscanned ?? (item.l1Status === 0);
+    const itemExists = Boolean(item.l1Exists ?? (item.l1Status === 200));
+    if (!itemUnscanned && !itemExists) {
+      absentStepSet.add(`${item.prefix}/${item.id}`);
+    }
+  }
+  const inputCombos = options.combos ?? [];
+
   for (const m of models) {
     const fullStep = `${m.prefix}/${m.id}`;
     const isUnscanned = m.isUnscanned ?? (m.l1Status === 0);
@@ -449,6 +461,21 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
       'meta',
       'deepseek',
       'openrouter',
+      'groq',
+      'huggingface',
+      'hf',
+      'nvidia',
+      'nv',
+      'cerebras',
+      'cohere',
+      'mistral',
+      'sambanova',
+      'fireworks',
+      'together',
+      'xai',
+      'qwen',
+      'oc',
+      'opencode-zen',
     ]);
     const providerCovered =
       options.coveredProviders?.[m.prefix] ??
@@ -501,6 +528,53 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
     }
     if (secondaryEv) {
       flags.push('BẰNG-CHỨNG-SECONDARY');
+    }
+
+    if (!isUnscanned && !l1Exists && absenceCount >= 3) {
+      let resolvedComboSteps = m.comboStepCount;
+      let resolvedDropCount = m.dropCount;
+      if (resolvedComboSteps === undefined || resolvedDropCount === undefined) {
+        const containingCombos = inputCombos.filter((c) => c.models.includes(fullStep));
+        if (containingCombos.length > 0) {
+          // Evaluate against the strictest (highest shrink ratio / fewest remaining) combo
+          let worstSteps = containingCombos[0]!.models.length;
+          let worstDrops = containingCombos[0]!.models.filter((step) => absentStepSet.has(step)).length;
+          for (const c of containingCombos.slice(1)) {
+            const cSteps = Math.max(1, c.models.length);
+            const cDrops = c.models.filter((step) => absentStepSet.has(step)).length;
+            if (cDrops / cSteps > worstDrops / Math.max(1, worstSteps)) {
+              worstSteps = c.models.length;
+              worstDrops = cDrops;
+            }
+          }
+          resolvedComboSteps = resolvedComboSteps ?? worstSteps;
+          resolvedDropCount = resolvedDropCount ?? Math.max(1, worstDrops);
+        } else {
+          resolvedComboSteps = resolvedComboSteps ?? 10;
+          resolvedDropCount = resolvedDropCount ?? 1;
+        }
+      }
+
+      const firstAbsentMs = m.firstAbsentAtMs ?? nowMs - 25 * 3600 * 1000;
+      const asCheck = evaluateAbsentStable({
+        id: m.id,
+        prefix: m.prefix,
+        absenceCount,
+        firstAbsentAtMs: firstAbsentMs,
+        nowMs,
+        lastLabel: m.lastLabel ?? 'ABSENT',
+        l2ExternalExists: l2Exists,
+        providerCoveredByExternal: providerCovered,
+        comboStepCount: resolvedComboSteps,
+        dropCount: resolvedDropCount,
+      });
+      if (asCheck.isAbsentStable) {
+        absentStableCandidates.push(fullStep);
+        if (m.firstAbsentAtMs !== undefined && label === 'NGHI-NGỪNG') {
+          label = 'ĐÃ-XÁC-NHẬN-NGỪNG';
+          flags.push('ABSENT-STABLE');
+        }
+      }
     }
 
     labelCounts[label]++;
@@ -558,25 +632,6 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
         isZeroPriceHidden: Boolean(l2Entry?.isZeroPriceHidden),
         evidenceUrl: l2Entry ? 'https://models.dev' : (l3Notice?.url ?? null),
       });
-    }
-
-    if (!isUnscanned && !l1Exists && absenceCount >= 3) {
-      const firstAbsentMs = m.firstAbsentAtMs ?? nowMs - 25 * 3600 * 1000;
-      const asCheck = evaluateAbsentStable({
-        id: m.id,
-        prefix: m.prefix,
-        absenceCount,
-        firstAbsentAtMs: firstAbsentMs,
-        nowMs,
-        lastLabel: m.lastLabel ?? 'ABSENT',
-        l2ExternalExists: l2Exists,
-        providerCoveredByExternal: providerCovered,
-        comboStepCount: m.comboStepCount ?? 5,
-        dropCount: m.dropCount ?? 1,
-      });
-      if (asCheck.isAbsentStable) {
-        absentStableCandidates.push(fullStep);
-      }
     }
   }
 

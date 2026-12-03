@@ -7,16 +7,17 @@
 [![CI](https://github.com/CThawngs/Router-Sync/actions/workflows/ci.yml/badge.svg)](https://github.com/CThawngs/Router-Sync/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node: >=22.12](https://img.shields.io/badge/Node-%3E%3D22.12-3fa66f.svg)](https://nodejs.org)
-[![Status: Pre-Alpha](https://img.shields.io/badge/Status-Pre--alpha-orange.svg)](CHANGELOG.md)
+[![Version: 1.0.0](https://img.shields.io/badge/Version-1.0.0-brightgreen.svg)](CHANGELOG.md)
 
 > Keeps model lists and combos in sync across LLM routers, agent harnesses and
 > providers. Local-first, human-approved, zero inference tokens.
 
-> [!WARNING]
-> **`0.1.0`.** The read-only surface is the stable part:
-> scanning, planning, ranking preview, verification and the daemon. Every
-> write command refuses to run without an interactive TTY and the confirmation
-> word it prints in `--help`, so a pipe or a CI job cannot approve a write.
+> [!NOTE]
+> **`1.0.0`.** Every read-only command (`scan`, `plan`, `rank`, `verify`, `tick`,
+> `doctor`, `status`, `field-report`, `live-check`) runs with zero writes and zero
+> inference tokens. Direct CLI write commands require an interactive TTY and the
+> confirmation word printed in `--help`, and policy-scoped automation enforces
+> `backup -> atomic write -> read-back -> auto-rollback` plus an instant `freeze` kill-switch.
 
 ---
 
@@ -58,7 +59,7 @@ make every change reviewable before it happens.
   external catalogue, upstream notice).
 - **Zero-token tracking** - `tick` watches the catalogues and writes to the
   inbox; it never calls a paid endpoint.
-- **MCP server** - 24 read-only tools, no write tool.
+- **MCP server** - 29 tools (read-only diagnostics, `tick_if_due`, `cost_report`, official-domain `submit_research`, and `planHash`-gated `apply_plan`).
 - **Daemon and web UI** - a local read-only dashboard.
 
 #### How it works
@@ -189,8 +190,13 @@ types the confirmation word for you.
 | `routersync doctor` | Diagnose the configuration. | No |
 | `routersync verify` | Label every model across L1/L2/L3. | No |
 | `routersync combos stale` | Inspect stale combo steps on `9router` or `omniroute`. | No |
+| `routersync apps inspect` | Inspect provider/model lists across supported AI agent apps. | No |
 | `routersync apps drift` | Detect drift between agent app configs and router models. | No |
-| `routersync tick` | One zero-token catalogue and inbox pass. | No |
+| `routersync live-check` | Verify live pilot prerequisites without writing. | No |
+| `routersync field-report` | Export scrubbed read-only field diagnostics bundle. | No |
+| `routersync consent` | Inspect or manage per-target standing consent (`propose` / `auto-safe` / `off`). | Policy state only |
+| `routersync freeze` | Activate or clear the emergency write kill-switch. | Policy state only |
+| `routersync tick` | One zero-token catalogue and inbox pass (with 5 MiB log rotation). | No (unless `auto-safe` consented) |
 | `routersync rank` | Preview the new combo order. | No (unless `--apply`) |
 | `routersync sync` | Plan and, with `--apply`, write. | Only with `--apply` + TTY + the word |
 | `routersync undo` | Restore the step list of the newest sync backup. | Only with `--apply` + TTY + the word |
@@ -201,7 +207,7 @@ types the confirmation word for you.
 
 #### MCP client configuration
 
-RouterSync ships a read-only MCP server with 24 tools. Paste this into an MCP
+RouterSync ships an MCP server with 29 tools (27 read-only diagnostic/schedule tools plus domain-verified `submit_research` and `planHash`-bound `apply_plan`). Paste this into an MCP
 client (the path is the one you installed from):
 
 ```json
@@ -325,7 +331,7 @@ và mọi thay đổi đều xem lại được trước khi xảy ra.
 - **Kiểm chứng** - gán nhãn cho mọi model qua ba tầng (danh sách nhà cung
   cấp, danh mục ngoài, thông báo ngừng hỗ trợ).
 - **Theo dõi 0 token** - `tick` canh danh mục và ghi vào hộp thư báo.
-- **Máy chủ MCP** - 24 công cụ chỉ đọc, không có công cụ ghi.
+- **Máy chủ MCP** - 29 công cụ (chẩn đoán chỉ đọc, `tick_if_due`, `cost_report`, nộp bằng chứng chính chủ `submit_research` và áp dụng gắn mã băm `apply_plan`).
 - **Daemon và giao diện web** - bảng điều khiển cục bộ chỉ đọc.
 
 #### Cách hoạt động
@@ -456,8 +462,13 @@ giờ tự gõ từ xác nhận thay bạn.
 | `routersync doctor` | Chẩn đoán cấu hình. | Không |
 | `routersync verify` | Gán nhãn mọi model qua L1/L2/L3. | Không |
 | `routersync combos stale` | Kiểm tra bước combo cũ trên `9router` hoặc `omniroute`. | Không |
+| `routersync apps inspect` | Kiểm tra danh sách provider/model của các ứng dụng AI Agent. | Không |
 | `routersync apps drift` | Kiểm tra độ lệch giữa cấu hình ứng dụng agent và model trong router. | Không |
-| `routersync tick` | Một vòng danh mục và hộp thư báo, 0 token. | Không |
+| `routersync live-check` | Kiểm tra điều kiện sẵn sàng chạy thật (không ghi). | Không |
+| `routersync field-report` | Xuất gói chẩn đoán thực địa chỉ đọc đã khử nhạy cảm. | Không |
+| `routersync consent` | Xem hoặc quản lý quyền đồng ý đứng theo mục tiêu (`propose` / `auto-safe` / `off`). | Chỉ tệp chính sách |
+| `routersync freeze` | Bật hoặc gỡ khóa khẩn cấp chặn mọi thao tác ghi. | Chỉ tệp chính sách |
+| `routersync tick` | Một vòng danh mục và hộp thư báo, 0 token (tự xoay vòng log 5 MiB). | Không (trừ mục tiêu bật `auto-safe`) |
 | `routersync rank` | Xem trước thứ tự combo mới. | Không (trừ khi `--apply`) |
 | `routersync sync` | Lập kế hoạch và, kèm `--apply`, ghi. | Chỉ khi `--apply` + TTY + từ xác nhận |
 | `routersync undo` | Khôi phục danh sách bước của bản sao lưu sync mới nhất. | Chỉ khi `--apply` + TTY + từ xác nhận |
@@ -468,7 +479,7 @@ giờ tự gõ từ xác nhận thay bạn.
 
 #### Cấu hình máy chủ MCP cho ứng dụng khách
 
-RouterSync có máy chủ MCP chỉ đọc với 24 công cụ. Dán đoạn này vào ứng dụng
+RouterSync cung cấp máy chủ MCP với 29 công cụ (27 công cụ chẩn đoán/lịch chạy chỉ đọc cùng `submit_research` kiểm miền chính chủ và `apply_plan` gắn `planHash`). Dán đoạn này vào ứng dụng
 khách MCP (đường dẫn là nơi bạn cài đặt):
 
 ```json

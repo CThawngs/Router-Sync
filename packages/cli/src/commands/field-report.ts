@@ -845,14 +845,18 @@ export async function runFieldReportCommand(
   const applyHistory = readApplyHistory(stateDir);
   const consentState = readStandingConsent(stateDir, nowMs);
 
-  // 1. Parse tick events from tick.log (falling back to status.json if tick.log absent)
+  // 1. Parse tick events from rotated tick.log.1 + active tick.log (falling back to status.json if absent)
   const parsedTicks: ParsedTickLogEntry[] = [];
-  if (fs.existsSync(tickLogPath)) {
-    const rawLog = fs.readFileSync(tickLogPath, 'utf8');
-    for (const line of rawLog.split(/\r?\n/)) {
-      const entry = parseTickLogLine(line);
-      if (entry && isTimestampWithinBounds(entry.startedAt, sinceMs, untilMs)) {
-        parsedTicks.push(entry);
+  const rotatedTickLogPath = `${tickLogPath}.1`;
+  const logSources = [rotatedTickLogPath, tickLogPath].filter((p) => fs.existsSync(p));
+  if (logSources.length > 0) {
+    for (const logPath of logSources) {
+      const rawLog = fs.readFileSync(logPath, 'utf8');
+      for (const line of rawLog.split(/\r?\n/)) {
+        const entry = parseTickLogLine(line);
+        if (entry && isTimestampWithinBounds(entry.startedAt, sinceMs, untilMs)) {
+          parsedTicks.push(entry);
+        }
       }
     }
   } else if (statusJson && typeof statusJson['timestamp'] === 'string') {

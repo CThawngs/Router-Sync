@@ -8,7 +8,7 @@ sources:
     license: open
     rateLimit: "60/phut (không chính thức, ước lượng)"
     tosNote: "API public không cần khóa; tôn trọng rate limit"
-    verifiedAt: "2026-11-12"
+    verifiedAt: "2026-12-04"
   - id: models-dev
     url: https://models.dev/api.json
     loai: catalog
@@ -16,7 +16,7 @@ sources:
     license: open
     rateLimit: "không ghi rõ"
     tosNote: "Nguồn cộng đồng, đối chứng với nguồn chính thức"
-    verifiedAt: "2026-11-12"
+    verifiedAt: "2026-12-04"
   - id: litellm-prices
     url: https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json
     loai: gia-kha-nang
@@ -24,7 +24,7 @@ sources:
     license: MIT
     rateLimit: "rate limit GitHub raw"
     tosNote: "Dữ liệu giá từ LiteLLM, kiểm tra lại chủ nhật đối với giá miễn phí"
-    verifiedAt: "2026-11-12"
+    verifiedAt: "2026-12-04"
   - id: hf-hub
     url: https://huggingface.co/api/models?sort=downloads&direction=-1&limit=100
     loai: catalog-moi
@@ -32,7 +32,7 @@ sources:
     license: open
     rateLimit: "không cần khóa cho danh sách public"
     tosNote: "Không gửi khóa lên huggingface.co"
-    verifiedAt: "2026-11-12"
+    verifiedAt: "2026-12-04"
   - id: openrouter-changelog
     url: https://openrouter.ai/blog
     loai: changelog
@@ -40,7 +40,7 @@ sources:
     license: open
     rateLimit: "rate limit website"
     tosNote: "RSS/blog công khai"
-    verifiedAt: "2026-11-12"
+    verifiedAt: "2026-12-04"
   - id: openai-deprecations
     url: https://platform.openai.com/docs/deprecations
     loai: deprecations
@@ -48,7 +48,7 @@ sources:
     license: open
     rateLimit: "rate limit website"
     tosNote: "Tài liệu ngừng hỗ trợ chính thức của OpenAI"
-    verifiedAt: "2026-11-12"
+    verifiedAt: "2026-12-04"
   - id: anthropic-deprecations
     url: https://docs.anthropic.com/en/docs/resources/model-deprecations
     loai: deprecations
@@ -56,7 +56,7 @@ sources:
     license: open
     rateLimit: "rate limit website"
     tosNote: "Tài liệu ngừng hỗ trợ chính thức của Anthropic"
-    verifiedAt: "2026-11-12"
+    verifiedAt: "2026-12-04"
   - id: groq-deprecations
     url: https://console.groq.com/docs/deprecations
     loai: deprecations
@@ -64,12 +64,12 @@ sources:
     license: open
     rateLimit: "rate limit website"
     tosNote: "Tài liệu ngừng hỗ trợ chính thức của Groq"
-    verifiedAt: "2026-11-12"
+    verifiedAt: "2026-12-04"
   - id: gemini-deprecations
-    url: https://ai.google.dev/gemini-api/docs/models/gemini
+    url: https://ai.google.dev/gemini-api/docs/deprecations
     loai: deprecations
     reliability: 0.95
     license: open
     rateLimit: "rate limit website"
-    tosNote: "Tài liệu model và vòng đời chính thức của Google Gemini API"
-    verifiedAt: "2026-11-12"
+    tosNote: "Tài liệu ngừng hỗ trợ chính thức của Google Gemini API"
+    verifiedAt: "2026-12-04"
