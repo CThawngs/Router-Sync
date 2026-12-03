@@ -641,7 +641,7 @@ export async function runTrackOnceCore(
 
     const headers: Record<string, string> = {
       'Accept': 'application/json',
-      'User-Agent': 'RouterSync-ZeroTokenTracker/0.1.0',
+      'User-Agent': 'RouterSync-ZeroTokenTracker/1.0.0',
     };
 
     if (provider.auth !== 'none' && apiKey) {
