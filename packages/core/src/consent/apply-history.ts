@@ -286,7 +286,8 @@ function isValidReceiptShape(item: unknown): item is ApplyHistoryReceipt {
     (r['authorizedVia'] === 'standing-consent' ||
       r['authorizedVia'] === 'approval-token' ||
       r['authorizedVia'] === 'interactive-tty' ||
-      r['authorizedVia'] === 'legacy-grant') &&
+      r['authorizedVia'] === 'legacy-grant' ||
+      r['authorizedVia'] === 'non-interactive') &&
     typeof r['success'] === 'boolean' &&
     typeof r['readBackVerified'] === 'boolean' &&
     typeof r['readBackLevel'] === 'string' &&
@@ -302,10 +303,15 @@ function isValidReceiptShape(item: unknown): item is ApplyHistoryReceipt {
         /^[0-9a-f]{64}$/i.test(r['rollbackAfterDigest']) &&
         r['rollbackVerified'] === (r['rollbackBeforeDigest'] === r['rollbackAfterDigest'])))
     &&
-    typeof r['build'] === 'string' && r['build'].length > 0
-    && typeof r['operation'] === 'string' && r['operation'].length > 0
-    && typeof r['source'] === 'string' && r['source'].length > 0
-    && (r['sourceOrigin'] === 'verified' || r['sourceOrigin'] === 'unverified')
+    // Provenance fields are optional (legacy writers such as maintain/mcp-server omit them),
+    // but must be well-formed whenever present.
+    (r['build'] === undefined || (typeof r['build'] === 'string' && r['build'].length > 0)) &&
+    (r['operation'] === undefined ||
+      (typeof r['operation'] === 'string' && r['operation'].length > 0)) &&
+    (r['source'] === undefined || (typeof r['source'] === 'string' && r['source'].length > 0)) &&
+    (r['sourceOrigin'] === undefined ||
+      r['sourceOrigin'] === 'verified' ||
+      r['sourceOrigin'] === 'unverified')
   );
 }
 
@@ -468,10 +474,10 @@ export function appendApplyReceipt(
     readBackLevel: input.readBackLevel,
     rolledBack: input.rolledBack,
     snapshotOrBackupRef: input.snapshotOrBackupRef,
-    build: input.build,
-    operation: input.operation,
-    source: input.source,
-    sourceOrigin: input.sourceOrigin,
+    ...(input.build !== undefined ? { build: input.build } : {}),
+    ...(input.operation !== undefined ? { operation: input.operation } : {}),
+    ...(input.source !== undefined ? { source: input.source } : {}),
+    ...(input.sourceOrigin !== undefined ? { sourceOrigin: input.sourceOrigin } : {}),
     ...(input.preDigest !== undefined ? { preDigest: input.preDigest } : {}),
     ...(input.postDigest !== undefined ? { postDigest: input.postDigest } : {}),
     ...(input.removedModels !== undefined ? { removedModels: input.removedModels } : {}),
