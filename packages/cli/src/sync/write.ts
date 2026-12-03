@@ -18,134 +18,144 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
-import {
-  assertFingerprint,
-  locateRouterDb,
-  openBetterSqlite3,
-  type SqliteDriver,
-} from '@routersync/core';
 import { NINEROUTER_SCHEMA } from '@routersync/adapter-9router';
 import { OMNIROUTE_SCHEMA } from '@routersync/adapter-omniroute';
 import { fingerprintDb, type Opener as FenceOpener } from '@routersync/daemon';
 
 export type RouterName = '9router' | 'omniroute';
 
-// ---------------------------------------------------------------------------
-// D1 write-guard: assertWritePathAllowed — chặn ghi nhầm vào DB router thật.
-// Thư mục thật tính MỘT LẦN lúc module load (frozen), nên việc test giả
-// APPDATA/USERPROFILE sau đó không làm guard mất dấu thư mục thật. Ghi thật
-// chỉ khi có token do luồng "chay" của chủ cấp (grantLiveWriteToken, gọi từ
-// sync-cli sau khi chủ gõ "chay"); chế độ test từ chối cứng không ngoại lệ.
-// ---------------------------------------------------------------------------
+import {
+  assertFingerprint,
+  assertWritePathAllowed,
+  appendApplyReceipt,
+  completeApplyReceipt,
+  consumeLiveWriteToken,
+  grantLiveWriteToken,
+  isLiveWriteTokenGranted,
+  liveRouterDirs,
+  locateRouterDb,
+  openBetterSqlite3,
+  revokeLiveWriteToken,
+  type SqliteDriver,
+} from '@routersync/core';
 
-/** ponytail: token ghi-live chỉ đổi lúc "chay"; không lưu token ra đĩa. */
-let liveWriteToken: string | undefined;
+// The live-write token and the write-path guard live in @routersync/core so the
+// adapters can use them without a cli<->adapter cycle; re-exported here because
+// existing callers and tests import them from this module.
+export {
+  assertWritePathAllowed,
+  consumeLiveWriteToken,
+  grantLiveWriteToken,
+  liveRouterDirs,
+  revokeLiveWriteToken,
+};
 
-export function grantLiveWriteToken(token = 'routersync-live-write'): string {
-  liveWriteToken = token;
-  return token;
-}
-export function revokeLiveWriteToken(): void {
-  liveWriteToken = undefined;
-}
-/** E7: consume token single-use — validates then revokes; second use throws. */
-export function consumeLiveWriteToken(token?: string): string {
-  const t = token ?? process.env['ROUTERSYNC_LIVE_WRITE_TOKEN'] ?? liveWriteToken;
-  if (!t || t !== liveWriteToken) throw new Error('WRITE-GUARD: live-write token missing, invalid, or already consumed (single-use).');
-  liveWriteToken = undefined;
-  return t;
-}
-
-function isTestMode(): boolean {
-  return (
-    process.env['NODE_ENV'] === 'test' ||
-    process.env['VITEST'] === '1' ||
-    process.env['ROUTERSYNC_TEST_MODE'] === '1'
-  );
+/**
+ * RS-FIELD-07: audit context for a router write. Required - a writer with no
+ * context refuses to run (fail closed), so no write can reach the DB without a
+ * receipt that names the operation and the plan it came from.
+ */
+export interface WriteAuditContext {
+  operation: 'rank-apply' | 'sync-removal' | 'undo-restore';
+  planHash: string;
+  backupPath?: string | undefined;
+  /** Content-fence digest sampled by the caller before the write started. */
+  fenceBeforeDigest?: string | undefined;
 }
 
-function realDir(p: string): string {
+/** Build identifier taken from the CLI package manifest so it never drifts. */
+function buildIdentifier(): string {
   try {
-    return fs.realpathSync.native(p).toLowerCase();
+    const manifest = new URL('../../../package.json', import.meta.url);
+    const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8')) as { version?: string };
+    return `@routersync/cli@${parsed.version ?? '0.0.0'}`;
   } catch {
-    try {
-      const parent = fs.realpathSync.native(path.dirname(p));
-      return path.join(parent, path.basename(p)).toLowerCase();
-    } catch {
-      return path.resolve(p).toLowerCase();
-    }
+    return '@routersync/cli@0.0.0';
   }
 }
 
-function liveRouterDirsAtLoad(): string[] {
-  const home = os.homedir();
-  const appDataAtLoad =
-    process.env['APPDATA'] ?? path.join(home, 'AppData', 'Roaming');
-  const dirs = [
-    path.join(home, '.omniroute'),
-    path.join(appDataAtLoad, '9router'),
-    path.join(home, 'AppData', 'Roaming', '9router'),
-    path.join(home, '.config', '9router'),
-  ];
-  return [...new Set(dirs.map((d) => realDir(d)))];
-}
-
-const LIVE_ROUTER_DIRS: string[] = liveRouterDirsAtLoad();
-
-export function liveRouterDirs(): string[] {
-  return [...LIVE_ROUTER_DIRS];
-}
-
-function isInsideLiveDir(realPath: string): string | undefined {
-  const normalized = realPath.toLowerCase();
-  return LIVE_ROUTER_DIRS.find(
-    (d) => normalized === d || normalized.startsWith(d + path.sep)
-  );
+/** Fail closed: a writer called without a usable context must not open the DB. */
+function requireAuditContext(audit: WriteAuditContext | undefined, fn: string): WriteAuditContext {
+  if (
+    !audit ||
+    typeof audit.operation !== 'string' ||
+    audit.operation.trim() === '' ||
+    typeof audit.planHash !== 'string' ||
+    audit.planHash.trim() === ''
+  ) {
+    throw new Error(
+      `WRITE-GUARD: ${fn} refused - missing WriteAuditContext (operation and planHash are required).`
+    );
+  }
+  return audit;
 }
 
 /**
- * Guard duy nhất cho mọi hàm ghi. Ném lỗi khi path nằm trong thư mục router
- * thật, trừ khi có token ghi-live do luồng "chay" của chủ cấp. Chế độ test
- * từ chối cứng không có ngoại lệ (kể cả có token).
+ * P0-1 section 5: append one intent receipt per combo BEFORE the DB handle is
+ * opened. If the ledger cannot be written, appendApplyReceipt throws and the
+ * write never starts.
  */
-export function assertWritePathAllowed(
-  targetPath: string,
-  opts: { token?: string | undefined } = {}
-): void {
-  const resolved = path.resolve(targetPath);
-  const real = realDir(resolved);
-  const liveDir = isInsideLiveDir(real);
-  if (!liveDir) return;
-  if (isTestMode()) {
-    throw new Error(
-      `WRITE-GUARD: test mode từ chối ghi vào thư mục router thật (${liveDir}): ${targetPath}`
-    );
-  }
-  const token = opts.token ?? process.env['ROUTERSYNC_LIVE_WRITE_TOKEN'] ?? liveWriteToken;
-  if (!token) {
-    throw new Error(
-      `WRITE-GUARD: từ chối ghi DB router thật (${liveDir}): ${targetPath}. Cần token ghi-live do chủ gõ "chay" cấp (grantLiveWriteToken).`
-    );
+function openIntentReceipts(
+  router: RouterName,
+  names: string[],
+  audit: WriteAuditContext
+): string[] {
+  const appliedAt = new Date().toISOString();
+  const build = buildIdentifier();
+  const sourceOrigin: 'verified' | 'unverified' = isLiveWriteTokenGranted()
+    ? 'verified'
+    : 'unverified';
+  const authorizedVia = process.stdin.isTTY ? 'interactive-tty' : 'non-interactive';
+  return names.map(
+    (name) =>
+      appendApplyReceipt(undefined, {
+        target: `router:${router}/${name}`,
+        planHash: audit.planHash,
+        appliedAt,
+        appliedAtLevel: 'propose',
+        authorizedVia,
+        success: false,
+        readBackVerified: false,
+        readBackLevel: 'db-only',
+        rolledBack: false,
+        snapshotOrBackupRef: audit.backupPath ?? '',
+        build,
+        operation: audit.operation,
+        source: 'routersync-cli',
+        sourceOrigin,
+        ...(audit.fenceBeforeDigest ? { preDigest: audit.fenceBeforeDigest } : {}),
+      }).receiptId
+  );
+}
+
+/** Complete every intent receipt after the write. A failure here is loud, not swallowed. */
+function completeIntentReceipts(receiptIds: string[], success: boolean): void {
+  for (const receiptId of receiptIds) {
+    try {
+      completeApplyReceipt(undefined, receiptId, {
+        success,
+        readBackVerified: false,
+        readBackLevel: 'db-only',
+      });
+    } catch (completeErr) {
+      const msg = `Failed to complete intent receipt ${receiptId}: ${
+        completeErr instanceof Error ? completeErr.message : String(completeErr)
+      }`;
+      console.error(msg);
+      throw new Error(msg);
+    }
   }
 }
 
 /**
  * C4n/N5: refuse to write when the write target is not the database the plan
  * was shown for.
- *
- * The plan the owner approved was computed from a specific database file. If
- * the write layer resolves a DIFFERENT file (a config change between the plan
- * and the apply, a stale path, a mis-set env override), the write would land
- * in a database nobody reviewed. In that case the write is refused and the
- * reason is printed instead.
- *
- * `plannedDbPath` is the path the plan was computed from (RouterView.dbPath).
  */
 export function assertWriteTargetMatchesPlan(
   router: RouterName,
   plannedDbPath: string | undefined
 ): void {
-  if (!plannedDbPath) return; // Nothing to compare against: the caller did not plan against a DB.
+  if (!plannedDbPath) return;
   const writeTarget = path.resolve(locateRouterDb(router));
   const planned = path.resolve(plannedDbPath);
   if (writeTarget === planned) return;
@@ -426,10 +436,22 @@ export function readCombosWithDetails(router: RouterName): Map<string, ComboDeta
  * aborts that change with a recorded error instead of falling back to a
  * positional guess.
  */
-export function applyStepRemovals(router: RouterName, changes: ComboChange[]): ApplyOutcome {
+export function applyStepRemovals(
+  router: RouterName,
+  changes: ComboChange[],
+  audit: WriteAuditContext
+): ApplyOutcome {
   const outcome: ApplyOutcome = { written: [], before: {}, after: {}, errors: [] };
   if (changes.length === 0) return outcome;
+  // --- P0-1 section 5: intent receipt, one per combo, BEFORE the DB is opened ---
+  const auditCtx = requireAuditContext(audit, 'writer');
+
   assertWritePathAllowed(locateRouterDb(router));
+  const intentReceiptIds = openIntentReceipts(
+    router,
+    changes.map((c) => c.name),
+    auditCtx
+  );
 
   const db = openBetterSqlite3(locateRouterDb(router), {
     busyTimeoutMs: 5000,
@@ -495,6 +517,9 @@ export function applyStepRemovals(router: RouterName, changes: ComboChange[]): A
     db.close();
   }
 
+  // --- Hoàn tất biên nhận sau ghi (P0-1 §5) ---
+  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0);
+
   return outcome;
 }
 
@@ -504,11 +529,20 @@ export function applyStepRemovals(router: RouterName, changes: ComboChange[]): A
  */
 export function applyStepReordering(
   router: RouterName,
-  changes: ComboReorderChange[]
+  changes: ComboReorderChange[],
+  audit: WriteAuditContext
 ): ReorderOutcome {
   const outcome: ReorderOutcome = { written: [], before: {}, after: {}, errors: [] };
   if (changes.length === 0) return outcome;
+  // --- P0-1 section 5: intent receipt, one per combo, BEFORE the DB is opened ---
+  const auditCtx = requireAuditContext(audit, 'writer');
+
   assertWritePathAllowed(locateRouterDb(router));
+  const intentReceiptIds = openIntentReceipts(
+    router,
+    changes.map((c) => c.name),
+    auditCtx
+  );
 
   const db = openBetterSqlite3(locateRouterDb(router), {
     busyTimeoutMs: 5000,
@@ -580,6 +614,9 @@ export function applyStepReordering(
     db.close();
   }
 
+  // --- Hoàn tất biên nhận sau ghi (P0-1 §5) ---
+  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0);
+
   return outcome;
 }
 
@@ -587,9 +624,15 @@ export function applyStepReordering(
  * Row-level restore of the `combos` table from a backup file. Only combo step
  * lists are copied back; nothing else is read from the backup into the router.
  */
-export function restoreCombosFromBackup(router: RouterName, backupPath: string): ApplyOutcome {
+export function restoreCombosFromBackup(
+  router: RouterName,
+  backupPath: string,
+  audit: WriteAuditContext
+): ApplyOutcome {
   const outcome: ApplyOutcome = { written: [], before: {}, after: {}, errors: [] };
+  const auditCtx = requireAuditContext(audit, 'restoreCombosFromBackup');
   assertWritePathAllowed(locateRouterDb(router));
+
   const backup = openBetterSqlite3(backupPath, { readOnly: true, busyTimeoutMs: 5000 });
   let saved: Map<string, { id: string; models: string[]; data?: string }>;
   try {
@@ -625,6 +668,9 @@ export function restoreCombosFromBackup(router: RouterName, backupPath: string):
   } finally {
     backup.close();
   }
+
+  // --- P0-1 section 5: intent receipt, one per combo, BEFORE the target DB is opened ---
+  const intentReceiptIds = openIntentReceipts(router, [...saved.keys()], auditCtx);
 
   const db = openBetterSqlite3(locateRouterDb(router), {
     busyTimeoutMs: 5000,
@@ -677,6 +723,9 @@ export function restoreCombosFromBackup(router: RouterName, backupPath: string):
   } finally {
     db.close();
   }
+
+  // --- Hoàn tất biên nhận sau ghi (P0-1 §5) ---
+  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0);
 
   return outcome;
 }

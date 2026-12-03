@@ -517,7 +517,11 @@ async function applyRanking(
     }
 
     console.log(`>>> [BƯỚC 2/5] Áp dụng hoán vị in-place qua writer hẹp cho ${changes.length} combos...`);
-    const outcome = applyStepReordering(router, changes);
+    const outcome = applyStepReordering(router, changes, {
+      operation: 'rank-apply',
+      planHash: record.planHash,
+      backupPath: backup.path,
+    });
     console.log(`SYNC-APPLIED router=${router} combos=${outcome.written.length} errors=${outcome.errors.length}`);
     resultLines.push(`SYNC-APPLIED router=${router} combos=${outcome.written.length} errors=${outcome.errors.length}`);
     if (outcome.errors.length > 0) {

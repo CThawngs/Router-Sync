@@ -448,3 +448,104 @@ export async function backupAsync(
     db.close();
   }
 }
+
+// ---------------------------------------------------------------------------
+// Write guard: assertWritePathAllowed — chặn ghi nhầm vào DB router thật.
+// Thư mục thật tính MỘT LẦN lúc module load (frozen). Duplicated from
+// packages/cli/src/sync/write.ts until both sides are unified; core is the
+// canonical home so adapters can import without creating cli<->adapter cycles.
+// ---------------------------------------------------------------------------
+
+let liveWriteToken: string | undefined;
+
+export function grantLiveWriteToken(token = '«redacted 21 chars»'): string {
+  liveWriteToken = token;
+  return token;
+}
+
+export function revokeLiveWriteToken(): void {
+  liveWriteToken = undefined;
+}
+
+export function isLiveWriteTokenGranted(): boolean {
+  return liveWriteToken !== undefined || process.env['ROUTERSYNC_LIVE_WRITE_TOKEN'] !== undefined;
+}
+
+/** E7: consume token single-use - validates then revokes; second use throws. */
+export function consumeLiveWriteToken(token?: string): string {
+  const t = token ?? process.env['ROUTERSYNC_LIVE_WRITE_TOKEN'] ?? liveWriteToken;
+  if (!t || t !== liveWriteToken) {
+    throw new Error('WRITE-GUARD: live-write token missing, invalid, or already consumed (single-use).');
+  }
+  liveWriteToken = undefined;
+  return t;
+}
+
+function isTestMode(): boolean {
+  return (
+    process.env['NODE_ENV'] === 'test' ||
+    process.env['VITEST'] === '1' ||
+    process.env['ROUTERSYNC_TEST_MODE'] === '1'
+  );
+}
+
+function realDir(p: string): string {
+  try {
+    return fs.realpathSync.native(p).toLowerCase();
+  } catch {
+    try {
+      const parent = fs.realpathSync.native(path.dirname(p));
+      return path.join(parent, path.basename(p)).toLowerCase();
+    } catch {
+      return path.resolve(p).toLowerCase();
+    }
+  }
+}
+
+function liveRouterDirsAtLoad(): string[] {
+  const home = os.homedir();
+  const appDataAtLoad = process.env['APPDATA'] ?? path.join(home, 'AppData', 'Roaming');
+  const dirs = [
+    path.join(home, '.omniroute'),
+    path.join(appDataAtLoad, '9router'),
+    path.join(home, 'AppData', 'Roaming', '9router'),
+    path.join(home, '.config', '9router'),
+  ];
+  return [...new Set(dirs.map((d) => realDir(d)))];
+}
+
+const LIVE_ROUTER_DIRS: string[] = liveRouterDirsAtLoad();
+
+export function liveRouterDirs(): string[] {
+  return [...LIVE_ROUTER_DIRS];
+}
+
+function isInsideLiveDir(realPath: string): string | undefined {
+  const normalized = realPath.toLowerCase();
+  return LIVE_ROUTER_DIRS.find(
+    (d) => normalized === d || normalized.startsWith(d + path.sep)
+  );
+}
+
+/**
+ * Guard duy nhất cho mọi hàm ghi. Ném lỗi khi path nằm trong thư mục router
+ * thật, trừ khi có token ghi-live do luồng "chay" của chủ cấp. Chế độ test
+ * từ chối cứng không có ngoại lệ (kể cả có token).
+ */
+export function assertWritePathAllowed(targetPath: string): void {
+  const resolved = path.resolve(targetPath);
+  const real = realDir(resolved);
+  const liveDir = isInsideLiveDir(real);
+  if (!liveDir) return;
+  if (isTestMode()) {
+    throw new Error(
+      `WRITE-GUARD: test mode từ chối ghi vào thư mục router thật (${liveDir}): ${targetPath}`
+    );
+  }
+  const token = process.env['ROUTERSYNC_LIVE_WRITE_TOKEN'] ?? liveWriteToken;
+  if (!token) {
+    throw new Error(
+      `WRITE-GUARD: từ chối ghi DB router thật (${liveDir}): ${targetPath}. Cần token ghi-live do chủ gõ "chay" cấp (grantLiveWriteToken).`
+    );
+  }
+}

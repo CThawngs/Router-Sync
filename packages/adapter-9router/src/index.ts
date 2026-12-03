@@ -36,6 +36,7 @@ import type {
 } from '@routersync/adapter-sdk';
 import { normalizeReadBackLevel } from '@routersync/adapter-sdk';
 import {
+  assertWritePathAllowed,
   createSnapshotEntity,
   openBetterSqlite3,
   assertFingerprint,
@@ -507,6 +508,7 @@ export class NineRouterAdapter implements RouterAdapter {
   async applyPlan(plan: Plan): Promise<NineRouterApplyResult> {
     const appliedAt = new Date().toISOString();
 
+    assertWritePathAllowed(this.dbPath);
     const db = this.openDb(this.dbPath, { busyTimeoutMs: 5000, allowLiveDbWrite: true });
     try {
       // AT-97: schema check BEFORE any write
@@ -759,6 +761,7 @@ export class NineRouterAdapter implements RouterAdapter {
   // ------------------------------------------------------------------------
 
   async rollback(snapshot: Snapshot): Promise<boolean> {
+    assertWritePathAllowed(this.dbPath);
     const db = this.openDb(this.dbPath, { busyTimeoutMs: 5000, allowLiveDbWrite: true });
     try {
       db.transaction(() => {
