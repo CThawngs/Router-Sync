@@ -240,8 +240,7 @@ export async function runVerifyCommand(options: VerifyCommandOptions = {}): Prom
         !provEntry ||
         (Boolean(provEntry.skipReason) &&
           provEntry.skipReason !== 'MIN_INTERVAL_SKIPPED' &&
-          provEntry.skipReason !== '304_NOT_MODIFIED' &&
-          provEntry.lastStatus === 0);
+          provEntry.skipReason !== '304_NOT_MODIFIED');
       const unscannedReason = isSkippedScan
         ? (provEntry?.skipReason ?? (!provEntry ? 'nhà-cung-cấp-chưa-được-quét' : undefined))
         : undefined;

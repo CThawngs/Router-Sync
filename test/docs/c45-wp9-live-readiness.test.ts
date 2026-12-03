@@ -100,10 +100,10 @@ describe('C45-WP9: docs/runbook/LIVE-E2E-v2.md & enrolled docs readiness (Phục
     expect(workflow).toContain('routersync live-check');
   });
 
-  it('keeps workspace package.json versions locked at 0.1.0 prior to owner release cutover', () => {
+  it('validates workspace package.json versions at 1.0.0 release cutover', () => {
     const cliPkg = JSON.parse(readRel('packages', 'cli', 'package.json')) as { version: string };
     const corePkg = JSON.parse(readRel('packages', 'core', 'package.json')) as { version: string };
-    expect(cliPkg.version).toBe('0.1.0');
-    expect(corePkg.version).toBe('0.1.0');
+    expect(cliPkg.version).toBe('1.0.0');
+    expect(corePkg.version).toBe('1.0.0');
   });
 });
