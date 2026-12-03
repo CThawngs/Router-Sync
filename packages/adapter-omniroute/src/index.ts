@@ -30,6 +30,7 @@ import type {
 } from '@routersync/adapter-sdk';
 import { normalizeReadBackLevel } from '@routersync/adapter-sdk';
 import {
+  assertWritePathAllowed,
   createSnapshotEntity,
   openBetterSqlite3,
   assertFingerprint,
@@ -249,6 +250,7 @@ export class OmniRouteAdapter implements RouterAdapter {
   async applyPlan(plan: Plan): Promise<OmniRouteApplyResult> {
     const appliedAt = new Date().toISOString();
 
+    assertWritePathAllowed(this.dbPath);
     const db = this.openDb(this.dbPath, { busyTimeoutMs: 5000, allowLiveDbWrite: true });
     try {
       // AT-97: check schema BEFORE any write
@@ -303,6 +305,7 @@ export class OmniRouteAdapter implements RouterAdapter {
   // ------------------------------------------------------------------------
 
   async rollback(snapshot: Snapshot): Promise<boolean> {
+    assertWritePathAllowed(this.dbPath);
     const db = this.openDb(this.dbPath, { busyTimeoutMs: 5000, allowLiveDbWrite: true });
     try {
       db.transaction(() => {
@@ -436,6 +439,7 @@ export class OmniRouteAdapter implements RouterAdapter {
     delete (raw as Record<string, unknown>).freeOnly;
     const payload: Record<string, unknown> = {
       ...raw,
+      name:      combo.name,
       models:    combo.models,
       managed:   combo.managed,
       minSteps:  combo.minSteps,

@@ -136,12 +136,25 @@ export interface ApplyHistoryReceipt {
   planHash: string;
   appliedAt: string; // ISO-8601
   appliedAtLevel: 'propose' | 'auto-safe';
-  authorizedVia: 'standing-consent' | 'approval-token' | 'interactive-tty' | 'legacy-grant';
+  authorizedVia:
+    | 'standing-consent'
+    | 'approval-token'
+    | 'interactive-tty'
+    | 'legacy-grant'
+    | 'non-interactive';
   success: boolean;
   readBackVerified: boolean;
   readBackLevel: string;
   rolledBack: boolean;
   snapshotOrBackupRef: string;
+  /** Nguồn gốc thực tế của quyền ghi: 'verified' (có TTY/token thật) hoặc 'unverified' (không xác định được, không điền cứng). */
+  sourceOrigin?: 'verified' | 'unverified' | undefined;
+  /** Build identifier of the writer that produced this receipt (from package.json). */
+  build?: string | undefined;
+  /** Which writer produced the receipt: rank-apply | sync-removal | undo-restore. */
+  operation?: string | undefined;
+  /** Receipt producer, e.g. routersync-cli. */
+  source?: string | undefined;
   preDigest?: string | undefined;
   postDigest?: string | undefined;
   rollbackVerified?: boolean | undefined;

@@ -286,7 +286,8 @@ function isValidReceiptShape(item: unknown): item is ApplyHistoryReceipt {
     (r['authorizedVia'] === 'standing-consent' ||
       r['authorizedVia'] === 'approval-token' ||
       r['authorizedVia'] === 'interactive-tty' ||
-      r['authorizedVia'] === 'legacy-grant') &&
+      r['authorizedVia'] === 'legacy-grant' ||
+      r['authorizedVia'] === 'non-interactive') &&
     typeof r['success'] === 'boolean' &&
     typeof r['readBackVerified'] === 'boolean' &&
     typeof r['readBackLevel'] === 'string' &&
@@ -301,6 +302,16 @@ function isValidReceiptShape(item: unknown): item is ApplyHistoryReceipt {
         /^[0-9a-f]{64}$/i.test(r['rollbackBeforeDigest']) &&
         /^[0-9a-f]{64}$/i.test(r['rollbackAfterDigest']) &&
         r['rollbackVerified'] === (r['rollbackBeforeDigest'] === r['rollbackAfterDigest'])))
+    &&
+    // Provenance fields are optional (legacy writers such as maintain/mcp-server omit them),
+    // but must be well-formed whenever present.
+    (r['build'] === undefined || (typeof r['build'] === 'string' && r['build'].length > 0)) &&
+    (r['operation'] === undefined ||
+      (typeof r['operation'] === 'string' && r['operation'].length > 0)) &&
+    (r['source'] === undefined || (typeof r['source'] === 'string' && r['source'].length > 0)) &&
+    (r['sourceOrigin'] === undefined ||
+      r['sourceOrigin'] === 'verified' ||
+      r['sourceOrigin'] === 'unverified')
   );
 }
 
@@ -463,6 +474,10 @@ export function appendApplyReceipt(
     readBackLevel: input.readBackLevel,
     rolledBack: input.rolledBack,
     snapshotOrBackupRef: input.snapshotOrBackupRef,
+    ...(input.build !== undefined ? { build: input.build } : {}),
+    ...(input.operation !== undefined ? { operation: input.operation } : {}),
+    ...(input.source !== undefined ? { source: input.source } : {}),
+    ...(input.sourceOrigin !== undefined ? { sourceOrigin: input.sourceOrigin } : {}),
     ...(input.preDigest !== undefined ? { preDigest: input.preDigest } : {}),
     ...(input.postDigest !== undefined ? { postDigest: input.postDigest } : {}),
     ...(input.removedModels !== undefined ? { removedModels: input.removedModels } : {}),
@@ -707,4 +722,73 @@ export function assertEligibleForAutoSafe(
     );
   }
   return receipt;
+}
+
+/**
+ * Hoàn tất một biên nhận ý định ghi đã được append trước đó: cập nhật
+ * `success`, `readBackVerified`, `readBackLevel`, `postDigest`,
+ * `snapshotOrBackupRef` rồi re-sign ledger. Dùng sau khi DB đã ghi xong.
+ * Ném lỗi nếu ledger không tồn tại, không hợp lệ, hoặc không tìm thấy receiptId.
+ */
+export function completeApplyReceipt(
+  explicitStateDir: string | undefined,
+  receiptId: string,
+  updates: Partial<
+    Pick<
+      ApplyHistoryReceipt,
+      'success' | 'readBackVerified' | 'readBackLevel' | 'postDigest'
+    >
+  > & { snapshotOrBackupRef?: string | undefined },
+): ApplyHistoryReceipt {
+  const stateDir = resolveControlStateDir(explicitStateDir);
+  const existing = readApplyHistory(stateDir);
+  if (!existing.present) {
+    throw new ConsentValidationError(
+      'CONSENT_SCHEMA_INVALID',
+      `Apply history ledger not present; cannot complete receipt ${receiptId}`
+    );
+  }
+  if (!existing.valid) {
+    throw new ConsentValidationError(
+      existing.errorCode ?? 'CONSENT_HMAC_INVALID',
+      `Apply history ledger failed integrity verification; cannot complete receipt ${receiptId}`
+    );
+  }
+  const idx = existing.receipts.findIndex((r) => r.receiptId === receiptId);
+  if (idx === -1) {
+    throw new ConsentValidationError(
+      'CONSENT_SCHEMA_INVALID',
+      `Apply receipt ${receiptId} not found in ledger`
+    );
+  }
+  const receipt = existing.receipts[idx]!;
+  const updated: ApplyHistoryReceipt = {
+    ...receipt,
+    ...updates,
+    snapshotOrBackupRef:
+      updates.snapshotOrBackupRef ?? receipt.snapshotOrBackupRef,
+  };
+  const receipts = [...existing.receipts];
+  receipts[idx] = updated;
+  const updatedAt = new Date().toISOString();
+  const signingKey = ensureConsentSigningKey(stateDir);
+  const canonicalPayload = canonicalJsonStringify({
+    version: 1,
+    updatedAt,
+    receipts,
+  });
+  const hmacSha256 = computeHmacSha256Hex(signingKey, canonicalPayload);
+  const filePayload: ApplyHistoryFile = {
+    version: 1,
+    updatedAt,
+    receipts,
+    hmacSha256,
+  };
+  const historyPath = path.join(stateDir, APPLY_HISTORY_FILENAME);
+  atomicWriteFileSync(
+    historyPath,
+    `${JSON.stringify(filePayload, null, 2)}\n`,
+    { mode: 0o600 }
+  );
+  return updated;
 }

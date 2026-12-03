@@ -106,13 +106,19 @@ describe('backupRouterDb (pre-write SQLite backup on read-only WAL connection)',
       const backup = backupRouterDb('omniroute');
       expect(backup.integrity).toBe('ok');
 
-      const reorder = applyStepReordering('omniroute', [
-        { id: 'o1', name: 'OmniCombo', orderedModelIds: ['openrouter/fast:free', 'nvidia/slow'] },
-      ]);
+      const reorder = applyStepReordering(
+        'omniroute',
+        [{ id: 'o1', name: 'OmniCombo', orderedModelIds: ['openrouter/fast:free', 'nvidia/slow'] }],
+        { operation: 'rank-apply', planHash: 'plan-hash-backup-reorder' }
+      );
       expect(reorder.errors).toEqual([]);
       expect(readCombosWithDetails('omniroute').get('OmniCombo')?.models).toEqual(['openrouter/fast:free', 'nvidia/slow']);
 
-      const restored = restoreCombosFromBackup('omniroute', backup.path);
+      const restored = restoreCombosFromBackup('omniroute', backup.path, {
+        operation: 'undo-restore',
+        planHash: 'plan-hash-backup-restore',
+        backupPath: backup.path,
+      });
       expect(restored.errors).toEqual([]);
       expect(restored.before['OmniCombo']).toBe(2);
       expect(restored.after['OmniCombo']).toBe(2);
