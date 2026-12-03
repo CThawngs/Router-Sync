@@ -302,7 +302,10 @@ function isValidReceiptShape(item: unknown): item is ApplyHistoryReceipt {
         /^[0-9a-f]{64}$/i.test(r['rollbackAfterDigest']) &&
         r['rollbackVerified'] === (r['rollbackBeforeDigest'] === r['rollbackAfterDigest'])))
     &&
-    (r['sourceOrigin'] === undefined || r['sourceOrigin'] === 'verified' || r['sourceOrigin'] === 'unverified')
+    typeof r['build'] === 'string' && r['build'].length > 0
+    && typeof r['operation'] === 'string' && r['operation'].length > 0
+    && typeof r['source'] === 'string' && r['source'].length > 0
+    && (r['sourceOrigin'] === 'verified' || r['sourceOrigin'] === 'unverified')
   );
 }
 
@@ -465,6 +468,10 @@ export function appendApplyReceipt(
     readBackLevel: input.readBackLevel,
     rolledBack: input.rolledBack,
     snapshotOrBackupRef: input.snapshotOrBackupRef,
+    build: input.build,
+    operation: input.operation,
+    source: input.source,
+    sourceOrigin: input.sourceOrigin,
     ...(input.preDigest !== undefined ? { preDigest: input.preDigest } : {}),
     ...(input.postDigest !== undefined ? { postDigest: input.postDigest } : {}),
     ...(input.removedModels !== undefined ? { removedModels: input.removedModels } : {}),

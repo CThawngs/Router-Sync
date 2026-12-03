@@ -129,13 +129,28 @@ function openIntentReceipts(
 }
 
 /** Complete every intent receipt after the write. A failure here is loud, not swallowed. */
-function completeIntentReceipts(receiptIds: string[], success: boolean): void {
+/**
+ * Read-back verification: re-read affected combos after write and compare counts
+ * with the expected after-state. Returns true only when every expected combo
+ * is present with the exact expected model count. */
+function verifyReadBack(router: RouterName, expectedCounts: Record<string, number>): boolean {
+  const actual = readComboModels(router);
+  for (const [name, expectedCount] of Object.entries(expectedCounts)) {
+    const actualModels = actual.get(name);
+    if (!actualModels || actualModels.length !== expectedCount) return false;
+  }
+  return true;
+}
+
+/**
+ * Complete every intent receipt after the write. A failure here is loud, not swallowed. */
+function completeIntentReceipts(receiptIds: string[], success: boolean, readBackVerified: boolean, readBackLevel: string): void {
   for (const receiptId of receiptIds) {
     try {
       completeApplyReceipt(undefined, receiptId, {
         success,
-        readBackVerified: false,
-        readBackLevel: 'db-only',
+        readBackVerified,
+        readBackLevel,
       });
     } catch (completeErr) {
       const msg = `Failed to complete intent receipt ${receiptId}: ${
@@ -518,7 +533,8 @@ export function applyStepRemovals(
   }
 
   // --- Hoàn tất biên nhận sau ghi (P0-1 §5) ---
-  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0);
+  const readBackVerified = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
+  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0, readBackVerified, readBackVerified ? 'db-real' : 'db-only');
 
   return outcome;
 }
@@ -615,7 +631,8 @@ export function applyStepReordering(
   }
 
   // --- Hoàn tất biên nhận sau ghi (P0-1 §5) ---
-  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0);
+  const readBackVerified = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
+  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0, readBackVerified, readBackVerified ? 'db-real' : 'db-only');
 
   return outcome;
 }
@@ -725,7 +742,8 @@ export function restoreCombosFromBackup(
   }
 
   // --- Hoàn tất biên nhận sau ghi (P0-1 §5) ---
-  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0);
+  const readBackVerified = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
+  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0, readBackVerified, readBackVerified ? 'db-real' : 'db-only');
 
   return outcome;
 }
