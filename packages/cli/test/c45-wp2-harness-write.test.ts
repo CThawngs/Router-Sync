@@ -2407,4 +2407,56 @@ describe('C48 apps apply removal gate', () => {
     });
     expect(errBuf.join('')).toContain('C48_TTY_OVERRIDE: openai/gpt-4o-legacy: explicit --catalog file override.');
   });
+
+  it('Hermes native Windows YAMLMap models schema (models.<id>: {}): updates map entries losslessly without duplicate models key', async () => {
+    const adapter = getHarnessWriteAdapter('hermes')!;
+    const hermesDir = path.join(root, 'hermes-map-schema');
+    fs.mkdirSync(hermesDir, { recursive: true });
+    fs.writeFileSync(path.join(hermesDir, '.env'), 'OPENAI_API_KEY=sk-test-placeholder\n', 'utf8');
+    const cfgPath = path.join(hermesDir, 'config.yaml');
+    const initial = [
+      '# Native Windows Hermes YAMLMap models schema',
+      'model:',
+      '  provider: openai',
+      '  default: gpt-4.1',
+      'providers:',
+      '  openai:',
+      '    base_url: https://api.openai.com/v1',
+      '    models:',
+      '      gpt-4.1: {}',
+      '      gpt-legacy: {}',
+      '    key_env: OPENAI_API_KEY',
+      '',
+    ].join('\n');
+    fs.writeFileSync(cfgPath, initial, 'utf8');
+
+    const catalog = {
+      openai: {
+        liveModels: ['gpt-4.1', 'gpt-6.2-sol'],
+        deprecatedModels: ['gpt-legacy'],
+      },
+    };
+    const plan = await adapter.plan({ configPath: cfgPath, homeDir: hermesDir, catalog });
+    expect(plan.additions).toEqual([{ provider: 'openai', model: 'gpt-6.2-sol' }]);
+    expect(plan.removals).toEqual([
+      { provider: 'openai', model: 'gpt-legacy', reason: 'deprecated-upstream' },
+    ]);
+
+    const applied = await adapter.apply({
+      configPath: cfgPath,
+      homeDir: hermesDir,
+      catalog,
+      expectedPlanHash: plan.planHash,
+    });
+    expect(applied.applied).toBe(true);
+    expect(applied.readBackVerified).toBe(true);
+    expect(applied.rolledBack).toBe(false);
+
+    const updated = fs.readFileSync(cfgPath, 'utf8');
+    expect(updated).toContain('# Native Windows Hermes YAMLMap models schema');
+    expect(updated).toContain('gpt-4.1: {}');
+    expect(updated).toContain('gpt-6.2-sol: {}');
+    expect(updated).not.toContain('gpt-legacy');
+    expect(updated).toContain('key_env: OPENAI_API_KEY');
+  });
 });

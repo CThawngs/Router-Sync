@@ -13,6 +13,7 @@ import {
   validateHost,
   validateOrigin,
   sendError,
+  SECURITY_HEADERS,
 } from './security/network.js';
 import { setConfiguredRouterDbPaths } from '@routersync/core/readonly';
 import { readDaemonConfig } from './config/reader.js';
@@ -119,7 +120,7 @@ export function createDaemonServer(options?: ServerOptions): http.Server {
 
       // OPTIONS: answer without any CORS headers (no ACAO anywhere).
       if (req.method === 'OPTIONS') {
-        res.writeHead(204, { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+        res.writeHead(204, SECURITY_HEADERS);
         res.end();
         return;
       }

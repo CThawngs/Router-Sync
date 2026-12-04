@@ -607,6 +607,133 @@ function readEnvVariableNamesOnly(envFilePaths: string[]): Set<string> {
   return keys;
 }
 
+function extractYamlModelIds(modelsNode: unknown): string[] {
+  if (!modelsNode) return [];
+  if (isSeq(modelsNode)) return extractYamlSeqModelIds(modelsNode);
+  if (isMap(modelsNode)) {
+    const ids: string[] = [];
+    for (const pair of modelsNode.items) {
+      if (isScalar(pair.key)) {
+        const id = nonEmptyStr(String(pair.key.value ?? ''));
+        if (id) ids.push(id);
+      }
+    }
+    return ids;
+  }
+  return [];
+}
+
+function buildYamlModelsMapEdit(
+  text: string,
+  modelsMapNode: YAMLMap,
+  removeSet: ReadonlySet<string>,
+  addIds: readonly string[]
+): SpanEdit[] {
+  const nl = detectNewline(text);
+  const mapRange = modelsMapNode.range;
+  if (!mapRange) return [];
+
+  if (Boolean((modelsMapNode as { flow?: boolean }).flow) || text.slice(mapRange[0], mapRange[1]).trim().startsWith('{')) {
+    const kept: string[] = [];
+    for (const pair of modelsMapNode.items) {
+      if (!isScalar(pair.key)) continue;
+      const id = String(pair.key.value ?? '').trim();
+      if (id && removeSet.has(id)) continue;
+      const kRange = (pair.key as { range?: [number, number, number] }).range;
+      const vRange = (pair.value as { range?: [number, number, number] } | null)?.range;
+      if (kRange && vRange) {
+        kept.push(text.slice(kRange[0], vRange[1]).trim());
+      } else if (id) {
+        kept.push(`${formatYamlScalar(id)}: {}`);
+      }
+    }
+    for (const id of addIds) {
+      kept.push(`${formatYamlScalar(id)}: {}`);
+    }
+    const body = kept.length > 0 ? `{ ${kept.join(', ')} }` : '{}';
+    return [{ start: mapRange[0], end: mapRange[1], replacement: body }];
+  }
+
+  const firstKeyRange = (modelsMapNode.items[0]?.key as { range?: [number, number, number] } | undefined)?.range;
+  if (!firstKeyRange) {
+    if (addIds.length === 0) return [];
+    const propIndent = getLineIndentBefore(text, mapRange[0]);
+    const itemIndent = `${propIndent}  `;
+    const addedBlock = addIds.map((id) => `${itemIndent}${formatYamlScalar(id)}: {}${nl}`).join('');
+    return [{ start: mapRange[0], end: mapRange[1], replacement: `${nl}${addedBlock}` }];
+  }
+
+  let firstLineStart = firstKeyRange[0];
+  while (firstLineStart > 0 && text.charCodeAt(firstLineStart - 1) !== 10) {
+    firstLineStart -= 1;
+  }
+  const itemIndent = getLineIndentBefore(text, firstKeyRange[0]);
+
+  const segments: string[] = [];
+  let keptCount = 0;
+  let prevEnd = firstLineStart;
+
+  for (let idx = 0; idx < modelsMapNode.items.length; idx += 1) {
+    const pair = modelsMapNode.items[idx]!;
+    if (!isScalar(pair.key)) continue;
+    const id = String(pair.key.value ?? '').trim();
+    const kRange = (pair.key as { range?: [number, number, number] }).range;
+    const vRange = (pair.value as { range?: [number, number, number] } | null)?.range;
+    if (!kRange) continue;
+
+    let pairLineStart = kRange[0];
+    while (pairLineStart > prevEnd && text.charCodeAt(pairLineStart - 1) !== 10) {
+      pairLineStart -= 1;
+    }
+
+    if (pairLineStart > prevEnd) {
+      const interTrivia = text.slice(prevEnd, pairLineStart);
+      if (interTrivia.trim().length > 0) {
+        segments.push(interTrivia.endsWith('\n') ? interTrivia : `${interTrivia}${nl}`);
+      }
+    }
+
+    let pairEnd = vRange ? vRange[2] : kRange[2];
+    if (pairEnd <= pairLineStart || text.charCodeAt(pairEnd - 1) !== 10) {
+      while (
+        pairEnd < text.length &&
+        text.charCodeAt(pairEnd) !== 10 &&
+        text.charCodeAt(pairEnd) !== 13
+      ) {
+        pairEnd += 1;
+      }
+      if (text.charCodeAt(pairEnd) === 13) pairEnd += 1;
+      if (text.charCodeAt(pairEnd) === 10) pairEnd += 1;
+    }
+    prevEnd = pairEnd;
+
+    if (id && removeSet.has(id)) {
+      continue;
+    }
+
+    let slice = text.slice(pairLineStart, pairEnd);
+    if (!slice.endsWith('\n')) {
+      slice += nl;
+    }
+    segments.push(slice);
+    keptCount += 1;
+  }
+
+  for (const id of addIds) {
+    segments.push(`${itemIndent}${formatYamlScalar(id)}: {}${nl}`);
+    keptCount += 1;
+  }
+
+  if (keptCount === 0 && segments.length === 0) {
+    let colonEnd = firstLineStart;
+    if (colonEnd > 0 && text.charCodeAt(colonEnd - 1) === 10) colonEnd -= 1;
+    if (colonEnd > 0 && text.charCodeAt(colonEnd - 1) === 13) colonEnd -= 1;
+    return [{ start: colonEnd, end: prevEnd, replacement: ` {}${nl}` }];
+  }
+
+  return [{ start: firstLineStart, end: prevEnd, replacement: segments.join('') }];
+}
+
 function extractYamlSeqModelIds(seqNode: YAMLSeq | undefined): string[] {
   if (!seqNode || !isSeq(seqNode)) return [];
   const ids: string[] = [];
@@ -686,7 +813,10 @@ function parseHermesState(text: string, configPath: string, homeDir?: string): P
 
   const allProviderModels = new Map<string, string[]>();
   const keyedProviders = new Set<string>();
-  const providerSeqNodes = new Map<string, { mapNode: YAMLMap; seqNode?: YAMLSeq | undefined }>();
+  const providerSeqNodes = new Map<
+    string,
+    { mapNode: YAMLMap; seqNode?: YAMLSeq | undefined; modelsMapNode?: YAMLMap | undefined }
+  >();
   const defaultSlots = new Map<string, DefaultSlotInfo>();
   const providerMeta = new Map<string, ProviderMetaFingerprint>();
 
@@ -730,8 +860,9 @@ function parseHermesState(text: string, configPath: string, homeDir?: string): P
 
       const modelsRaw = pMap.get('models', true);
       const seqNode = isSeq(modelsRaw) ? modelsRaw : undefined;
-      allProviderModels.set(provId, extractYamlSeqModelIds(seqNode));
-      providerSeqNodes.set(provId, { mapNode: pMap, seqNode });
+      const modelsMapNode = isMap(modelsRaw) ? modelsRaw : undefined;
+      allProviderModels.set(provId, extractYamlModelIds(modelsRaw));
+      providerSeqNodes.set(provId, { mapNode: pMap, seqNode, modelsMapNode });
 
       const rawJs = (pMap.toJS(doc) ?? {}) as Record<string, unknown>;
       providerMeta.set(provId, {
@@ -791,8 +922,9 @@ function parseHermesState(text: string, configPath: string, homeDir?: string): P
 
       const modelsRaw = item.get('models', true);
       const seqNode = isSeq(modelsRaw) ? modelsRaw : undefined;
-      allProviderModels.set(provId, extractYamlSeqModelIds(seqNode));
-      providerSeqNodes.set(provId, { mapNode: item, seqNode });
+      const modelsMapNode = isMap(modelsRaw) ? modelsRaw : undefined;
+      allProviderModels.set(provId, extractYamlModelIds(modelsRaw));
+      providerSeqNodes.set(provId, { mapNode: item, seqNode, modelsMapNode });
 
       const rawJs = (item.toJS(doc) ?? {}) as Record<string, unknown>;
       providerMeta.set(provId, {
@@ -837,20 +969,41 @@ function parseHermesState(text: string, configPath: string, homeDir?: string): P
         if (target.seqNode) {
           const edit = buildYamlModelsSeqEdit(text, target.seqNode, change.removeSet, change.addIds);
           if (edit) edits.push(edit);
+        } else if (target.modelsMapNode) {
+          edits.push(
+            ...buildYamlModelsMapEdit(text, target.modelsMapNode, change.removeSet, change.addIds)
+          );
         } else if (change.addIds.length > 0 && target.mapNode.range) {
+          const existingModelsPair = target.mapNode.items.find(
+            (p) => isScalar(p.key) && String(p.key.value) === 'models'
+          );
           const firstPair = target.mapNode.items[0];
           const keyRange = (firstPair?.key as { range?: [number, number, number] } | undefined)?.range;
           const propIndent = keyRange ? getColumnSpacesBefore(text, keyRange[0]) : '    ';
-          const insertPos = target.mapNode.range[1];
-          const prefix = insertPos > 0 && text.charCodeAt(insertPos - 1) !== 10 ? nl : '';
           const lines = change.addIds
             .map((id) => `${propIndent}  - id: ${formatYamlScalar(id)}`)
             .join(nl);
-          edits.push({
-            start: insertPos,
-            end: insertPos,
-            replacement: `${prefix}${propIndent}models:${nl}${lines}${nl}`,
-          });
+          if (existingModelsPair && (existingModelsPair.key as { range?: [number, number, number] }).range) {
+            const kRange = (existingModelsPair.key as { range: [number, number, number] }).range;
+            const vRange = (existingModelsPair.value as { range?: [number, number, number] } | null)?.range;
+            let endPos = vRange ? vRange[1] : kRange[1];
+            while (endPos < text.length && text.charCodeAt(endPos) !== 10 && text.charCodeAt(endPos) !== 13) {
+              endPos += 1;
+            }
+            edits.push({
+              start: kRange[0],
+              end: endPos,
+              replacement: `models:${nl}${lines}`,
+            });
+          } else {
+            const insertPos = target.mapNode.range[1];
+            const prefix = insertPos > 0 && text.charCodeAt(insertPos - 1) !== 10 ? nl : '';
+            edits.push({
+              start: insertPos,
+              end: insertPos,
+              replacement: `${prefix}${propIndent}models:${nl}${lines}${nl}`,
+            });
+          }
         }
       }
       const next = applySpanReplacements(text, edits);
@@ -1296,7 +1449,10 @@ function parseDshState(text: string, configPath: string): ParsedHarnessState {
   const keyedProviders = new Set<string>();
   const defaultSlots = new Map<string, DefaultSlotInfo>();
   const providerMeta = new Map<string, ProviderMetaFingerprint>();
-  const providerSeqNodes = new Map<string, { mapNode: YAMLMap; seqNode?: YAMLSeq | undefined }>();
+  const providerSeqNodes = new Map<
+    string,
+    { mapNode: YAMLMap; seqNode?: YAMLSeq | undefined; modelsMapNode?: YAMLMap | undefined }
+  >();
 
   const rows: YAMLMap[] = [];
   for (const item of doc.contents.items) {

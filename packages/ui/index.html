@@ -2,15 +2,46 @@
 <html lang="vi">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self';"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';"
     />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F4F4FA" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0B0A14" />
+    <meta
+      name="description"
+      content="RouterSync đồng bộ, kiểm chứng và xếp hạng danh sách model thời gian thực cho 9Router, OmniRoute, LiteLLM và các AI Coding Agent (Claude Code, Codex, Antigravity, Cursor, OpenCode, Hermes, DeepSeek Harness, OpenMausBot, OpenClaw). Chạy cục bộ 100%, 0 token suy luận."
+    />
+    <meta
+      name="keywords"
+      content="RouterSync, LLM Router, 9Router, OmniRoute, LiteLLM, MCP Server, Claude Code, Codex, Antigravity, Cursor, OpenCode, Hermes Agent, DeepSeek Harness, OpenClaw, OpenMausBot, AI Agent Model Sync"
+    />
+    <meta name="robots" content="index, follow" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="RouterSync" />
+    <meta property="og:title" content="RouterSync — Đồng bộ &amp; Xếp hạng Model cho LLM Router và AI Agent" />
+    <meta
+      property="og:description"
+      content="Bảng điều khiển cục bộ chỉ đọc, kiểm chứng model 3 tầng, xếp hạng combo thông minh và máy chủ MCP 29 công cụ với chi phí 0 token suy luận."
+    />
+    <meta property="og:image" content="/favicon.svg" />
+    <meta property="og:locale" content="vi_VN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="RouterSync — Đồng bộ &amp; Xếp hạng Model cho LLM Router và AI Agent" />
+    <meta
+      name="twitter:description"
+      content="Giữ danh sách model và combo luôn đồng bộ giữa 9Router, OmniRoute, LiteLLM và các AI Coding Agent. An toàn tuyệt đối, 0 token."
+    />
+    <meta name="twitter:image" content="/favicon.svg" />
     <!-- R18-5.4: a real static icon, so the browser stops asking for a
          /favicon.ico that the daemon does not serve (it answered 404). -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>RouterSync</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>RouterSync — Đồng bộ &amp; Xếp hạng Model cho LLM Router và AI Agent</title>
   </head>
   <body>
     <div id="root"></div>

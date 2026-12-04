@@ -1,0 +1,13 @@
+---
+description: RouterSync safety boundary, CLI workflow, and MCP rules for Cursor IDE and Cursor CLI agents
+globs: "**/*"
+alwaysApply: true
+---
+
+# RouterSync — Cursor Agent Rules
+
+1. Read `AGENTS.md` completely before running any command in this repository.
+2. Keep all diagnostics read-only (`pnpm routersync doctor --json`, `pnpm routersync scan`, `pnpm routersync verify`, `pnpm routersync combos stale --router 9router`, `pnpm routersync combos stale --router omniroute`, `pnpm routersync plan`).
+3. Never run interactive router-write commands (`sync --apply`, `rank --apply`, `undo --apply`, `rollback --write`) or type the confirmation word (`chạy` / `chay`) on behalf of the user.
+4. Never expose, print, or commit API keys, bearer tokens, personal OS paths, usernames, or private provider names (`pnpm lint` enforces `no-secrets`, `no-personal-paths`, and `no-evidence-in-main`).
+5. Never commit directly to `main` and never force-push; use a feature/fix/chore branch and verify `pnpm prepush` before opening a PR.

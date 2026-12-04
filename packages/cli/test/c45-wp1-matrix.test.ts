@@ -439,6 +439,44 @@ describe('C45-WP1: 9-Harness MCP Install (dry-run, print, sandbox write, backup,
     ).rejects.toThrow(/homedir|home|sandbox/i);
     expect(fs.existsSync(path.join(simulatedHome, 'missing-subdir'))).toBe(false);
   });
+
+  it('openclaw JSON5/JSONC: supports --print, --dry-run, and lossless mcp.servers.routersync merge preserving comments + .bak backup', async () => {
+    const openclawFile = path.join(tmpDir, 'openclaw.json');
+    const initial = [
+      '{',
+      '  // OpenClaw gateway & MCP config',
+      '  "agents": { "defaults": { "model": { "primary": "9router/9Router-Dev" } } },',
+      '  "mcp": {',
+      '    "servers": {',
+      '      "filesystem": { "command": "npx", "args": ["-y", "fs-mcp"] }',
+      '    }',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    fs.writeFileSync(openclawFile, initial, 'utf8');
+
+    const printRes = await runMcpInstallCommand({ client: 'openclaw', print: true });
+    expect(printRes.success).toBe(true);
+    expect(printRes.diff).toContain('openclaw mcp add routersync');
+
+    const dryRes = await runMcpInstallCommand({ client: 'openclaw', dryRun: true, targetFile: openclawFile });
+    expect(dryRes.mode).toBe('dry-run');
+    expect(fs.readFileSync(openclawFile, 'utf8')).toBe(initial);
+
+    const writeRes = await runMcpInstallCommand({
+      client: 'openclaw',
+      write: true,
+      allowNonTtyForTest: true,
+      targetFile: openclawFile,
+    });
+    expect(writeRes.success).toBe(true);
+    expect(fs.existsSync(`${openclawFile}.bak`)).toBe(true);
+    const after = fs.readFileSync(openclawFile, 'utf8');
+    expect(after).toContain('// OpenClaw gateway & MCP config');
+    expect(after).toContain('"filesystem"');
+    expect(after).toContain('"routersync"');
+  });
 });
 
 describe('C45-WP1: 9-Harness Schedule Integration (--harness <id>)', () => {

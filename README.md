@@ -28,9 +28,10 @@
 ### Overview
 
 RouterSync is a local command-line tool and MCP server that keeps the model
-lists of LLM routers (9Router, OmniRoute) in sync with the combo definitions
-you want, and with the agent harnesses that consume them (OpenCode, Claude
-Code, Hermes Agent, or any MCP client).
+lists of LLM routers (9Router, OmniRoute, LiteLLM) in sync with the combo definitions
+you want, and with the agent harnesses that consume them (Claude Code, Codex,
+Antigravity, Cursor, DeepSeek Harness, Hermes Agent, OpenCode, OpenMausBot,
+OpenClaw, or any MCP client).
 
 It reads a router database in read-only mode, asks each provider for its
 public model list with a plain `GET /models`, compares the result with the
@@ -166,10 +167,11 @@ pnpm routersync scan                              # Step 4: read-only trial (0 t
 
 #### Set up with an AI agent
 
-If you are handing this repo to an AI agent (Claude Code, OpenCode, Codex,
-Gemini CLI, Antigravity), paste this single instruction:
+If you are handing this repo to an AI agent (Claude Code, Codex, Antigravity,
+Cursor, DeepSeek Harness, Hermes, OpenCode, OpenMausBot, OpenClaw, Gemini CLI),
+paste this single instruction:
 
-> "Clone `<repo URL>`, read `AGENTS.md`, set up RouterSync, and ask me before
+> "Clone `<repo URL>`, read `AGENTS.md` and `SKILL.md`, set up RouterSync, and ask me before
 > any decision."
 
 The agent will run `pnpm routersync doctor --json`, follow `nextSteps`, and only
@@ -252,6 +254,8 @@ use samples live in [`examples/schedule/`](examples/schedule/):
 
 | Document | Content |
 |---|---|
+| [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | Complete bilingual guide for humans and all 10 AI coding agents |
+| [`SKILL.md`](SKILL.md) | Universal AI Agent skill (`All AI Agent first`) and MCP quick reference |
 | [`docs/SETUP.md`](docs/SETUP.md) | Prerequisites, New-User Read-Only Quickstart, and hook setup |
 | [`SECURITY.md`](SECURITY.md) | Security boundary, human-gated writes, and data-minimization contract |
 | [`docs/low-resource.md`](docs/low-resource.md) | Low-resource mode, env vars, and tips |
@@ -302,9 +306,10 @@ calls a chat or completion endpoint, so model discovery costs 0 tokens.
 ### Tổng quan
 
 RouterSync là công cụ dòng lệnh và máy chủ MCP chạy cục bộ, giữ danh sách
-model của các router LLM (9Router, OmniRoute) khớp với phần định nghĩa
+model của các router LLM (9Router, OmniRoute, LiteLLM) khớp với phần định nghĩa
 combo bạn muốn dùng, và khớp với các agent harness tiêu thụ chúng
-(OpenCode, Claude Code, Hermes Agent, hoặc bất kỳ ứng dụng khách MCP nào).
+(Claude Code, Codex, Antigravity, Cursor, DeepSeek Harness, Hermes Agent,
+OpenCode, OpenMausBot, OpenClaw, hoặc bất kỳ ứng dụng khách MCP nào).
 
 Công cụ đọc database của router ở chế độ chỉ đọc, hỏi từng nhà cung cấp
 danh sách model công khai bằng một lệnh `GET /models`, so sánh kết quả với
@@ -438,10 +443,11 @@ pnpm routersync scan                              # Bước 4: dùng thử chỉ
 
 #### Cài đặt bằng AI Agent
 
-Nếu bạn giao kho này cho một AI Agent (Claude Code, OpenCode, Codex, Gemini
-CLI, Antigravity), hãy gửi câu lệnh duy nhất này:
+Nếu bạn giao kho này cho một AI Agent (Claude Code, Codex, Antigravity, Cursor,
+DeepSeek Harness, Hermes, OpenCode, OpenMausBot, OpenClaw, Gemini CLI), hãy gửi
+câu lệnh duy nhất này:
 
-> "Clone `<repo URL>`, đọc `AGENTS.md`, cài đặt RouterSync, và hỏi tôi trước
+> "Clone `<repo URL>`, đọc `AGENTS.md` và `SKILL.md`, cài đặt RouterSync, và hỏi tôi trước
 > mọi quyết định."
 
 Agent sẽ chạy `pnpm routersync doctor --json`, làm theo `nextSteps`, và chỉ đề xuất
@@ -524,6 +530,8 @@ Các mẫu dùng ngay nằm ở [`examples/schedule/`](examples/schedule/):
 
 | Tài liệu | Nội dung |
 |---|---|
+| [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | Cẩm nang toàn diện song ngữ cho con người và cả 10 AI Coding Agent |
+| [`SKILL.md`](SKILL.md) | Bộ kỹ năng chuẩn chung (`SKILL.md`) cho mọi AI Agent và bảng tra cứu MCP |
 | [`docs/SETUP.md`](docs/SETUP.md) | Điều kiện tiên quyết, Quickstart chỉ đọc cho người mới và cài đặt hook |
 | [`SECURITY.md`](SECURITY.md) | Ranh giới bảo mật, cổng ghi cần người xác nhận và nguyên tắc không lưu khóa |
 | [`docs/low-resource.md`](docs/low-resource.md) | Chế độ tiết kiệm tài nguyên, biến môi trường và mẹo chạy |

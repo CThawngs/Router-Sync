@@ -192,3 +192,4 @@ Each harness in `packages/core/src/harness/harness-matrix.json` has a dedicated 
 | `grok-bot` | xAI Grok Bot (Cloud) + `grok-build` CLI | `report-only` | [harnesses/grok-bot.md](harnesses/grok-bot.md) |
 | `openmausbot` | OpenMausBot (`config.json` only; `bots.json`/`routines.json` untouched) | `write-adapter` | [harnesses/openmausbot.md](harnesses/openmausbot.md) |
 | `dsh` | DeepSeek Harness (`dsh`) | `write-adapter` | [harnesses/dsh.md](harnesses/dsh.md) |
+| `openclaw` | OpenClaw (`~/.openclaw/openclaw.json` `mcp.servers` + proxy combos) | `report-only` | [harnesses/openclaw.md](harnesses/openclaw.md) |

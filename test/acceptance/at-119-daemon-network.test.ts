@@ -156,6 +156,10 @@ describe('Acceptance Test AT-119: Daemon Network Hardening & Host/Origin Guards 
       headers: { Host: `127.0.0.1:${port}` },
     });
     expect(res.headers.get('access-control-allow-origin')).toBeNull();
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin');
   });
 
   it('enforces maxHeaderSize (8192 bytes)', async () => {
