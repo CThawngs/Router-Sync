@@ -45,6 +45,7 @@ import {
   runSyncCommand,
   runUndoCommand,
   runSyncStatusCommand,
+  runOmniRouteBackfillCliCommand,
 } from './commands/sync/index.js';
 import { runRankCommand } from './commands/rank.js';
 import { installWatchdog } from './watchdog.js';
@@ -1169,6 +1170,31 @@ export function createCliProgram(): Command {
     .action(async (opts: { config?: string; json?: boolean }) => {
       await runSyncStatusCommand({ configPath: opts.config, json: opts.json });
     });
+
+  program
+    .command('backfill-omniroute-names')
+    .description('Preview (--dry-run default) or apply (--write) OmniRoute combos.data.name backfill')
+    .option('--db <path>', 'Optional explicit OmniRoute SQLite path')
+    .option('--state-dir <dir>', 'Optional explicit state directory')
+    .option('--dry-run', 'Strictly read-only preview of missing data.name keys (default)', true)
+    .option('--write', 'Execute online backup + gated OmniRouteAdapter.applyPlan (interactive TTY required)')
+    .option('--json', 'Output result in JSON format')
+    .action(
+      async (opts: {
+        db?: string;
+        stateDir?: string;
+        dryRun?: boolean;
+        write?: boolean;
+        json?: boolean;
+      }) => {
+        await runOmniRouteBackfillCliCommand({
+          dbPath: opts.db,
+          stateDir: opts.stateDir,
+          write: Boolean(opts.write),
+          json: opts.json,
+        });
+      }
+    );
 
   // rank command (Policy §8.4 Lexicographic + Dynamic Tiers + D1 Interleaving)
   program

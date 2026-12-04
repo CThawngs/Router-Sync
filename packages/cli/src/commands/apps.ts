@@ -23,7 +23,6 @@ import { maskHomePath } from '@routersync/adapter-sdk';
 import type { AgentAppInspection, HarnessCatalogInput, HarnessModelPlan } from '@routersync/adapter-sdk';
 import {
   ConsentValidationError,
-  appendApplyReceipt,
   atomicWriteFileSync,
   releaseTickLock,
   tryAcquireTickLock,
@@ -35,6 +34,8 @@ import {
   assertControlledWriteSandbox,
   canonicalizeResearchProvider,
   findVerifiedProposeReceipt,
+  issueSandboxTestApprovalToken,
+  issueStandingConsentApprovalToken,
   loadResearchEvidence,
   markApplyReceiptRolledBack,
   readApplyHistory,
@@ -43,6 +44,7 @@ import {
   resolveControlStateDir,
   selectLatestApplyHistoryReceipts,
 } from '@routersync/core';
+import { cliBuildIdentifier, mintCliHumanConfirmedToken } from '../sync/write.js';
 import {
   AGENT_APP_ADAPTERS,
   AgentAppInspectError,
@@ -542,7 +544,8 @@ function normalizeCatalogObject(
                 )
               : undefined;
           if (l3Notice) {
-            const l3Effective = parseRemovalEvidenceTimestamp(l3Notice.date);
+            const effectiveNoticeDate = l3Notice.shutdownDate ?? l3Notice.date;
+            const l3Effective = parseRemovalEvidenceTimestamp(effectiveNoticeDate);
             if (
               l3Notice.noticeType !== 'deprecated' ||
               l3Effective === null ||
@@ -552,7 +555,7 @@ function normalizeCatalogObject(
               continue;
             }
             if (requireEpisodeMatch) {
-              const evId = JSON.stringify([l3Notice.url, l3Notice.date]);
+              const evId = JSON.stringify([l3Notice.url, effectiveNoticeDate]);
               const matched = noticeEpisodes.some((rec) => {
                 const started = parseRemovalEvidenceTimestamp(rec.firstQualifyingScanStartedAt);
                 const planned = parseRemovalEvidenceTimestamp(rec.firstPlanCreatedAt);
@@ -920,15 +923,16 @@ function readAppsRemovalProofs(
       isOfficialUrlForProvider(provider, notice.url) && Array.isArray(notice.modelMatches) &&
       notice.modelMatches.some((id) => id === model || id === fullStep)
     ) : undefined;
-    const l3Effective = parseRemovalEvidenceTimestamp(l3Notice?.date);
+    const effectiveL3NoticeDate = l3Notice ? (l3Notice.shutdownDate ?? l3Notice.date) : null;
+    const l3Effective = parseRemovalEvidenceTimestamp(effectiveL3NoticeDate);
     if (manual && l3Notice && (l3Effective === null || l3Effective > now ||
         l3Notice.noticeType === 'upcoming_deprecation')) return reject();
     const l3Official = l3Notice?.noticeType === 'deprecated' && l3Effective !== null &&
       l3Effective <= now ? l3Notice : undefined;
     const evidenceId = ledgerOfficial ? researchEvidenceIdentity(ledgerOfficial)
-      : l3Official ? JSON.stringify([l3Official.url, l3Official.date]) : null;
+      : l3Official ? JSON.stringify([l3Official.url, l3Official.shutdownDate ?? l3Official.date]) : null;
     const publishedAt = ledgerOfficial?.publishedAt ?? null;
-    const shutdownDate = ledgerOfficial?.shutdownDate ?? l3Official?.date ?? null;
+    const shutdownDate = ledgerOfficial?.shutdownDate ?? (l3Official ? (l3Official.shutdownDate ?? l3Official.date) : null) ?? null;
     const officialEpisode = evidenceId === null ? undefined : notices.find((record) => {
       const started = parseRemovalEvidenceTimestamp(record.firstQualifyingScanStartedAt);
       const planned = parseRemovalEvidenceTimestamp(record.firstPlanCreatedAt);
@@ -1338,13 +1342,42 @@ export async function runAppsApplyCommand(options: AppsApplyCommandOptions): Pro
     const adapter = requireWriteAdapter(options.app);
     const catalog = loadCatalogJson(options.catalog, options.stateDir, 'sandbox-copy');
     const effectiveHomeDir = resolveEffectiveHarnessHomeDir(options.config, options.home);
-    const res = await adapter.apply({
-      configPath: options.config,
-      homeDir: effectiveHomeDir,
-      catalog,
-      expectedPlanHash: options.planHash,
-      backupPath: options.backup,
-    });
+    const resolvedBak = options.backup ?? `${options.config}.routersync.bak`;
+    const sandboxAuditDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-apps-sbx-audit-'));
+    let res: Awaited<ReturnType<typeof adapter.apply>>;
+    try {
+      const preview = await adapter.plan({
+        configPath: options.config,
+        homeDir: effectiveHomeDir,
+        catalog,
+      });
+      const planHash = options.planHash ?? preview.planHash;
+      const sbxToken = issueSandboxTestApprovalToken({
+        stateDir: sandboxAuditDir,
+        targetPaths: [options.config, resolvedBak],
+        planHash,
+        targets: [`harness:${adapter.app}`],
+      });
+      res = await adapter.apply(
+        {
+          configPath: options.config,
+          homeDir: effectiveHomeDir,
+          catalog,
+          expectedPlanHash: options.planHash,
+          backupPath: options.backup,
+        },
+        {
+          operation: 'sandbox-rehearsal',
+          planHash,
+          source: 'routersync-cli',
+          build: cliBuildIdentifier(),
+          stateDir: sandboxAuditDir,
+          approvalToken: sbxToken.token,
+        }
+      );
+    } finally {
+      fs.rmSync(sandboxAuditDir, { recursive: true, force: true });
+    }
 
     if (options.json) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
@@ -1580,29 +1613,44 @@ export async function runAppsApplyCommand(options: AppsApplyCommandOptions): Pro
         JSON.stringify(ownerPreview.warnings) !== JSON.stringify(warnings))) {
       throw new Error('C48_REMOVAL_INELIGIBLE: The confirmed plan or removal evidence changed. Review it again.');
     }
-    const res = await adapter.apply({
-      configPath: options.config,
-      homeDir: effectiveHomeDir,
-      catalog,
-      expectedPlanHash: preview.planHash,
-      backupPath: options.backup,
-    });
+    const resolvedBak = options.backup ?? `${options.config}.routersync.bak`;
+    const approvalToken = !manual
+      ? issueStandingConsentApprovalToken({
+          stateDir: sDir,
+          targetPaths: [options.config, resolvedBak],
+          planHash: preview.planHash,
+          targets: [targetScope],
+        }).token
+      : mintCliHumanConfirmedToken({
+          stateDir: sDir,
+          targetPaths: [options.config, resolvedBak],
+          planHash: preview.planHash,
+          targets: [targetScope],
+          verifiedOrigin: effectiveIsTTY,
+        });
+    const res = await adapter.apply(
+      {
+        configPath: options.config,
+        homeDir: effectiveHomeDir,
+        catalog,
+        expectedPlanHash: preview.planHash,
+        backupPath: options.backup,
+      },
+      {
+        operation: 'apps-apply',
+        planHash: preview.planHash,
+        source: 'routersync-cli',
+        build: cliBuildIdentifier(),
+        stateDir: sDir,
+        approvalToken,
+        appliedAt,
+        appliedAtLevel,
+        authorizedVia,
+        snapshotOrBackupRef: resolvedBak,
+        removedModels: proofs,
+      }
+    );
     const success = res.applied && res.readBackVerified && !res.rolledBack;
-    appendApplyReceipt(sDir, {
-      target: targetScope,
-      planHash: res.planHash,
-      appliedAt,
-      appliedAtLevel,
-      authorizedVia,
-      success,
-      readBackVerified: res.readBackVerified,
-      readBackLevel: 'file-byte-verified',
-      rolledBack: res.rolledBack,
-      snapshotOrBackupRef: res.backupPath,
-      preDigest: res.preSha256,
-      postDigest: res.postSha256,
-      removedModels: success ? proofs : [],
-    });
     if (!res.readBackVerified || res.rolledBack) {
       throw new Error(`[${res.app}] Post-write read-back verification failed for ${targetScope}.`);
     }
@@ -1662,14 +1710,41 @@ export async function runAppsRollbackCommand(options: AppsRollbackCommandOptions
   const effectiveExpectedSha = options.expectedPreSha256 ?? inferredReceipt?.preDigest;
 
   let res: Awaited<ReturnType<typeof adapter.rollback>>;
+  let ephemeralRbAuditDir: string | undefined;
   try {
-    res = await adapter.rollback({
-      configPath: options.config,
-      backupPath: options.backup,
-      expectedPreSha256: effectiveExpectedSha,
+    const rbAuditStateDir =
+      options.stateDir || historyBefore.present
+        ? sDir
+        : (ephemeralRbAuditDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-apps-rb-audit-')));
+    const rbPlanHash = effectiveExpectedSha ?? 'apps-rollback';
+    const rbToken = mintCliHumanConfirmedToken({
+      stateDir: rbAuditStateDir,
+      targetPaths: [options.config, resolvedBackupPath],
+      planHash: rbPlanHash,
+      targets: [target],
+      verifiedOrigin: Boolean(process.stdin.isTTY),
     });
+    res = await adapter.rollback(
+      {
+        configPath: options.config,
+        backupPath: options.backup,
+        expectedPreSha256: effectiveExpectedSha,
+      },
+      {
+        operation: 'apps-rollback',
+        planHash: rbPlanHash,
+        source: 'routersync-cli',
+        build: cliBuildIdentifier(),
+        stateDir: rbAuditStateDir,
+        approvalToken: rbToken,
+      }
+    );
   } catch (err) {
     failAppsWrite(err instanceof Error ? err : new Error(String(err)), options.json);
+  } finally {
+    if (ephemeralRbAuditDir) {
+      fs.rmSync(ephemeralRbAuditDir, { recursive: true, force: true });
+    }
   }
 
   if (!res.restored || !res.byteIdenticalToPreApply) {

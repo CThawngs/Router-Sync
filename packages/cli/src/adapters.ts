@@ -7,7 +7,11 @@
 import { OmniRouteAdapter } from '@routersync/adapter-omniroute';
 import { NineRouterAdapter } from '@routersync/adapter-9router';
 import type { RouterAdapter } from '@routersync/adapter-sdk';
-import { resolveRouterKey, type RouterKeyScope } from '@routersync/core';
+import {
+  isStrictlyInsideTmpDir,
+  resolveRouterKey,
+  type RouterKeyScope,
+} from '@routersync/core';
 import type { RouterConfig } from './config/schema.js';
 import { resolveRouterDbPath } from './config/loader.js';
 
@@ -66,6 +70,9 @@ export function getRouterReadBackInfo(router: RouterConfig): RouterReadBackInfo 
 
 export function createAdapterForRouter(router: RouterConfig, stateDir?: string): RouterAdapter {
   const dbPath = resolveRouterDbPath(router);
+  const autoIsolateTestTmpDb =
+    process.env['VITEST'] === 'true' && !router.baseUrl && isStrictlyInsideTmpDir(dbPath);
+  const effectiveIsolated = Boolean(router.isolated || autoIsolateTestTmpDb);
 
   if (router.adapter === 'omniroute') {
     // A per-router `auth.apiKeyEnv` takes precedence over the global candidate
@@ -85,7 +92,7 @@ export function createAdapterForRouter(router: RouterConfig, stateDir?: string):
       dbPath,
       healthUrl: router.baseUrl ? `${router.baseUrl}/api/health` : undefined,
       apiBaseUrl: router.baseUrl,
-      isolated: router.isolated,
+      isolated: effectiveIsolated,
       servingWaitMs: router.servingWaitMs,
       apiKey: customKey ?? adminKey ?? clientKey,
       adminApiKey: adminKey,
@@ -103,7 +110,7 @@ export function createAdapterForRouter(router: RouterConfig, stateDir?: string):
       dbPath,
       healthUrl: router.baseUrl ? `${router.baseUrl}/api/health` : undefined,
       modelsUrl: router.baseUrl ? `${router.baseUrl}/v1/models` : undefined,
-      isolated: router.isolated,
+      isolated: effectiveIsolated,
       servingWaitMs: router.servingWaitMs,
       apiKey: clientKey,
       stateDir,

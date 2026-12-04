@@ -15,6 +15,7 @@ import { OmniRouteAdapter } from '../../packages/adapter-omniroute/src/index.js'
 import { NineRouterAdapter } from '../../packages/adapter-9router/src/index.js';
 import { openBetterSqlite3 } from '../../packages/core/src/index.js';
 import type { Plan } from '@routersync/adapter-sdk';
+import { cleanupSandboxAuditDirs, sandboxRouterPlanAudit } from '../harness/sandbox-audit.js';
 
 describe('Acceptance Test AT-97: Unknown or Modified Schema Write Protection', () => {
   let tmpOmniPath: string;
@@ -37,6 +38,7 @@ describe('Acceptance Test AT-97: Unknown or Modified Schema Write Protection', (
         try { fs.unlinkSync(f); } catch {}
       }
     }
+    cleanupSandboxAuditDirs();
   });
 
   it('OmniRoute: refuses write when schema is missing required columns, zero DB changes', async () => {
@@ -74,7 +76,10 @@ describe('Acceptance Test AT-97: Unknown or Modified Schema Write Protection', (
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniPath, routerName: 'omniroute', plan })
+    );
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/schema mismatch/i);
     expect(res.error).toMatch(/data/i);
@@ -120,7 +125,10 @@ describe('Acceptance Test AT-97: Unknown or Modified Schema Write Protection', (
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan })
+    );
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/schema mismatch/i);
     expect(res.error).toMatch(/settings/i);

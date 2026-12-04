@@ -8,13 +8,15 @@
  * and replaces it with healthy candidates while respecting Invariant I1.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { FakeRouter } from '../harness/fake-router.js';
+import { cleanupSandboxAuditDirs, sandboxFakeRouterAudit } from '../harness/sandbox-audit.js';
 import { planCombos, applyPlanSafe, validateInvariants } from '@routersync/core';
 import type { ComboRule } from '@routersync/core';
 import type { ComboDefinition, ModelInfo } from '@routersync/adapter-sdk';
 
 describe('Acceptance Test AT-1: Fake Model Elimination (I1)', () => {
+  afterEach(() => cleanupSandboxAuditDirs());
   it('eliminates non-existent models from managed combos and restores invariant I1', async () => {
     // 1. Initial State: router has a combo containing a fake model "fake-provider/ghost-model"
     const initialCombos: ComboDefinition[] = [
@@ -90,7 +92,10 @@ describe('Acceptance Test AT-1: Fake Model Elimination (I1)', () => {
     expect(updatedCombo.models.length).toBeGreaterThanOrEqual(2);
 
     // 5. Apply plan safely
-    const applyResult = await applyPlanSafe(router, plan, { dryRun: false });
+    const applyResult = await applyPlanSafe(router, plan, {
+      dryRun: false,
+      audit: sandboxFakeRouterAudit(router.name, plan),
+    });
     expect(applyResult.success).toBe(true);
     expect(applyResult.readBackVerified).toBe(true);
 

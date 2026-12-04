@@ -8,12 +8,14 @@
  * aborts the change, and automatically rolls back to the pre-apply snapshot.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { FakeRouter } from '../harness/fake-router.js';
+import { cleanupSandboxAuditDirs, sandboxFakeRouterAudit } from '../harness/sandbox-audit.js';
 import { applyPlanSafe } from '@routersync/core';
 import type { ComboDefinition, Plan } from '@routersync/adapter-sdk';
 
 describe('Acceptance Test AT-3: Stale Cache Detection & Rollback', () => {
+  afterEach(() => cleanupSandboxAuditDirs());
   it('detects desynchronization during read-back and rolls back automatically', async () => {
     // 1. Initial router state
     const initialCombos: ComboDefinition[] = [
@@ -54,7 +56,10 @@ describe('Acceptance Test AT-3: Stale Cache Detection & Rollback', () => {
     };
 
     // 3. Execute apply with Safe Write Protocol
-    const result = await applyPlanSafe(router, plan, { dryRun: false });
+    const result = await applyPlanSafe(router, plan, {
+      dryRun: false,
+      audit: sandboxFakeRouterAudit(router.name, plan),
+    });
 
     // 4. Assertions:
     // - Apply must fail due to read-back mismatch

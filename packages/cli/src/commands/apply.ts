@@ -20,18 +20,19 @@ import { loadConfigFile, resolveRouterDbPath } from '../config/loader.js';
 import { createAdapterForRouter } from '../adapters.js';
 import { generatePlansForConfig } from './plan.js';
 import {
-  appendApplyReceipt,
   applyMultiRouterSafe,
   assertControlledWriteSandbox,
   atomicWriteFileSync,
   findVerifiedProposeReceipt,
+  issueStandingConsentApprovalToken,
   readFreezeState,
   readStandingConsent,
   resolveControlStateDir,
   saveSnapshot,
   sendActionableWebhook,
 } from '@routersync/core';
-import type { ApplyResult, Plan } from '@routersync/adapter-sdk';
+import type { ApplyResult, Plan, WriteAuditContext } from '@routersync/adapter-sdk';
+import { cliBuildIdentifier, mintCliHumanConfirmedToken } from '../sync/write.js';
 
 export interface ApplyCommandOptions {
   configPath?: string | undefined;
@@ -400,6 +401,7 @@ export async function runApplyCommand(options: ApplyCommandOptions): Promise<Mul
     assertControlledWriteSandbox(dbPath, 'router-db');
     return {
       adapter: createAdapterForRouter(routerConfig, sDir),
+      dbPath,
       plan: item.plan,
       routerId: item.routerId,
       touchedCombos: item.touchedCombos,
@@ -428,42 +430,70 @@ export async function runApplyCommand(options: ApplyCommandOptions): Promise<Mul
     }
   }
 
-  const baseReport = await applyMultiRouterSafe(
-    writeTargets.map((t) => ({ adapter: t.adapter, plan: t.plan })),
-    { dryRun: false }
-  );
-  const report: MultiRouterApplyReport = { ...baseReport, snapshots: savedSnapshots };
-
-  // 8. Record ApplyHistoryReceipt & Dual Notification (C45-WP4 §3.2.3)
   const planDigest = crypto
     .createHash('sha256')
     .update(JSON.stringify(filteredPlanResults.map((f) => f.plan)))
     .digest('hex')
     .slice(0, 16);
 
+  const guardedTargets = writeTargets.map((t) => {
+    const snapRef =
+      savedSnapshots.find((s) => s.routerId === t.routerId || s.routerId === t.plan.target)
+        ?.snapshotId ?? 'snapshot';
+    const combosToRecord = t.touchedCombos.length > 0 ? t.touchedCombos : [];
+    const targets =
+      combosToRecord.length > 0
+        ? combosToRecord.map((comboName) => `router:${t.routerId}/${comboName}`)
+        : [`router:${t.routerId}`];
+
+    const approvalToken =
+      authorizedVia === 'standing-consent'
+        ? issueStandingConsentApprovalToken({
+            stateDir: sDir,
+            targetPaths: [t.dbPath],
+            planHash: planDigest,
+            targets,
+          }).token
+        : mintCliHumanConfirmedToken({
+            stateDir: sDir,
+            targetPaths: [t.dbPath],
+            planHash: planDigest,
+            targets,
+            verifiedOrigin: Boolean(isTTY),
+          });
+
+    const audit: WriteAuditContext = {
+      operation: 'router-apply',
+      planHash: planDigest,
+      source: 'routersync-cli',
+      build: cliBuildIdentifier(),
+      stateDir: sDir,
+      approvalToken,
+      routerTargetId: t.routerId,
+      targets,
+      appliedAtLevel,
+      authorizedVia,
+      snapshotOrBackupRef: snapRef,
+    };
+
+    return {
+      adapter: t.adapter,
+      plan: t.plan,
+      audit,
+    };
+  });
+
+  const baseReport = await applyMultiRouterSafe(guardedTargets, { dryRun: false });
+  const report: MultiRouterApplyReport = { ...baseReport, snapshots: savedSnapshots };
+
+  // 8. Summarise completed receipts & Dual Notification (C45-WP4 §3.2.3 & C73 §2.1: single receipt per target)
   const appliedTargetsSummary: string[] = [];
   for (let idx = 0; idx < writeTargets.length; idx++) {
     const wt = writeTargets[idx]!;
     const res = report.results[idx];
-    if (!res) continue;
-    const snapRef =
-      savedSnapshots.find((s) => s.routerId === wt.routerId)?.snapshotId ?? 'snapshot';
-    const combosToRecord = wt.touchedCombos.length > 0 ? wt.touchedCombos : [];
-    for (const comboName of combosToRecord) {
-      const targetScope = `router:${wt.routerId}/${comboName}`;
-      appendApplyReceipt(sDir, {
-        target: targetScope,
-        planHash: planDigest,
-        appliedAt: timestamp,
-        appliedAtLevel,
-        authorizedVia,
-        success: res.success,
-        readBackVerified: Boolean(res.readBackVerified),
-        readBackLevel: res.readBackLevel ?? 'db-only',
-        rolledBack: Boolean(res.rollbackExecuted),
-        snapshotOrBackupRef: snapRef,
-      });
-      if (res.success) appliedTargetsSummary.push(targetScope);
+    if (!res || !res.success) continue;
+    for (const comboName of wt.touchedCombos) {
+      appliedTargetsSummary.push(`router:${wt.routerId}/${comboName}`);
     }
   }
 

@@ -14,6 +14,11 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { rankComboModels } from '../src/rank/ranker.js';
 import { loadRankingConfig, rankingConfigSchema } from '../src/rank/config.js';
 import { NineRouterAdapter } from '../../adapter-9router/src/index.js';
+import {
+  cleanupSandboxAuditDirs,
+  sandboxRouterPlanAudit,
+  sandboxRouterRollbackAudit,
+} from '../../../test/harness/sandbox-audit.js';
 import { createRequire } from 'node:module';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -84,6 +89,7 @@ describe('RS-WAVE2 E2E rehearsal (isolated temp SQLite DB)', () => {
       const dir = tempDirs.pop()!;
       fs.rmSync(dir, { recursive: true, force: true });
     }
+    cleanupSandboxAuditDirs();
   });
 
   it('rehearses per-combo ranking, strict nvidia tail, addModels, idempotency, and rollback on synthetic temp DB', async () => {
@@ -240,7 +246,7 @@ describe('RS-WAVE2 E2E rehearsal (isolated temp SQLite DB)', () => {
     const adapter = new NineRouterAdapter({ dbPath, isolated: true, stateDir: dir });
     const snapshot = await adapter.createSnapshot();
     expect(snapshot.combos.length).toBe(2);
-    const applied = await adapter.applyPlan({
+    const synthPlan = {
       id: 'synth-rehearsal-undo',
       target: '9router',
       timestamp: new Date().toISOString(),
@@ -248,7 +254,7 @@ describe('RS-WAVE2 E2E rehearsal (isolated temp SQLite DB)', () => {
         {
           id: 'routersync-synth-check',
           name: 'Synth Check',
-          strategy: 'fallback',
+          strategy: 'fallback' as const,
           models: ['oc/big-pickle'],
           managed: true,
         },
@@ -256,10 +262,19 @@ describe('RS-WAVE2 E2E rehearsal (isolated temp SQLite DB)', () => {
       modifications: [],
       deletions: [],
       reasons: {},
-    });
+    };
+    const applied = await adapter.applyPlan(
+      synthPlan,
+      sandboxRouterPlanAudit({ dbPath, routerName: '9router', plan: synthPlan, stateDir: dir })
+    );
     expect(applied.success).toBe(true);
     expect((await adapter.readCombos()).length).toBe(3);
-    expect(await adapter.rollback(snapshot)).toBe(true);
+    expect(
+      await adapter.rollback(
+        snapshot,
+        sandboxRouterRollbackAudit({ dbPath, routerName: '9router', snapshot, stateDir: dir })
+      )
+    ).toBe(true);
     const restored = await adapter.readCombos();
     expect(restored.length).toBe(2);
     for (const c of restored) {
@@ -343,7 +358,7 @@ describe('RS-WAVE2 E2E rehearsal (isolated temp SQLite DB)', () => {
       const adapter = new NineRouterAdapter({ dbPath: rehearsalDb, isolated: true, stateDir: dir });
       const snapshot = await adapter.createSnapshot();
       expect(snapshot.combos.length).toBe(2);
-      const applied = await adapter.applyPlan({
+      const undoPlan = {
         id: 'rehearsal-undo',
         target: '9router',
         timestamp: new Date().toISOString(),
@@ -351,7 +366,7 @@ describe('RS-WAVE2 E2E rehearsal (isolated temp SQLite DB)', () => {
           {
             id: 'routersync-rehearsal-undo',
             name: 'Rehearsal Undo',
-            strategy: 'fallback',
+            strategy: 'fallback' as const,
             models: ['oc/big-pickle'],
             managed: true,
           },
@@ -359,10 +374,29 @@ describe('RS-WAVE2 E2E rehearsal (isolated temp SQLite DB)', () => {
         modifications: [],
         deletions: [],
         reasons: {},
-      });
+      };
+      const applied = await adapter.applyPlan(
+        undoPlan,
+        sandboxRouterPlanAudit({
+          dbPath: rehearsalDb,
+          routerName: '9router',
+          plan: undoPlan,
+          stateDir: dir,
+        })
+      );
       expect(applied.success).toBe(true);
       expect((await adapter.readCombos()).length).toBe(3);
-      expect(await adapter.rollback(snapshot)).toBe(true);
+      expect(
+        await adapter.rollback(
+          snapshot,
+          sandboxRouterRollbackAudit({
+            dbPath: rehearsalDb,
+            routerName: '9router',
+            snapshot,
+            stateDir: dir,
+          })
+        )
+      ).toBe(true);
       const restored = await adapter.readCombos();
       expect(restored.length).toBe(2);
       for (const c of restored) {

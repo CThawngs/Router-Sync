@@ -19,19 +19,21 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { NINEROUTER_SCHEMA } from '@routersync/adapter-9router';
-import { OMNIROUTE_SCHEMA } from '@routersync/adapter-omniroute';
+import { OMNIROUTE_SCHEMA, OmniRouteAdapter } from '@routersync/adapter-omniroute';
+import type { ComboDefinition, Plan, Snapshot, WriteAuditContext } from '@routersync/adapter-sdk';
 import { fingerprintDb, type Opener as FenceOpener } from '@routersync/daemon';
 
 export type RouterName = '9router' | 'omniroute';
+export type { WriteAuditContext };
 
 import {
   assertFingerprint,
   assertWritePathAllowed,
-  appendApplyReceipt,
-  completeApplyReceipt,
   consumeLiveWriteToken,
+  executeGuardedRouterWriteSync,
   grantLiveWriteToken,
-  isLiveWriteTokenGranted,
+  issueInteractiveApprovalToken,
+  issueSandboxTestApprovalToken,
   liveRouterDirs,
   locateRouterDb,
   openBetterSqlite3,
@@ -50,21 +52,8 @@ export {
   revokeLiveWriteToken,
 };
 
-/**
- * RS-FIELD-07: audit context for a router write. Required - a writer with no
- * context refuses to run (fail closed), so no write can reach the DB without a
- * receipt that names the operation and the plan it came from.
- */
-export interface WriteAuditContext {
-  operation: 'rank-apply' | 'sync-removal' | 'undo-restore';
-  planHash: string;
-  backupPath?: string | undefined;
-  /** Content-fence digest sampled by the caller before the write started. */
-  fenceBeforeDigest?: string | undefined;
-}
-
 /** Build identifier taken from the CLI package manifest so it never drifts. */
-function buildIdentifier(): string {
+export function cliBuildIdentifier(): string {
   try {
     const manifest = new URL('../../../package.json', import.meta.url);
     const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8')) as { version?: string };
@@ -74,65 +63,40 @@ function buildIdentifier(): string {
   }
 }
 
-/** Fail closed: a writer called without a usable context must not open the DB. */
-function requireAuditContext(audit: WriteAuditContext | undefined, fn: string): WriteAuditContext {
-  if (
-    !audit ||
-    typeof audit.operation !== 'string' ||
-    audit.operation.trim() === '' ||
-    typeof audit.planHash !== 'string' ||
-    audit.planHash.trim() === ''
-  ) {
-    throw new Error(
-      `WRITE-GUARD: ${fn} refused - missing WriteAuditContext (operation and planHash are required).`
-    );
-  }
-  return audit;
-}
-
 /**
- * P0-1 section 5: append one intent receipt per combo BEFORE the DB handle is
- * opened. If the ledger cannot be written, appendApplyReceipt throws and the
- * write never starts.
+ * Mints a single-use `ApprovalToken` after human CLI confirmation:
+ *  - Real interactive terminal (`stdin.isTTY && stdout.isTTY`): issues an `'interactive-tty'` token.
+ *  - Automated test / `os.tmpdir()` rehearsal: issues a sandbox-locked token that hard-refuses
+ *    any `stateDir` or `targetPath` outside `os.tmpdir()`.
  */
-function openIntentReceipts(
-  router: RouterName,
-  names: string[],
-  audit: WriteAuditContext
-): string[] {
-  const appliedAt = new Date().toISOString();
-  const build = buildIdentifier();
-  const sourceOrigin: 'verified' | 'unverified' = isLiveWriteTokenGranted()
-    ? 'verified'
-    : 'unverified';
-  const authorizedVia = process.stdin.isTTY ? 'interactive-tty' : 'non-interactive';
-  return names.map(
-    (name) =>
-      appendApplyReceipt(undefined, {
-        target: `router:${router}/${name}`,
-        planHash: audit.planHash,
-        appliedAt,
-        appliedAtLevel: 'propose',
-        authorizedVia,
-        success: false,
-        readBackVerified: false,
-        readBackLevel: 'db-only',
-        rolledBack: false,
-        snapshotOrBackupRef: audit.backupPath ?? '',
-        build,
-        operation: audit.operation,
-        source: 'routersync-cli',
-        sourceOrigin,
-        ...(audit.fenceBeforeDigest ? { preDigest: audit.fenceBeforeDigest } : {}),
-      }).receiptId
-  );
+export function mintCliHumanConfirmedToken(params: {
+  stateDir: string;
+  targetPaths: readonly string[];
+  planHash: string;
+  targets: readonly string[];
+  verifiedOrigin?: boolean | undefined;
+}): string {
+  if (process.stdin.isTTY === true && process.stdout.isTTY === true) {
+    return issueInteractiveApprovalToken({
+      stateDir: params.stateDir,
+      planHash: params.planHash,
+      targets: params.targets,
+    }).token;
+  }
+  return issueSandboxTestApprovalToken({
+    stateDir: params.stateDir,
+    targetPaths: params.targetPaths,
+    planHash: params.planHash,
+    targets: params.targets,
+    verifiedOrigin: params.verifiedOrigin,
+  }).token;
 }
 
-/** Complete every intent receipt after the write. A failure here is loud, not swallowed. */
 /**
  * Read-back verification: re-read affected combos after write and compare counts
  * with the expected after-state. Returns true only when every expected combo
- * is present with the exact expected model count. */
+ * is present with the exact expected model count.
+ */
 function verifyReadBack(router: RouterName, expectedCounts: Record<string, number>): boolean {
   const actual = readComboModels(router);
   for (const [name, expectedCount] of Object.entries(expectedCounts)) {
@@ -140,26 +104,6 @@ function verifyReadBack(router: RouterName, expectedCounts: Record<string, numbe
     if (!actualModels || actualModels.length !== expectedCount) return false;
   }
   return true;
-}
-
-/**
- * Complete every intent receipt after the write. A failure here is loud, not swallowed. */
-function completeIntentReceipts(receiptIds: string[], success: boolean, readBackVerified: boolean, readBackLevel: string): void {
-  for (const receiptId of receiptIds) {
-    try {
-      completeApplyReceipt(undefined, receiptId, {
-        success,
-        readBackVerified,
-        readBackLevel,
-      });
-    } catch (completeErr) {
-      const msg = `Failed to complete intent receipt ${receiptId}: ${
-        completeErr instanceof Error ? completeErr.message : String(completeErr)
-      }`;
-      console.error(msg);
-      throw new Error(msg);
-    }
-  }
 }
 
 /**
@@ -225,14 +169,15 @@ function stamp(now: Date = new Date()): string {
   return now.toISOString().replace(/[:.]/g, '-');
 }
 
-/** Online SQLite backup + integrity check, outside the router directory. */
-export function backupRouterDb(router: RouterName): RouterBackup {
-  const source = locateRouterDb(router);
-  const dir = backupsDir();
-  fs.mkdirSync(dir, { recursive: true });
-  const dest = path.join(dir, `${router}-${stamp()}.sqlite`);
+export function backupSqliteDbAtPath(
+  sourcePath: string,
+  targetDir: string,
+  prefix: string
+): RouterBackup {
+  fs.mkdirSync(targetDir, { recursive: true });
+  const dest = path.join(targetDir, `${prefix}-${stamp()}.sqlite`);
 
-  const db = openBetterSqlite3(source, { readOnly: true, busyTimeoutMs: 5000 });
+  const db = openBetterSqlite3(sourcePath, { readOnly: true, busyTimeoutMs: 5000 });
   try {
     db.backup(dest);
   } finally {
@@ -251,13 +196,18 @@ export function backupRouterDb(router: RouterName): RouterBackup {
   return { path: dest, integrity, bytes: fs.statSync(dest).size };
 }
 
+/** Online SQLite backup + integrity check, outside the router directory. */
+export function backupRouterDb(router: RouterName): RouterBackup {
+  return backupSqliteDbAtPath(locateRouterDb(router), backupsDir(), router);
+}
+
 /**
  * Content fence: digest over every table EXCEPT combos + hot write-heavy
  * tables (excluded so live traffic doesn't mask real changes).
  */
 const HOT_TABLES = new Set(['usageHistory','requestDetails','call_logs','usage_history','usageDaily','request_details','provider_quota_state','quota_snapshots','combo_adaptation_state']);
-export function tableFence(router: RouterName): { digest: string; tables: number } {
-  const db = openBetterSqlite3(locateRouterDb(router), { readOnly: true, busyTimeoutMs: 5000 });
+export function tableFenceAtPath(dbPath: string): { digest: string; tables: number } {
+  const db = openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 5000 });
   try {
     const rows = db.prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
@@ -279,6 +229,10 @@ export function tableFence(router: RouterName): { digest: string; tables: number
   } finally {
     db.close();
   }
+}
+
+export function tableFence(router: RouterName): { digest: string; tables: number } {
+  return tableFenceAtPath(locateRouterDb(router));
 }
 
 /**
@@ -458,84 +412,79 @@ export function applyStepRemovals(
 ): ApplyOutcome {
   const outcome: ApplyOutcome = { written: [], before: {}, after: {}, errors: [] };
   if (changes.length === 0) return outcome;
-  // --- P0-1 section 5: intent receipt, one per combo, BEFORE the DB is opened ---
-  const auditCtx = requireAuditContext(audit, 'writer');
+  const dbPath = locateRouterDb(router);
+  const targets = changes.map((c) => `router:${router}/${c.name}`);
 
-  assertWritePathAllowed(locateRouterDb(router));
-  const intentReceiptIds = openIntentReceipts(
-    router,
-    changes.map((c) => c.name),
-    auditCtx
-  );
+  executeGuardedRouterWriteSync({
+    fnName: `applyStepRemovals(${router})`,
+    dbPath,
+    audit,
+    targets,
+    mutate: (db, now) => {
+      assertFingerprint(db, router === '9router' ? NINEROUTER_SCHEMA : OMNIROUTE_SCHEMA);
 
-  const db = openBetterSqlite3(locateRouterDb(router), {
-    busyTimeoutMs: 5000,
-    allowLiveDbWrite: true,
-  });
-  const now = new Date().toISOString();
+      db.transaction(() => {
+        for (const change of changes) {
+          const removeSet = new Set(change.remove);
 
-  try {
-    assertFingerprint(db, router === '9router' ? NINEROUTER_SCHEMA : OMNIROUTE_SCHEMA);
-
-    db.transaction(() => {
-      for (const change of changes) {
-        const removeSet = new Set(change.remove);
-
-        if (router === '9router') {
-          const row = db
-            .prepare('SELECT id, name, models FROM combos WHERE id = ? AND name = ?')
-            .get(change.id, change.name) as Record<string, unknown> | undefined;
-          if (!row) {
-            outcome.errors.push(`no-match id=${change.id} name=${change.name}`);
-            continue;
+          if (router === '9router') {
+            const row = db
+              .prepare('SELECT id, name, models FROM combos WHERE id = ? AND name = ?')
+              .get(change.id, change.name) as Record<string, unknown> | undefined;
+            if (!row) {
+              outcome.errors.push(`no-match id=${change.id} name=${change.name}`);
+              continue;
+            }
+            const models = JSON.parse(String(row['models'] ?? '[]')) as string[];
+            const kept = models.filter((m) => !removeSet.has(m));
+            outcome.before[change.name] = models.length;
+            outcome.after[change.name] = kept.length;
+            db.prepare('UPDATE combos SET models = ?, updatedAt = ? WHERE id = ? AND name = ?').run(
+              JSON.stringify(kept),
+              now,
+              change.id,
+              change.name
+            );
+          } else {
+            const row = db
+              .prepare('SELECT id, name, data FROM combos WHERE id = ? AND name = ?')
+              .get(change.id, change.name) as Record<string, unknown> | undefined;
+            if (!row) {
+              outcome.errors.push(`no-match id=${change.id} name=${change.name}`);
+              continue;
+            }
+            const data = JSON.parse(String(row['data'] ?? '{}')) as Record<string, unknown>;
+            const raw = Array.isArray(data['models']) ? data['models'] : [];
+            const stepOf = (m: unknown): string | undefined =>
+              typeof m === 'string' ? m : (m as { model?: string })?.model;
+            const kept = raw.filter((m) => {
+              const step = stepOf(m);
+              return step === undefined || !removeSet.has(step);
+            });
+            outcome.before[change.name] = raw.length;
+            outcome.after[change.name] = kept.length;
+            data['name'] = change.name;
+            data['models'] = kept;
+            db.prepare('UPDATE combos SET data = ?, updated_at = ? WHERE id = ? AND name = ?').run(
+              JSON.stringify(data),
+              now,
+              change.id,
+              change.name
+            );
           }
-          const models = JSON.parse(String(row['models'] ?? '[]')) as string[];
-          const kept = models.filter((m) => !removeSet.has(m));
-          outcome.before[change.name] = models.length;
-          outcome.after[change.name] = kept.length;
-          db.prepare('UPDATE combos SET models = ?, updatedAt = ? WHERE id = ? AND name = ?').run(
-            JSON.stringify(kept),
-            now,
-            change.id,
-            change.name
-          );
-        } else {
-          const row = db
-            .prepare('SELECT id, name, data FROM combos WHERE id = ? AND name = ?')
-            .get(change.id, change.name) as Record<string, unknown> | undefined;
-          if (!row) {
-            outcome.errors.push(`no-match id=${change.id} name=${change.name}`);
-            continue;
-          }
-          const data = JSON.parse(String(row['data'] ?? '{}')) as Record<string, unknown>;
-          const raw = Array.isArray(data['models']) ? data['models'] : [];
-          const stepOf = (m: unknown): string | undefined =>
-            typeof m === 'string' ? m : (m as { model?: string })?.model;
-          const kept = raw.filter((m) => {
-            const step = stepOf(m);
-            return step === undefined || !removeSet.has(step);
-          });
-          outcome.before[change.name] = raw.length;
-          outcome.after[change.name] = kept.length;
-          data['name'] = change.name;
-          data['models'] = kept;
-          db.prepare('UPDATE combos SET data = ?, updated_at = ? WHERE id = ? AND name = ?').run(
-            JSON.stringify(data),
-            now,
-            change.id,
-            change.name
-          );
+          outcome.written.push(change);
         }
-        outcome.written.push(change);
-      }
-    });
-  } finally {
-    db.close();
-  }
-
-  // --- Hoàn tất biên nhận sau ghi (P0-1 §5) ---
-  const readBackVerified = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
-  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0, readBackVerified, readBackVerified ? 'db-real' : 'db-only');
+      });
+    },
+    verifyAfterClose: () => {
+      const readBackVerified = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
+      return {
+        success: outcome.errors.length === 0,
+        readBackVerified,
+        readBackLevel: readBackVerified ? 'db-real' : 'db-only',
+      };
+    },
+  });
 
   return outcome;
 }
@@ -551,90 +500,85 @@ export function applyStepReordering(
 ): ReorderOutcome {
   const outcome: ReorderOutcome = { written: [], before: {}, after: {}, errors: [] };
   if (changes.length === 0) return outcome;
-  // --- P0-1 section 5: intent receipt, one per combo, BEFORE the DB is opened ---
-  const auditCtx = requireAuditContext(audit, 'writer');
+  const dbPath = locateRouterDb(router);
+  const targets = changes.map((c) => `router:${router}/${c.name}`);
 
-  assertWritePathAllowed(locateRouterDb(router));
-  const intentReceiptIds = openIntentReceipts(
-    router,
-    changes.map((c) => c.name),
-    auditCtx
-  );
+  executeGuardedRouterWriteSync({
+    fnName: `applyStepReordering(${router})`,
+    dbPath,
+    audit,
+    targets,
+    mutate: (db, now) => {
+      assertFingerprint(db, router === '9router' ? NINEROUTER_SCHEMA : OMNIROUTE_SCHEMA);
 
-  const db = openBetterSqlite3(locateRouterDb(router), {
-    busyTimeoutMs: 5000,
-    allowLiveDbWrite: true,
-  });
-  const now = new Date().toISOString();
+      db.transaction(() => {
+        for (const change of changes) {
+          if (router === '9router') {
+            const row = db
+              .prepare('SELECT id, name, models FROM combos WHERE id = ? AND name = ?')
+              .get(change.id, change.name) as Record<string, unknown> | undefined;
+            if (!row) {
+              outcome.errors.push(`no-match id=${change.id} name=${change.name}`);
+              continue;
+            }
+            const current = JSON.parse(String(row['models'] ?? '[]')) as string[];
+            outcome.before[change.name] = current.length;
+            outcome.after[change.name] = change.orderedModelIds.length;
 
-  try {
-    assertFingerprint(db, router === '9router' ? NINEROUTER_SCHEMA : OMNIROUTE_SCHEMA);
+            db.prepare('UPDATE combos SET models = ?, updatedAt = ? WHERE id = ? AND name = ?').run(
+              JSON.stringify(change.orderedModelIds),
+              now,
+              change.id,
+              change.name
+            );
+          } else {
+            const row = db
+              .prepare('SELECT id, name, data FROM combos WHERE id = ? AND name = ?')
+              .get(change.id, change.name) as Record<string, unknown> | undefined;
+            if (!row) {
+              outcome.errors.push(`no-match id=${change.id} name=${change.name}`);
+              continue;
+            }
+            const data = JSON.parse(String(row['data'] ?? '{}')) as Record<string, unknown>;
+            const raw = Array.isArray(data['models']) ? data['models'] : [];
+            const stepOf = (m: unknown): string | undefined =>
+              typeof m === 'string' ? m : (m as { model?: string })?.model;
 
-    db.transaction(() => {
-      for (const change of changes) {
-        if (router === '9router') {
-          const row = db
-            .prepare('SELECT id, name, models FROM combos WHERE id = ? AND name = ?')
-            .get(change.id, change.name) as Record<string, unknown> | undefined;
-          if (!row) {
-            outcome.errors.push(`no-match id=${change.id} name=${change.name}`);
-            continue;
+            const objMap = new Map<string, unknown>();
+            for (const m of raw) {
+              const step = stepOf(m);
+              if (step) objMap.set(step, m);
+            }
+
+            const reordered = change.orderedModelIds
+              .map((id) => objMap.get(id) ?? id)
+              .filter((m) => m !== undefined);
+
+            outcome.before[change.name] = raw.length;
+            outcome.after[change.name] = reordered.length;
+            data['name'] = change.name;
+            data['models'] = reordered;
+
+            db.prepare('UPDATE combos SET data = ?, updated_at = ? WHERE id = ? AND name = ?').run(
+              JSON.stringify(data),
+              now,
+              change.id,
+              change.name
+            );
           }
-          const current = JSON.parse(String(row['models'] ?? '[]')) as string[];
-          outcome.before[change.name] = current.length;
-          outcome.after[change.name] = change.orderedModelIds.length;
-
-          db.prepare('UPDATE combos SET models = ?, updatedAt = ? WHERE id = ? AND name = ?').run(
-            JSON.stringify(change.orderedModelIds),
-            now,
-            change.id,
-            change.name
-          );
-        } else {
-          const row = db
-            .prepare('SELECT id, name, data FROM combos WHERE id = ? AND name = ?')
-            .get(change.id, change.name) as Record<string, unknown> | undefined;
-          if (!row) {
-            outcome.errors.push(`no-match id=${change.id} name=${change.name}`);
-            continue;
-          }
-          const data = JSON.parse(String(row['data'] ?? '{}')) as Record<string, unknown>;
-          const raw = Array.isArray(data['models']) ? data['models'] : [];
-          const stepOf = (m: unknown): string | undefined =>
-            typeof m === 'string' ? m : (m as { model?: string })?.model;
-
-          const objMap = new Map<string, unknown>();
-          for (const m of raw) {
-            const step = stepOf(m);
-            if (step) objMap.set(step, m);
-          }
-
-          const reordered = change.orderedModelIds
-            .map((id) => objMap.get(id) ?? id)
-            .filter((m) => m !== undefined);
-
-          outcome.before[change.name] = raw.length;
-          outcome.after[change.name] = reordered.length;
-          data['name'] = change.name;
-          data['models'] = reordered;
-
-          db.prepare('UPDATE combos SET data = ?, updated_at = ? WHERE id = ? AND name = ?').run(
-            JSON.stringify(data),
-            now,
-            change.id,
-            change.name
-          );
+          outcome.written.push(change);
         }
-        outcome.written.push(change);
-      }
-    });
-  } finally {
-    db.close();
-  }
-
-  // --- Hoàn tất biên nhận sau ghi (P0-1 §5) ---
-  const readBackVerified = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
-  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0, readBackVerified, readBackVerified ? 'db-real' : 'db-only');
+      });
+    },
+    verifyAfterClose: () => {
+      const readBackVerified = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
+      return {
+        success: outcome.errors.length === 0,
+        readBackVerified,
+        readBackLevel: readBackVerified ? 'db-real' : 'db-only',
+      };
+    },
+  });
 
   return outcome;
 }
@@ -649,8 +593,7 @@ export function restoreCombosFromBackup(
   audit: WriteAuditContext
 ): ApplyOutcome {
   const outcome: ApplyOutcome = { written: [], before: {}, after: {}, errors: [] };
-  const auditCtx = requireAuditContext(audit, 'restoreCombosFromBackup');
-  assertWritePathAllowed(locateRouterDb(router));
+  const dbPath = locateRouterDb(router);
 
   const backup = openBetterSqlite3(backupPath, { readOnly: true, busyTimeoutMs: 5000 });
   let saved: Map<string, { id: string; models: string[]; data?: string }>;
@@ -688,64 +631,67 @@ export function restoreCombosFromBackup(
     backup.close();
   }
 
-  // --- P0-1 section 5: intent receipt, one per combo, BEFORE the target DB is opened ---
-  const intentReceiptIds = openIntentReceipts(router, [...saved.keys()], auditCtx);
+  const targets =
+    saved.size > 0 ? [...saved.keys()].map((name) => `router:${router}/${name}`) : [`router:${router}`];
 
-  const db = openBetterSqlite3(locateRouterDb(router), {
-    busyTimeoutMs: 5000,
-    allowLiveDbWrite: true,
-  });
-  const now = new Date().toISOString();
-  try {
-    assertFingerprint(db, router === '9router' ? NINEROUTER_SCHEMA : OMNIROUTE_SCHEMA);
-    db.transaction(() => {
-      for (const [name, entry] of saved) {
-        if (router === '9router') {
-          const row = db
-            .prepare('SELECT id, name, models FROM combos WHERE id = ? AND name = ?')
-            .get(entry.id, name) as Record<string, unknown> | undefined;
-          if (!row) {
-            outcome.errors.push(`no-match name=${name}`);
-            continue;
+  executeGuardedRouterWriteSync({
+    fnName: `restoreCombosFromBackup(${router})`,
+    dbPath,
+    audit: audit ? { ...audit, backupPath: audit.backupPath ?? backupPath } : audit,
+    targets,
+    mutate: (db, now) => {
+      assertFingerprint(db, router === '9router' ? NINEROUTER_SCHEMA : OMNIROUTE_SCHEMA);
+      db.transaction(() => {
+        for (const [name, entry] of saved) {
+          if (router === '9router') {
+            const row = db
+              .prepare('SELECT id, name, models FROM combos WHERE id = ? AND name = ?')
+              .get(entry.id, name) as Record<string, unknown> | undefined;
+            if (!row) {
+              outcome.errors.push(`no-match name=${name}`);
+              continue;
+            }
+            const current = JSON.parse(String(row['models'] ?? '[]')) as string[];
+            outcome.before[name] = current.length;
+            outcome.after[name] = entry.models.length;
+            db.prepare('UPDATE combos SET models = ?, updatedAt = ? WHERE id = ? AND name = ?').run(
+              JSON.stringify(entry.models),
+              now,
+              entry.id,
+              name
+            );
+          } else {
+            const row = db
+              .prepare('SELECT id, name, data FROM combos WHERE id = ? AND name = ?')
+              .get(entry.id, name) as Record<string, unknown> | undefined;
+            if (!row) {
+              outcome.errors.push(`no-match name=${name}`);
+              continue;
+            }
+            const currentData = JSON.parse(String(row['data'] ?? '{}')) as { models?: unknown };
+            const currentModels = Array.isArray(currentData.models) ? currentData.models : [];
+            outcome.before[name] = currentModels.length;
+            outcome.after[name] = entry.models.length;
+            db.prepare('UPDATE combos SET data = ?, updated_at = ? WHERE id = ? AND name = ?').run(
+              entry.data ?? JSON.stringify({ models: entry.models }),
+              now,
+              entry.id,
+              name
+            );
           }
-          const current = JSON.parse(String(row['models'] ?? '[]')) as string[];
-          outcome.before[name] = current.length;
-          outcome.after[name] = entry.models.length;
-          db.prepare('UPDATE combos SET models = ?, updatedAt = ? WHERE id = ? AND name = ?').run(
-            JSON.stringify(entry.models),
-            now,
-            entry.id,
-            name
-          );
-        } else {
-          const row = db
-            .prepare('SELECT id, name, data FROM combos WHERE id = ? AND name = ?')
-            .get(entry.id, name) as Record<string, unknown> | undefined;
-          if (!row) {
-            outcome.errors.push(`no-match name=${name}`);
-            continue;
-          }
-          const currentData = JSON.parse(String(row['data'] ?? '{}')) as { models?: unknown };
-          const currentModels = Array.isArray(currentData.models) ? currentData.models : [];
-          outcome.before[name] = currentModels.length;
-          outcome.after[name] = entry.models.length;
-          db.prepare('UPDATE combos SET data = ?, updated_at = ? WHERE id = ? AND name = ?').run(
-            entry.data ?? JSON.stringify({ models: entry.models }),
-            now,
-            entry.id,
-            name
-          );
+          outcome.written.push({ id: entry.id, name, remove: [] });
         }
-        outcome.written.push({ id: entry.id, name, remove: [] });
-      }
-    });
-  } finally {
-    db.close();
-  }
-
-  // --- Hoàn tất biên nhận sau ghi (P0-1 §5) ---
-  const readBackVerified = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
-  completeIntentReceipts(intentReceiptIds, outcome.errors.length === 0, readBackVerified, readBackVerified ? 'db-real' : 'db-only');
+      });
+    },
+    verifyAfterClose: () => {
+      const readBackVerified = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
+      return {
+        success: outcome.errors.length === 0,
+        readBackVerified,
+        readBackLevel: readBackVerified ? 'db-real' : 'db-only',
+      };
+    },
+  });
 
   return outcome;
 }
@@ -821,4 +767,208 @@ export function listBackups(router: RouterName): BackupFile[] {
 
 export function backupsDirectory(): string {
   return backupsDir();
+}
+
+export interface OmniRouteNameBackfillComboSummary {
+  id: string;
+  name: string;
+  stepsBefore: number;
+  stepsAfter: number;
+  keysBefore: string[];
+  keysAfter: string[];
+}
+
+export interface OmniRouteNameBackfillOptions {
+  dbPath?: string | undefined;
+  stateDir?: string | undefined;
+  backupsDir?: string | undefined;
+  /** Default `false` (strictly read-only `--dry-run`). */
+  write?: boolean | undefined;
+  /** Set `true` only when rehearsing on an isolated copy inside `os.tmpdir()`. */
+  sandboxRehearsal?: boolean | undefined;
+  approvalToken?: string | undefined;
+}
+
+export interface OmniRouteNameBackfillResult {
+  mode: 'dry-run' | 'write';
+  dbPath: string;
+  planHash: string;
+  plan: Plan;
+  combos: OmniRouteNameBackfillComboSummary[];
+  backupPath?: string | undefined;
+  backupIntegrity?: string | undefined;
+  fenceBefore?: string | undefined;
+  fenceAfter?: string | undefined;
+  receiptIds?: string[] | undefined;
+  snapshot?: Snapshot | undefined;
+}
+
+/**
+ * C73 §2.9 Stage 1 OmniRoute `data.name` Backfill Preparation & Execution.
+ *
+ * - Default (`write !== true`): strictly read-only (`openBetterSqlite3(..., { readOnly: true })`).
+ *   Computes deterministic `planHash` and per-combo step/key summary with `0` bytes mutated.
+ * - `write === true`: creates online SQLite backup (`PRAGMA integrity_check === 'ok'`),
+ *   records `tableFence` before/after, mints or consumes a single-use `ApprovalToken`,
+ *   and executes exclusively through the unified gated `OmniRouteAdapter.applyPlan(plan, audit)`.
+ */
+export async function runOmniRouteNameBackfill(
+  options: OmniRouteNameBackfillOptions = {}
+): Promise<OmniRouteNameBackfillResult> {
+  const dbPath = path.resolve(options.dbPath ?? locateRouterDb('omniroute'));
+  const adapter = new OmniRouteAdapter({ dbPath, isolated: true });
+
+  const roDb = openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 5000 });
+  let rawRows: Array<{ id: string; name: string; data: string }> = [];
+  try {
+    assertFingerprint(roDb, OMNIROUTE_SCHEMA);
+    rawRows = roDb
+      .prepare('SELECT id, name, data FROM combos ORDER BY sort_order ASC, name ASC')
+      .all() as Array<{ id: string; name: string; data: string }>;
+  } finally {
+    roDb.close();
+  }
+
+  const parsedCombos = await adapter.readCombos();
+  const comboById = new Map<string, ComboDefinition>();
+  for (const c of parsedCombos) {
+    if (c.id) comboById.set(c.id, c);
+    comboById.set(c.name, c);
+  }
+
+  const summaries: OmniRouteNameBackfillComboSummary[] = [];
+  const modifications: ComboDefinition[] = [];
+  const reasons: Record<string, string> = {};
+
+  for (const row of rawRows) {
+    const parsedData = JSON.parse(String(row.data ?? '{}')) as Record<string, unknown>;
+    const keysBefore = Object.keys(parsedData).sort();
+    const rawModels = Array.isArray(parsedData['models']) ? parsedData['models'] : [];
+    const needsBackfill = parsedData['name'] !== row.name;
+    if (!needsBackfill) continue;
+
+    const def = comboById.get(row.id) ?? comboById.get(row.name);
+    if (!def) {
+      throw new Error(`Unable to map OmniRoute combo row id=${row.id} name=${row.name}`);
+    }
+
+    const keysAfter = [...new Set([...keysBefore, 'name'])].sort();
+    summaries.push({
+      id: row.id,
+      name: row.name,
+      stepsBefore: rawModels.length,
+      stepsAfter: def.models.length,
+      keysBefore,
+      keysAfter,
+    });
+    modifications.push(def);
+    reasons[row.id] = 'backfill missing data.name key without changing steps or strategy';
+  }
+
+  const canonicalDigestPayload = summaries.map((s) => ({
+    id: s.id,
+    name: s.name,
+    stepsBefore: s.stepsBefore,
+    stepsAfter: s.stepsAfter,
+    keysBefore: s.keysBefore,
+    keysAfter: s.keysAfter,
+  }));
+  const planHash = createHash('sha256')
+    .update(JSON.stringify({ op: 'omniroute-name-backfill-v1', combos: canonicalDigestPayload }))
+    .digest('hex');
+
+  const plan: Plan = {
+    id: planHash,
+    target: 'omniroute',
+    timestamp: '2026-12-04T00:00:00.000Z',
+    additions: [],
+    modifications,
+    deletions: [],
+    reasons,
+  };
+
+  if (options.write !== true) {
+    return {
+      mode: 'dry-run',
+      dbPath,
+      planHash,
+      plan,
+      combos: summaries,
+    };
+  }
+
+  const effectiveStateDir = path.resolve(
+    options.stateDir ?? process.env['ROUTERSYNC_STATE_DIR'] ?? path.join(os.homedir(), '.routersync')
+  );
+  const effectiveBackupsDir = path.resolve(options.backupsDir ?? backupsDir());
+
+  const backup = backupSqliteDbAtPath(dbPath, effectiveBackupsDir, 'omniroute');
+  if (backup.integrity !== 'ok') {
+    throw new Error(`Refusing OmniRoute backfill: backup integrity_check returned '${backup.integrity}'.`);
+  }
+
+  const fenceBefore = tableFenceAtPath(dbPath).digest;
+  const snapshot = await adapter.createSnapshot();
+  snapshot.metadata = {
+    ...(snapshot.metadata ?? {}),
+    touchedComboIds: modifications.map((m) => m.id),
+  };
+  const targets =
+    modifications.length > 0
+      ? modifications.map((m) => `router:omniroute/${m.name}`)
+      : ['router:omniroute'];
+
+  const approvalToken =
+    options.approvalToken ??
+    (options.sandboxRehearsal === true
+      ? issueSandboxTestApprovalToken({
+          stateDir: effectiveStateDir,
+          targetPaths: [dbPath],
+          planHash,
+          targets,
+        }).token
+      : issueInteractiveApprovalToken({
+          stateDir: effectiveStateDir,
+          planHash,
+          targets,
+        }).token);
+
+  const audit: WriteAuditContext = {
+    operation: 'omniroute-name-backfill',
+    planHash,
+    source: 'routersync-cli',
+    build: cliBuildIdentifier(),
+    stateDir: effectiveStateDir,
+    approvalToken,
+    backupPath: backup.path,
+    snapshotOrBackupRef: backup.path,
+    fenceBeforeDigest: fenceBefore,
+    targets,
+  };
+
+  const applyRes = await adapter.applyPlan(plan, audit);
+  if (!applyRes.success) {
+    throw new Error(`OmniRoute data.name backfill failed: ${applyRes.error ?? 'unknown error'}`);
+  }
+
+  const fenceAfter = tableFenceAtPath(dbPath).digest;
+  if (fenceBefore !== fenceAfter) {
+    throw new Error(
+      `OmniRoute tableFence mismatch after backfill (before=${fenceBefore}, after=${fenceAfter}).`
+    );
+  }
+
+  return {
+    mode: 'write',
+    dbPath,
+    planHash,
+    plan,
+    combos: summaries,
+    backupPath: backup.path,
+    backupIntegrity: backup.integrity,
+    fenceBefore,
+    fenceAfter,
+    receiptIds: applyRes.receiptIds,
+    snapshot,
+  };
 }

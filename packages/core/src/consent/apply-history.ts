@@ -425,7 +425,7 @@ export type AppendApplyReceiptInput = Omit<ApplyHistoryReceipt, 'receiptId'> & {
 export function appendApplyReceipt(
   explicitStateDir: string | undefined,
   input: AppendApplyReceiptInput,
-  options: { allowSyntheticFixture?: boolean } = {}
+  options: { allowSyntheticFixture?: boolean | undefined } = {}
 ): ApplyHistoryReceipt {
   const stateDir = resolveControlStateDir(explicitStateDir);
   const allowSyntheticFixture = options.allowSyntheticFixture === true &&
@@ -736,11 +736,15 @@ export function completeApplyReceipt(
   updates: Partial<
     Pick<
       ApplyHistoryReceipt,
-      'success' | 'readBackVerified' | 'readBackLevel' | 'postDigest'
+      'success' | 'readBackVerified' | 'readBackLevel' | 'postDigest' | 'preDigest' | 'rolledBack' | 'removedModels'
     >
   > & { snapshotOrBackupRef?: string | undefined },
+  options: { allowSyntheticFixture?: boolean | undefined } = {}
 ): ApplyHistoryReceipt {
   const stateDir = resolveControlStateDir(explicitStateDir);
+  const allowSyntheticFixture =
+    options.allowSyntheticFixture === true &&
+    isPathInsideDir(resolveDeepCanonicalPath(stateDir), resolveDeepCanonicalPath(os.tmpdir()));
   const existing = readApplyHistory(stateDir);
   if (!existing.present) {
     throw new ConsentValidationError(
@@ -762,9 +766,30 @@ export function completeApplyReceipt(
     );
   }
   const receipt = existing.receipts[idx]!;
+  if (updates.removedModels !== undefined) {
+    for (const evidence of updates.removedModels) {
+      if (
+        !isValidRemovedModelEvidence(evidence) ||
+        (evidence.removalPath !== undefined &&
+          (deriveRemovalSettlementMs(evidence, receipt.appliedAt, { allowSyntheticFixture }) === null ||
+            evidence.qualifyingScanCount === undefined))
+      ) {
+        throw new ConsentValidationError(
+          'CONSENT_SCHEMA_INVALID',
+          'Removal settlement evidence has invalid timestamps, duration, or scan count.'
+        );
+      }
+    }
+  }
   const updated: ApplyHistoryReceipt = {
     ...receipt,
-    ...updates,
+    ...(updates.success !== undefined ? { success: updates.success } : {}),
+    ...(updates.readBackVerified !== undefined ? { readBackVerified: updates.readBackVerified } : {}),
+    ...(updates.readBackLevel !== undefined ? { readBackLevel: updates.readBackLevel } : {}),
+    ...(updates.rolledBack !== undefined ? { rolledBack: updates.rolledBack } : {}),
+    ...(updates.preDigest !== undefined ? { preDigest: updates.preDigest } : {}),
+    ...(updates.postDigest !== undefined ? { postDigest: updates.postDigest } : {}),
+    ...(updates.removedModels !== undefined ? { removedModels: updates.removedModels } : {}),
     snapshotOrBackupRef:
       updates.snapshotOrBackupRef ?? receipt.snapshotOrBackupRef,
   };

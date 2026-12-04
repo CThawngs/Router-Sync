@@ -10,11 +10,13 @@
  *  - The successful router is NEVER rolled back when a peer router fails.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { FakeRouter } from '../harness/fake-router.js';
+import { cleanupSandboxAuditDirs, sandboxFakeRouterAudit } from '../harness/sandbox-audit.js';
 import { applyMultiRouterSafe, type Plan, type ComboDefinition } from '@routersync/core';
 
 describe('Acceptance Test AT-4: Multi-Router Parallel Apply & Partial Failure (Condition B1)', () => {
+  afterEach(() => cleanupSandboxAuditDirs());
   it('updates Router A while Router B fails, reporting PARTIAL without rolling back Router A', async () => {
     // 1. Setup initial state for Router A and Router B
     const initialComboA: ComboDefinition = {
@@ -92,8 +94,8 @@ describe('Acceptance Test AT-4: Multi-Router Parallel Apply & Partial Failure (C
     // 3. Execute parallel apply across both independent routers
     const multiResult = await applyMultiRouterSafe(
       [
-        { adapter: routerA, plan: planA },
-        { adapter: routerB, plan: planB },
+        { adapter: routerA, plan: planA, audit: sandboxFakeRouterAudit(routerA.name, planA) },
+        { adapter: routerB, plan: planB, audit: sandboxFakeRouterAudit(routerB.name, planB) },
       ],
       { dryRun: false }
     );
@@ -153,8 +155,8 @@ describe('Acceptance Test AT-4: Multi-Router Parallel Apply & Partial Failure (C
 
     const multiResult = await applyMultiRouterSafe(
       [
-        { adapter: routerA, plan: planA },
-        { adapter: routerB, plan: planB },
+        { adapter: routerA, plan: planA, audit: sandboxFakeRouterAudit(routerA.name, planA) },
+        { adapter: routerB, plan: planB, audit: sandboxFakeRouterAudit(routerB.name, planB) },
       ],
       { dryRun: false }
     );
@@ -208,8 +210,8 @@ describe('Acceptance Test AT-4: Multi-Router Parallel Apply & Partial Failure (C
 
     const multiResult = await applyMultiRouterSafe(
       [
-        { adapter: routerA, plan },
-        { adapter: routerB, plan },
+        { adapter: routerA, plan, audit: sandboxFakeRouterAudit(routerA.name, plan) },
+        { adapter: routerB, plan, audit: sandboxFakeRouterAudit(routerB.name, plan) },
       ],
       { dryRun: false }
     );

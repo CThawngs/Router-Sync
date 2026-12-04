@@ -23,6 +23,7 @@ import { NineRouterAdapter } from '../../packages/adapter-9router/src/index.js';
 import { openBetterSqlite3 } from '../../packages/core/src/index.js';
 import { RouterSyncConfigSchema } from '../../packages/cli/src/config/schema.js';
 import type { Plan } from '@routersync/adapter-sdk';
+import { cleanupSandboxAuditDirs, sandboxRouterPlanAudit } from '../harness/sandbox-audit.js';
 
 const ORIGINAL_ENV = { ...process.env };
 const KEY_VARS = [
@@ -90,7 +91,11 @@ describe('Acceptance Test AT-113: explicit isolation flag replaces isCustomDbPat
       fetchFn: explodingFetch,
     });
 
-    const res = await adapter.applyPlan(makePlan('iso'));
+    const pIso = makePlan('iso');
+    const res = await adapter.applyPlan(
+      pIso,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan: pIso })
+    );
     expect(fetchCalls).toBe(0);
     expect(res.success).toBe(true);
     expect(res.readBackLevel).toBe('db-only (degraded)');
@@ -122,7 +127,12 @@ describe('Acceptance Test AT-113: explicit isolation flag replaces isCustomDbPat
       fetchFn: mockFetch,
     });
 
-    const res = await adapter.applyPlan(makePlan('probe'));
+    const pProbe = makePlan('probe');
+    const res = await adapter.applyPlan(
+      pProbe,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan: pProbe })
+    );
+    cleanupSandboxAuditDirs();
     expect(fetchCalls).toBeGreaterThan(0);
     expect(res.success).toBe(true);
     expect(res.readBackLevel).toBe('existence-only');

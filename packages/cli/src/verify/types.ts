@@ -42,6 +42,7 @@ export interface L3NoticeItem {
   url: string;
   title: string;
   date: string | null;
+  shutdownDate: string | null;
   modelMatches: string[];
   noticeType: 'deprecated' | 'upcoming_deprecation' | 'release' | 'info';
   snippet?: string | undefined;
@@ -77,6 +78,7 @@ export interface ModelVerificationRecord {
     hasNotice: boolean;
     noticeType?: 'deprecated' | 'upcoming_deprecation' | 'release' | 'info' | undefined;
     noticeDate?: string | null | undefined;
+    shutdownDate?: string | null | undefined;
     noticeTitle?: string | undefined;
     url?: string | undefined;
   };

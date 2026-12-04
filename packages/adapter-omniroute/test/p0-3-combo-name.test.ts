@@ -11,6 +11,10 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 const { DatabaseSync } = require('node:sqlite');
 import type { Plan, ComboDefinition } from '@routersync/adapter-sdk';
+import {
+  cleanupSandboxAuditDirs,
+  sandboxRouterPlanAudit,
+} from '../../../test/harness/sandbox-audit.js';
 
 describe('P0-3 OmniRoute comboToPayload name', () => {
   let tmpDbPath: string;
@@ -32,19 +36,26 @@ describe('P0-3 OmniRoute comboToPayload name', () => {
   });
   afterEach(() => {
     if (fs.existsSync(tmpDbPath)) fs.unlinkSync(tmpDbPath);
+    cleanupSandboxAuditDirs();
   });
 
   it('sets payload.name = combo.name in data column after write', async () => {
     const adapter = new OmniRouteAdapter({ dbPath: tmpDbPath, isolated: true });
     const plan: Plan = {
       id: 'plan-p03-1',
+      target: 'omniroute',
+      timestamp: new Date().toISOString(),
       additions: [
         { id: 'c1', name: 'MyComboName', models: ['model-a', 'model-b'], sortOrder: 0, systemMessage: null } as unknown as ComboDefinition,
       ],
       modifications: [],
       deletions: [],
+      reasons: {},
     };
-    const result = await adapter.applyPlan(plan);
+    const result = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: 'omniroute', plan })
+    );
     expect(result.success).toBe(true);
 
     const db = new DatabaseSync(tmpDbPath, { readonly: true });

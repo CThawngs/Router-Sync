@@ -20,6 +20,11 @@ import * as os from 'node:os';
 import { OmniRouteAdapter } from '../../packages/adapter-omniroute/src/index.js';
 import { openBetterSqlite3 } from '../../packages/core/src/index.js';
 import type { Plan } from '../../packages/adapter-sdk/src/index.js';
+import {
+  cleanupSandboxAuditDirs,
+  sandboxRouterPlanAudit,
+  sandboxRouterRollbackAudit,
+} from '../harness/sandbox-audit.js';
 
 const OMNI_DDL = `
 CREATE TABLE IF NOT EXISTS combos (
@@ -97,7 +102,10 @@ describe('Acceptance Test AT-171: OmniRoute Strategy Write-Path Integrity (R29-4
     };
 
     // 5. Apply plan to tmp DB
-    const applyResult = await adapter.applyPlan(plan);
+    const applyResult = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath, routerName: 'omniroute', plan })
+    );
     expect(applyResult.success).toBe(true);
 
     // 6. Inspect DB row: verify strategy was NOT injected
@@ -116,7 +124,11 @@ describe('Acceptance Test AT-171: OmniRoute Strategy Write-Path Integrity (R29-4
     }
 
     // 7. Rollback from snapshot
-    const rollbackSuccess = await adapter.rollback(snapshot);
+    const rollbackSuccess = await adapter.rollback(
+      snapshot,
+      sandboxRouterRollbackAudit({ dbPath, routerName: 'omniroute', snapshot })
+    );
+    cleanupSandboxAuditDirs();
     expect(rollbackSuccess).toBe(true);
 
     // 8. Inspect DB row: verify byte-exact raw data restoration

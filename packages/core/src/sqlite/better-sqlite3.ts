@@ -336,6 +336,19 @@ export function assertNotLiveRouterDb(destPath: string): void {
   }
 }
 
+export const INTERNAL_LIVE_DB_WRITE_CAPABILITY = Symbol('routersync.internal.liveDbWriteCapability');
+
+let activeGuardedWriteDepth = 0;
+
+export function runWithInternalLiveWriteScope<T>(fn: () => T): T {
+  activeGuardedWriteDepth += 1;
+  try {
+    return fn();
+  } finally {
+    activeGuardedWriteDepth -= 1;
+  }
+}
+
 let defaultRestrictDir: string | undefined;
 
 /**
@@ -375,11 +388,20 @@ export const openBetterSqlite3: OpenSqliteDriver = (
   }
 
   // Safety Guard: Direct write access on any live router database is restricted
-  // strictly to adapter transactions passing allowLiveDbWrite: true.
+  // strictly to @routersync/core adapter unified write-gate operations carrying
+  // INTERNAL_LIVE_DB_WRITE_CAPABILITY (or isolated os.tmpdir() test fixture setup).
   if (!options.readOnly && isLiveRouterDb(filePath)) {
-    if (!options.allowLiveDbWrite) {
+    const hasInternalCap =
+      (options as Record<string, unknown>)['_liveWriteCapability'] ===
+        INTERNAL_LIVE_DB_WRITE_CAPABILITY && activeGuardedWriteDepth > 0;
+    const isIsolatedTmpTestFixture =
+      options.allowLiveDbWrite === true &&
+      isTestMode() &&
+      isPathInsideDir(filePath, os.tmpdir()) &&
+      !isInsideLiveDir(realDir(path.resolve(filePath)));
+    if (!hasInternalCap && !isIsolatedTmpTestFixture) {
       throw new Error(
-        `Safety violation: Direct write access to live router database at "${filePath}" is restricted to adapter internal operations (allowLiveDbWrite=true). External scripts and test harnesses must open live DBs in readOnly mode.`
+        `Safety violation: Direct write access to live router database at "${filePath}" is restricted to adapter unified write-gate operations with a verified ApprovalToken. External scripts and test harnesses must open live DBs in readOnly mode.`
       );
     }
   }
@@ -485,6 +507,7 @@ function isTestMode(): boolean {
   return (
     process.env['NODE_ENV'] === 'test' ||
     process.env['VITEST'] === '1' ||
+    process.env['VITEST'] === 'true' ||
     process.env['ROUTERSYNC_TEST_MODE'] === '1'
   );
 }
@@ -536,16 +559,21 @@ export function assertWritePathAllowed(targetPath: string): void {
   const resolved = path.resolve(targetPath);
   const real = realDir(resolved);
   const liveDir = isInsideLiveDir(real);
-  if (!liveDir) return;
+  const isConfiguredOrDefaultLiveDb = isLiveRouterDb(resolved);
+  if (!liveDir && !isConfiguredOrDefaultLiveDb) return;
+  const label = liveDir ?? path.dirname(real);
   if (isTestMode()) {
     throw new Error(
-      `WRITE-GUARD: test mode từ chối ghi vào thư mục router thật (${liveDir}): ${targetPath}`
+      `WRITE-GUARD: test mode từ chối ghi vào thư mục router thật (${label}): ${targetPath}`
     );
+  }
+  if (activeGuardedWriteDepth > 0) {
+    return;
   }
   const token = process.env['ROUTERSYNC_LIVE_WRITE_TOKEN'] ?? liveWriteToken;
   if (!token) {
     throw new Error(
-      `WRITE-GUARD: từ chối ghi DB router thật (${liveDir}): ${targetPath}. Cần token ghi-live do chủ gõ "chay" cấp (grantLiveWriteToken).`
+      `WRITE-GUARD: từ chối ghi DB router thật (${label}): ${targetPath}. Cần token ghi-live do chủ gõ "chay" cấp (grantLiveWriteToken).`
     );
   }
 }

@@ -25,6 +25,7 @@ import { openBetterSqlite3, saveSnapshot } from '../../packages/core/src/index.j
 import { runStatusCommand } from '../../packages/cli/src/commands/status.js';
 import { RouterSyncConfigSchema } from '../../packages/cli/src/config/schema.js';
 import type { Plan } from '@routersync/adapter-sdk';
+import { cleanupSandboxAuditDirs, sandboxRouterPlanAudit } from '../harness/sandbox-audit.js';
 
 const ORIGINAL_ENV = { ...process.env };
 const KEY_VARS = [
@@ -113,6 +114,7 @@ describe('Acceptance Test AT-109: written-pending-reload apply state (Spec §33.
     fs.rmSync(tmpNinePath, { force: true });
     fs.rmSync(tmpConfigDir, { recursive: true, force: true });
     fs.rmSync(tmpStateDir, { recursive: true, force: true });
+    cleanupSandboxAuditDirs();
   });
 
   it('adapter: apply on db-only router returns applyState = written-pending-reload', async () => {
@@ -140,7 +142,10 @@ describe('Acceptance Test AT-109: written-pending-reload apply state (Spec §33.
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan, stateDir: tmpStateDir })
+    );
     expect(res.success).toBe(true);
     expect(res.readBackLevel).toBe('db-only (degraded)');
     // Spec §33.3 / AT-109: NEVER 'verified' when serving path is unconfirmed

@@ -15,6 +15,8 @@
  * `baseUrlPresent` / `keyPresent`, never the URL or the key.
  */
 
+import type { WriteAuditContext } from './types.js';
+
 export type AgentAppFormat = 'json' | 'yaml' | 'toml' | 'sqlite' | 'unknown';
 
 /** Tri-state: true / false / 'UNKNOWN' (tier C — cannot be verified). */
@@ -142,6 +144,7 @@ export interface HarnessApplyResult {
   preSha256: string;
   postSha256: string;
   message: string;
+  receiptId?: string | undefined;
 }
 
 export interface HarnessRollbackResult {
@@ -176,8 +179,8 @@ export interface HarnessWriteAdapter {
   readonly app: string;
   readonly directionAMode: HarnessDirectionAMode;
   plan(options: HarnessPlanOptions): Promise<HarnessModelPlan>;
-  apply(options: HarnessApplyOptions): Promise<HarnessApplyResult>;
-  rollback(options: HarnessRollbackOptions): Promise<HarnessRollbackResult>;
+  apply(options: HarnessApplyOptions, audit: WriteAuditContext): Promise<HarnessApplyResult>;
+  rollback(options: HarnessRollbackOptions, audit: WriteAuditContext): Promise<HarnessRollbackResult>;
 }
 
 /**

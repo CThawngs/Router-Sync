@@ -32,6 +32,7 @@ import {
   type ApplyHistoryReceipt,
 } from '@routersync/core';
 import { reconcileRolledBackRemovalEpisodes } from './apps.js';
+import { cliBuildIdentifier, mintCliHumanConfirmedToken } from '../sync/write.js';
 
 export interface RollbackCommandOptions {
   configPath?: string | undefined;
@@ -203,14 +204,36 @@ export async function runRollbackCommand(options: RollbackCommandOptions): Promi
   const dbPath = resolveRouterDbPath(router, configDir);
   assertControlledWriteSandbox(dbPath, 'router-db');
 
+  const sDir = resolveControlStateDir(options.stateDir);
+  const touched = snapshot.metadata?.['touchedComboIds'];
+  const touchedIds = new Set(Array.isArray(touched) ? touched : []);
+  const touchedRows = snapshot.combos.filter((combo) => touchedIds.has(combo.id));
+  const rbTargets =
+    touchedRows.length > 0
+      ? touchedRows.map((row) => `router:${router.id}/${row.name}`)
+      : [`router:${router.id}`];
+  const rbToken = mintCliHumanConfirmedToken({
+    stateDir: sDir,
+    targetPaths: [dbPath],
+    planHash: snapshot.id,
+    targets: rbTargets,
+    verifiedOrigin: Boolean(isTTY),
+  });
+
   const adapter = createAdapterForRouter(router, options.stateDir);
-  const ok = await adapter.rollback(snapshot);
+  const ok = await adapter.rollback(snapshot, {
+    operation: 'router-rollback',
+    planHash: snapshot.id,
+    source: 'routersync-cli',
+    build: cliBuildIdentifier(),
+    stateDir: sDir,
+    approvalToken: rbToken,
+    routerTargetId: router.id,
+    targets: rbTargets,
+  });
   const rowChecks = new Map<string, { beforeDigest: string; afterDigest: string }>();
 
   if (ok) {
-    const touched = snapshot.metadata?.['touchedComboIds'];
-    const touchedIds = new Set(Array.isArray(touched) ? touched : []);
-    const touchedRows = snapshot.combos.filter((combo) => touchedIds.has(combo.id));
     if (touchedRows.length > 0) {
       const restoredRows = new Map((await adapter.readCombos()).map((combo) => [combo.id, combo]));
       const digest = (row: ComboDefinition | undefined) => {
@@ -237,7 +260,6 @@ export async function runRollbackCommand(options: RollbackCommandOptions): Promi
       }
     }
     const verifyRollback = (receipt: ApplyHistoryReceipt) => rowChecks.get(receipt.target);
-    const sDir = resolveControlStateDir(options.stateDir);
     const beforeHistory = readApplyHistory(sDir);
     const activeBeforeIds = new Set(
       beforeHistory.valid

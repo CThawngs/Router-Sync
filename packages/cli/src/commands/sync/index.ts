@@ -10,6 +10,7 @@ export {
   runSyncCommand,
   runUndoCommand,
   runSyncStatusCommand,
+  runOmniRouteBackfillCliCommand,
   type SyncCommandOptions,
   type UndoCommandOptions,
 } from './sync-cli.js';

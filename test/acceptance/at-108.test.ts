@@ -28,6 +28,11 @@ import { OmniRouteAdapter } from '../../packages/adapter-omniroute/src/index.js'
 import { NineRouterAdapter } from '../../packages/adapter-9router/src/index.js';
 import { openBetterSqlite3, backupAsync, locateRouterDb } from '../../packages/core/src/index.js';
 import type { Plan } from '@routersync/adapter-sdk';
+import {
+  cleanupSandboxAuditDirs,
+  sandboxRouterPlanAudit,
+  sandboxRouterRollbackAudit,
+} from '../harness/sandbox-audit.js';
 
 describe('Acceptance Test AT-108: Logical Row-Level Rollback Safety (Spec §31.9 & §32.4)', () => {
   let tmpDir: string;
@@ -183,7 +188,10 @@ describe('Acceptance Test AT-108: Logical Row-Level Rollback Safety (Spec §31.9
       reasons: {},
     };
 
-    const applyResult = await adapter.applyPlan(plan);
+    const applyResult = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpNineDb, routerName: '9router', plan })
+    );
     expect(applyResult.success).toBe(true);
 
     // Step 3: Concurrently, a "router giả" writes to usageHistory and updates unmanaged user combo
@@ -213,7 +221,10 @@ describe('Acceptance Test AT-108: Logical Row-Level Rollback Safety (Spec §31.9
     fakeRouterDb.close();
 
     // Step 4: RouterSync executes logical rollback to snapshot
-    const rollbackSuccess = await adapter.rollback(snapshot);
+    const rollbackSuccess = await adapter.rollback(
+      snapshot,
+      sandboxRouterRollbackAudit({ dbPath: tmpNineDb, routerName: '9router', snapshot })
+    );
     expect(rollbackSuccess).toBe(true);
 
     // Step 5: Verification of DB state after rollback
@@ -295,7 +306,10 @@ describe('Acceptance Test AT-108: Logical Row-Level Rollback Safety (Spec §31.9
       reasons: {},
     };
 
-    const applyResult = await adapter.applyPlan(plan);
+    const applyResult = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniDb, routerName: 'omniroute', plan })
+    );
     expect(applyResult.success).toBe(true);
 
     // Step 3: Concurrently, a fake router writes to usage_history and unmanaged combo
@@ -307,7 +321,10 @@ describe('Acceptance Test AT-108: Logical Row-Level Rollback Safety (Spec §31.9
     fakeRouterDb.close();
 
     // Step 4: RouterSync executes logical rollback
-    const rollbackSuccess = await adapter.rollback(snapshot);
+    const rollbackSuccess = await adapter.rollback(
+      snapshot,
+      sandboxRouterRollbackAudit({ dbPath: tmpOmniDb, routerName: 'omniroute', snapshot })
+    );
     expect(rollbackSuccess).toBe(true);
 
     // Step 5: Verification
@@ -418,11 +435,18 @@ describe('Acceptance Test AT-108: Logical Row-Level Rollback Safety (Spec §31.9
       deletions: [],
       reasons: {},
     };
-    const applyRes = await adapter.applyPlan(plan);
+    const applyRes = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniDb, routerName: 'omniroute', plan })
+    );
     expect(applyRes.success).toBe(true);
 
     // Step 3: Rollback
-    const rolledBack = await adapter.rollback(snapshot);
+    const rolledBack = await adapter.rollback(
+      snapshot,
+      sandboxRouterRollbackAudit({ dbPath: tmpOmniDb, routerName: 'omniroute', snapshot })
+    );
+    cleanupSandboxAuditDirs();
     expect(rolledBack).toBe(true);
 
     // Step 4: Verify user combo row was completely untouched (raw string & updated_at identical)

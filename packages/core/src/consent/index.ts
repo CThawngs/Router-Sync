@@ -12,3 +12,21 @@ export * from './apply-history.js';
 export * from './standing-consent.js';
 export * from './approval-token-store.js';
 export * from './sandbox-guard.js';
+export {
+  assertAllPathsStrictlyInTmpDir,
+  assertNotForbiddenRuntimeFile,
+  compensateHarnessWriteAfterFailure,
+  compensateRouterWriteAfterFailure,
+  consumeAndMintScopedBatchTokens,
+  executeGuardedHarnessRollback,
+  executeGuardedHarnessWrite,
+  executeGuardedRouterWrite,
+  executeGuardedRouterWriteSync,
+  isStrictlyInsideTmpDir,
+  issueGrantBackedApprovalToken,
+  issueInteractiveApprovalToken,
+  issueSandboxTestApprovalToken,
+  issueStandingConsentApprovalToken,
+  requireWriteAuditContext,
+  type RouterWriteCompletionInfo,
+} from './write-gate.js';

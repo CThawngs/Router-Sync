@@ -12,6 +12,11 @@ import * as os from 'node:os';
 import type { Plan } from '@routersync/adapter-sdk';
 import { applyPlanSafe } from '@routersync/core';
 import { FakeRouter } from '../../../test/harness/fake-router.js';
+import {
+  cleanupSandboxAuditDirs,
+  sandboxRouterPlanAudit,
+  sandboxRouterRollbackAudit,
+} from '../../../test/harness/sandbox-audit.js';
 
 const require = createRequire(import.meta.url);
 // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
@@ -46,6 +51,7 @@ describe('NineRouterAdapter (Tier 3 SQLite + Health)', () => {
     if (fs.existsSync(tmpDbPath)) {
       fs.unlinkSync(tmpDbPath);
     }
+    cleanupSandboxAuditDirs();
   });
 
   it('checks health via HTTP probe with 0 tokens', async () => {
@@ -126,7 +132,10 @@ describe('NineRouterAdapter (Tier 3 SQLite + Health)', () => {
       reasons: {},
     };
 
-    const applyResult = await adapter.applyPlan(plan);
+    const applyResult = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: '9router', plan })
+    );
     expect(applyResult.success).toBe(true);
 
     const combosAfter = await adapter.readCombos();
@@ -135,7 +144,10 @@ describe('NineRouterAdapter (Tier 3 SQLite + Health)', () => {
     expect(combosAfter[0]?.strategy).toBe('least-used');
 
     // Rollback
-    const rollbackOk = await adapter.rollback(initialSnapshot);
+    const rollbackOk = await adapter.rollback(
+      initialSnapshot,
+      sandboxRouterRollbackAudit({ dbPath: tmpDbPath, routerName: '9router', snapshot: initialSnapshot })
+    );
     expect(rollbackOk).toBe(true);
 
     const combosRollback = await adapter.readCombos();
@@ -191,7 +203,10 @@ describe('NineRouterAdapter (Tier 3 SQLite + Health)', () => {
         reasons: {},
       };
 
-      const applyPromise = adapter.applyPlan(plan);
+      const applyPromise = adapter.applyPlan(
+        plan,
+        sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: '9router', plan })
+      );
       await vi.advanceTimersByTimeAsync(45_000);
       const res = await applyPromise;
 
@@ -236,7 +251,10 @@ describe('NineRouterAdapter (Tier 3 SQLite + Health)', () => {
         deletions: [],
         reasons: {},
       };
-      const resA = await adapterA.applyPlan(planA);
+      const resA = await adapterA.applyPlan(
+        planA,
+        sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: '9router', plan: planA, stateDir })
+      );
       expect(resA.success).toBe(true);
 
       // Durable ledger recorded the id (no prefix, cross-process recognition).
@@ -248,7 +266,10 @@ describe('NineRouterAdapter (Tier 3 SQLite + Health)', () => {
         isolated: true,
         stateDir,
       });
-      const rollbackOk = await adapterB.rollback(snapBefore);
+      const rollbackOk = await adapterB.rollback(
+        snapBefore,
+        sandboxRouterRollbackAudit({ dbPath: tmpDbPath, routerName: '9router', snapshot: snapBefore, stateDir })
+      );
       expect(rollbackOk).toBe(true);
 
       const combos = await adapterB.readCombos();
@@ -292,6 +313,7 @@ describe('M2-03: 9Router serving-path HTTP read-back', () => {
 
   afterEach(() => {
     if (fs.existsSync(tmpDbPath)) fs.unlinkSync(tmpDbPath);
+    cleanupSandboxAuditDirs();
   });
 
   function seed(combo: { id: string; name: string; models: string[] }): void {
@@ -347,8 +369,10 @@ describe('M2-03: 9Router serving-path HTTP read-back', () => {
         apiBaseUrl: fake.baseUrl,
         servingWaitMs: 250,
       });
-      const result = (await applyPlanSafe(adapter, makePlan([added], [modified]), {
+      const planT1 = makePlan([added], [modified]);
+      const result = (await applyPlanSafe(adapter, planT1, {
         dryRun: false,
+        audit: sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: '9router', plan: planT1 }),
       })) as unknown as Record<string, unknown>;
 
       expect(result['success']).toBe(true);
@@ -380,8 +404,10 @@ describe('M2-03: 9Router serving-path HTTP read-back', () => {
         apiBaseUrl: fake.baseUrl,
         servingWaitMs: 200,
       });
-      const result = (await applyPlanSafe(adapter, makePlan([added], [modified]), {
+      const planT1 = makePlan([added], [modified]);
+      const result = (await applyPlanSafe(adapter, planT1, {
         dryRun: false,
+        audit: sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: '9router', plan: planT1 }),
       })) as unknown as Record<string, unknown>;
 
       expect(result['success']).toBe(false);
@@ -400,8 +426,10 @@ describe('M2-03: 9Router serving-path HTTP read-back', () => {
     ];
     const added = { id: 'isolated-9', name: 'isolated-9', strategy: 'fallback', models: ['m1'], managed: true };
     const adapter = new NineRouterAdapter({ dbPath: tmpDbPath, isolated: true, servingWaitMs: 100 });
-    const result = (await applyPlanSafe(adapter, makePlan([added], []), {
+    const planT5 = makePlan([added], []);
+    const result = (await applyPlanSafe(adapter, planT5, {
       dryRun: false,
+      audit: sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: '9router', plan: planT5 }),
     })) as unknown as Record<string, unknown>;
 
     expect(result['success']).toBe(true);
