@@ -8,14 +8,21 @@
  * STRICTLY READ-ONLY (AT-157 lock): zero files or directories created in stateDir!
  */
 
+import * as path from 'node:path';
 import { loadConfigFile } from '../config/loader.js';
 import { createAdapterForRouter, getRouterReadBackInfo } from '../adapters.js';
 import {
+  detectDirectWriteDrift,
+  type ComboRouterKind,
+} from '../sync/combo-content-hash.js';
+import {
   hasWrittenEvidence,
+  locateRouterDb,
   readApplyHistory,
   readFreezeState,
   readStandingConsent,
   resolveControlStateDir,
+  resolveSingleConfiguredDbPath,
   type ApplyHistoryReceipt,
 } from '@routersync/core';
 import {
@@ -233,6 +240,21 @@ export async function runStatusCommand(options: StatusCommandOptions): Promise<v
     };
   });
 
+  const configDir = filePath ? path.dirname(path.resolve(filePath)) : undefined;
+  const dbPaths: Partial<Record<ComboRouterKind, string>> = {};
+  for (const router of config.routers) {
+    if (router.adapter === '9router' || router.adapter === 'omniroute') {
+      const rawDbPath = router.db?.path?.trim();
+      dbPaths[router.adapter] = rawDbPath
+        ? resolveSingleConfiguredDbPath(rawDbPath, configDir)
+        : locateRouterDb(router.adapter);
+    }
+  }
+  const directWriteDrift = detectDirectWriteDrift({
+    controlStateDir: sDir,
+    dbPaths,
+  });
+
   if (options.json) {
     console.log(
       JSON.stringify(
@@ -244,6 +266,7 @@ export async function runStatusCommand(options: StatusCommandOptions): Promise<v
           freezeReason: freeze.reason,
           routers: routersStatus,
           targets: targetsStatus,
+          directWriteDrift,
         },
         null,
         2
@@ -281,6 +304,14 @@ export async function runStatusCommand(options: StatusCommandOptions): Promise<v
     console.log(`  Combos (${r.combos.length}):`);
     for (const c of r.combos) {
       console.log(`    - ${c.name}${c.strategy ? ` [${c.strategy}]` : ''} (${c.modelCount} models)`);
+    }
+  }
+  if (directWriteDrift.findings.length > 0) {
+    console.log(`\nDirect-Write Drift Alerts (${directWriteDrift.findings.length}):`);
+    for (const item of directWriteDrift.findings) {
+      console.log(
+        `  [DIRECT_WRITE_DETECTED] router=${item.router} combo=${item.comboName} updatedAtUnchanged=${item.updatedAtUnchanged} orderDiffCount=${item.orderDiffCount} expected=${item.expectedHash.slice(0, 12)} actual=${item.actualHash.slice(0, 12)}`
+      );
     }
   }
   if (targetsStatus.length > 0) {

@@ -15,7 +15,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   atomicWriteFileSync,
+  canonicalProviderId,
   canonicalizeResearchProvider,
+  equivalentProviderKeys,
   loadResearchEvidence,
   type ResearchEvidenceRecord,
 } from '@routersync/core';
@@ -433,10 +435,19 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
 
     const aliasPrefix = PROVIDER_ALIASES[m.prefix.toLowerCase()];
     const aliasStep = aliasPrefix ? `${aliasPrefix}/${m.id}` : undefined;
-    const l2Entry =
+    let l2Entry =
       l2Res.state.models[m.id] ??
       l2Res.state.models[fullStep] ??
       (aliasStep ? l2Res.state.models[aliasStep] : undefined);
+    if (!l2Entry) {
+      for (const eqProv of equivalentProviderKeys(m.prefix)) {
+        const candidate = l2Res.state.models[`${eqProv}/${m.id}`];
+        if (candidate) {
+          l2Entry = candidate;
+          break;
+        }
+      }
+    }
     const l2Exists = Boolean(l2Entry);
 
     const mIdLower = m.id.toLowerCase();
@@ -480,6 +491,7 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
       'groq',
       'huggingface',
       'hf',
+      'hugging-face',
       'nvidia',
       'nv',
       'cerebras',
@@ -497,6 +509,7 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
       options.coveredProviders?.[m.prefix] ??
       (l2Exists ||
         coveredSet.has(m.prefix.toLowerCase()) ||
+        coveredSet.has(canonicalProviderId(m.prefix)) ||
         (aliasPrefix ? coveredSet.has(aliasPrefix.toLowerCase()) : false));
 
     let label = classifyVerificationLabel(

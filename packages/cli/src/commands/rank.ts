@@ -20,7 +20,7 @@ import { locateRouterDb, openBetterSqlite3, resolveControlStateDir } from '@rout
 import { loadConfigFile } from '../config/loader.js';
 import { buildViews, printTargets, type RouterView } from './sync/sync-plan.js';
 import { scanAll } from './sync/sync-scan.js';
-import { confirm, writeLastApplied, writeLastSync, type LastSyncRecord } from './sync/sync-state.js';
+import { confirm, recordLastAppliedFromRouters, writeLastSync, type LastSyncRecord } from './sync/sync-state.js';
 import { loadRankingConfig } from '../rank/config.js';
 import { rankComboModels, isComboExcluded } from '../rank/ranker.js';
 import type { ComboRankResult, RankingConfig } from '../rank/types.js';
@@ -609,15 +609,8 @@ async function applyRanking(
   // Write record for undo
   writeLastSync(record);
 
-  // Write fingerprint for drift detection (autopilot plan)
-  const fpCombos: Record<string, string> = {};
-  for (const router of targets) {
-    const detailsMap = readCombosWithDetails(router);
-    for (const [name, detail] of detailsMap.entries()) {
-      fpCombos[`${router}/${name}`] = JSON.stringify(detail.models);
-    }
-  }
-  writeLastApplied({ router: 'all', combos: fpCombos });
+  // Write canonical content-hash baseline for drift & direct-write detection (C75 §4.2)
+  recordLastAppliedFromRouters(targets);
 
   resultLines.push('\n[PHẦN HƯỚNG DẪN HOÀN TÁC (UNDO)]');
   resultLines.push('Chạy các lệnh sau nếu cần khôi phục lại trạng thái cũ:');

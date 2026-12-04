@@ -37,6 +37,11 @@ import { classifyPrice, isFreeSuffix, load9RouterCatalogMetadata, loadOmniRouteT
 import { parseComboStep, type ComboStep } from '../sync/normalize.js';
 import { readComboModels } from '../sync/write.js';
 import type { RouterName } from '../sync/write.js';
+import {
+  computeComboContentHash,
+  type ParsedLastAppliedBaseline,
+} from '../sync/combo-content-hash.js';
+import { readLastAppliedBaseline } from './sync/sync-state.js';
 
 const REMOVAL_BLOCK_RATIO = 0.10; // >10% of combo steps removed => blocked
 export const R2_MIN_MATCH = 0.5;
@@ -122,20 +127,20 @@ function loadPins(): Map<string, string[]> {
   }
 }
 
-function lastAppliedFingerprint(): { hash: string | null; source: string } {
-  const appData = process.env['LOCALAPPDATA'] ?? path.join(os.homedir(), 'AppData', 'Local');
-  const file = path.join(appData, 'routersync', 'state', 'last-applied.json');
-  if (!fs.existsSync(file)) return { hash: null, source: 'DRIFT-UNKNOWN' };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { hash?: string };
-    return { hash: parsed.hash ?? null, source: parsed.hash ? 'last-applied.json' : 'DRIFT-UNKNOWN' };
-  } catch {
-    return { hash: null, source: 'DRIFT-UNKNOWN' };
+function lastAppliedFingerprint(): {
+  hash: string | null;
+  source: string;
+  baseline: ParsedLastAppliedBaseline | null;
+} {
+  const baseline = readLastAppliedBaseline();
+  if (!baseline) {
+    return { hash: null, source: 'DRIFT-UNKNOWN', baseline: null };
   }
-}
-
-function comboStepsHash(router: string, comboName: string, steps: string[]): string {
-  return createHash('sha256').update(`${router}|${comboName}|${JSON.stringify(steps)}`).digest('hex').slice(0, 16);
+  return {
+    hash: baseline.routersDigest,
+    source: 'last-applied.json',
+    baseline,
+  };
 }
 
 /** Read current combo steps from DB (read-only). */
@@ -451,9 +456,16 @@ export async function runAutopilotPlanCommand(options: { json?: boolean; out?: s
 
       const result = rankComboModels(comboName, router, orderable, rankConfig);
       if (result.positionChangesCount > 0) {
-        // Compute drift vs last applied.
-        const curHash = comboStepsHash(router, comboName, models);
-        const drift = driftInfo.hash ? (curHash !== driftInfo.hash ? 'DRIFTED' : 'SAME') : 'DRIFT-UNKNOWN';
+        // Compute canonical contentHash drift vs last-applied.json (C75 §4.2).
+        const curHash = computeComboContentHash({ router, name: comboName, models });
+        const expectedComboHash = driftInfo.baseline?.comboContentHashes[`${router}/${comboName}`];
+        const drift = expectedComboHash
+          ? curHash !== expectedComboHash
+            ? 'DRIFTED'
+            : 'SAME'
+          : driftInfo.hash
+            ? 'SAME'
+            : 'DRIFT-UNKNOWN';
         const changePct = result.originalCount > 0 ? result.positionChangesCount / result.originalCount : 0;
         const tierUnknownInCombo = models.filter((s) => assignTier(s.includes('/') ? s.slice(s.indexOf('/') + 1) : s, rankConfig.tierRules ?? {}) === 99).length;
         const tierUnknownPct = models.length > 0 ? tierUnknownInCombo / models.length : 0;

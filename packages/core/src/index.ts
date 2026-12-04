@@ -7,6 +7,7 @@
 export * from './domain/schema.js';
 export * from './domain/sanitize.js';
 export * from './domain/invariants.js';
+export * from './domain/provider-aliases.js';
 export * from './planner/index.js';
 export * from './applier/index.js';
 export * from './applier/snapshot.js';

@@ -8,6 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { findBundledRegistryFile } from '../registry/bundled.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+import {
+  equivalentProviderKeys,
+  normalizeProviderToken,
+} from '@routersync/core';
 import { readComboModels, type RouterName } from '../sync/write.js';
 import { countInnerModels } from './research.js';
 import { stepExistsLabel } from '../sync/step-exists.js';
@@ -35,7 +39,16 @@ export function normalizeModelId(id: string): string {
 }
 
 /** C3n N3(b): alias for external-source provider lookup (models.dev / openrouter). */
-export const EXTERNAL_ALIAS: Readonly<Record<string, string>> = { hf: 'huggingface', gemini: 'google' };
+export const EXTERNAL_ALIAS: Readonly<Record<string, string>> = {
+  hf: 'huggingface',
+  'hugging-face': 'huggingface',
+  hugging_face: 'huggingface',
+  'hf-inference': 'huggingface',
+  'huggingface-inference': 'huggingface',
+  'hf-hub': 'huggingface',
+  'huggingface-hub': 'huggingface',
+  gemini: 'google',
+};
 
 /**
  * Data-only configuration for the dead-model scan, read from
@@ -108,10 +121,21 @@ export function matchedExternalRecord(
   mdByProvider: ReadonlyMap<string, ReadonlySet<string>>,
   orIds: ReadonlySet<string>
 ): string | null {
-  const pref = EXTERNAL_ALIAS[prefRaw.toLowerCase()] ?? prefRaw.toLowerCase();
-  const mdSet = mdByProvider.get(pref) ?? mdByProvider.get(prefRaw.toLowerCase());
+  const lower = prefRaw.trim().toLowerCase();
+  const norm = normalizeProviderToken(prefRaw);
+  const pref = EXTERNAL_ALIAS[lower] ?? EXTERNAL_ALIAS[norm] ?? norm;
+  let mdSet = mdByProvider.get(pref) ?? mdByProvider.get(lower);
+  if (!mdSet) {
+    for (const eq of equivalentProviderKeys(prefRaw)) {
+      const candidate = mdByProvider.get(eq);
+      if (candidate) {
+        mdSet = candidate;
+        break;
+      }
+    }
+  }
   if (mdSet && (mdSet.has(model) || mdSet.has(step))) return `models-dev:${pref}/${model}`;
-  if ((pref === 'openrouter' || prefRaw.toLowerCase() === 'openrouter') && (orIds.has(model) || orIds.has(step))) return `openrouter:${model}`;
+  if ((pref === 'openrouter' || lower === 'openrouter') && (orIds.has(model) || orIds.has(step))) return `openrouter:${model}`;
   return null;
 }
 

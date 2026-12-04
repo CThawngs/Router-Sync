@@ -99,10 +99,23 @@ export function isFreeSuffix(modelId: string): boolean {
   return lower.endsWith('-free') || lower.endsWith(':free');
 }
 
+import { canonicalProviderId, normalizeProviderToken } from '@routersync/core';
 /** Alias tiền tố -> chuẩn providerId (vd oc/opencode/openrouter cùng gốc). */
 export const PROVIDER_ALIAS: Record<string, string> = {
-  oc: 'opencode', ocz: 'opencode-zen', opencode: 'opencode', 'openrouter': 'openrouter',
-  ag: 'antigravity', gemini: 'gemini', hf: 'huggingface', huggingface: 'huggingface',
+  oc: 'opencode',
+  ocz: 'opencode-zen',
+  opencode: 'opencode',
+  openrouter: 'openrouter',
+  ag: 'antigravity',
+  gemini: 'gemini',
+  hf: 'huggingface',
+  huggingface: 'huggingface',
+  'hugging-face': 'huggingface',
+  hugging_face: 'huggingface',
+  'hf-inference': 'huggingface',
+  'huggingface-inference': 'huggingface',
+  'hf-hub': 'huggingface',
+  'huggingface-hub': 'huggingface',
 };
 /** ponytail: gộp alias cùng provider bằng segment cuối + bỏ :free/-free; đủ cho bzl beam/nemotron, sai thì thu hẹp. */
 export function canonicalAliasKey(fullId: string): string {
@@ -122,7 +135,12 @@ export function dedupeAliasIds(ids: readonly string[]): string[] {
   return out;
 }
 export function canonicalProvider(prefix: string): string {
-  return PROVIDER_ALIAS[prefix.toLowerCase()] ?? prefix.toLowerCase();
+  const lower = prefix.trim().toLowerCase();
+  const norm = normalizeProviderToken(prefix);
+  if (PROVIDER_ALIAS[lower]) return PROVIDER_ALIAS[lower]!;
+  if (PROVIDER_ALIAS[norm]) return PROVIDER_ALIAS[norm]!;
+  if (canonicalProviderId(norm) === 'huggingface') return 'huggingface';
+  return lower;
 }
 /** Khóa chuẩn <providerId>/<modelId> thường, bỏ :free/-free, . -> -. */
 export function canonicalKey(prefix: string, modelId: string): string {

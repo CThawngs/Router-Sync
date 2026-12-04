@@ -14,6 +14,7 @@
  */
 
 import { containsSecretLikeContent, containsSecretLikeUrlContent } from '../domain/sanitize.js';
+import { canonicalProviderId, normalizeProviderToken } from '../domain/provider-aliases.js';
 
 export type ResearchSourceTier = 'official' | 'secondary';
 
@@ -42,9 +43,18 @@ export const RESEARCH_PROVIDER_ALIASES: Readonly<Record<string, string>> = Objec
   grok: 'xai',
   or: 'openrouter',
   hf: 'huggingface',
+  'hugging-face': 'huggingface',
+  hugging_face: 'huggingface',
+  'hf-inference': 'huggingface',
+  'huggingface-inference': 'huggingface',
+  'hf-hub': 'huggingface',
+  'huggingface-hub': 'huggingface',
   togetherai: 'together',
+  'together-ai': 'together',
   'fireworks-ai': 'fireworks',
+  fireworksai: 'fireworks',
   nv: 'nvidia',
+  cf: 'cloudflare-ai',
   alibaba: 'qwen',
   dashscope: 'qwen',
   kimi: 'moonshot',
@@ -80,7 +90,8 @@ export const OFFICIAL_PROVIDER_DOMAINS: Readonly<Record<string, readonly string[
 
 export function canonicalizeResearchProvider(rawProvider: string): string {
   const cleaned = rawProvider.trim().toLowerCase();
-  return RESEARCH_PROVIDER_ALIASES[cleaned] ?? cleaned;
+  const norm = normalizeProviderToken(rawProvider);
+  return RESEARCH_PROVIDER_ALIASES[cleaned] ?? RESEARCH_PROVIDER_ALIASES[norm] ?? canonicalProviderId(rawProvider);
 }
 
 export interface DomainVerificationResult {

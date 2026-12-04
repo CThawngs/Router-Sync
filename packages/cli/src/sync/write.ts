@@ -400,6 +400,88 @@ export function readCombosWithDetails(router: RouterName): Map<string, ComboDeta
   }
 }
 
+export interface ComboMetadataDetail extends ComboDetail {
+  rawPayload: string;
+  updatedAt: string | null;
+}
+
+/**
+ * Read-only combo snapshot including raw JSON column and updatedAt/updated_at
+ * for C75 §4.2 last-applied baseline recording. Never modifies router DBs.
+ */
+export function readCombosWithMetadata(
+  router: RouterName,
+  customDbPath?: string
+): Map<string, ComboMetadataDetail> {
+  const dbPath = customDbPath ?? locateRouterDb(router);
+  if (!dbPath || !fs.existsSync(dbPath)) {
+    return new Map();
+  }
+  const db = openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 5000 });
+  try {
+    const out = new Map<string, ComboMetadataDetail>();
+    const cols = db.prepare('PRAGMA table_info(combos)').all() as Array<{ name?: string }>;
+    const colNames = new Set(cols.map((c) => String(c.name ?? '')));
+    if (router === '9router') {
+      const tsCol = colNames.has('updatedAt') ? 'updatedAt' : 'NULL AS updatedAt';
+      const rows = db
+        .prepare(`SELECT id, name, models, ${tsCol} FROM combos`)
+        .all() as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const id = String(row['id'] ?? '');
+        const name = String(row['name'] ?? '').trim();
+        if (!name) continue;
+        const rawPayload = String(row['models'] ?? '[]');
+        const updatedAt = typeof row['updatedAt'] === 'string' ? row['updatedAt'] : null;
+        try {
+          const parsed: unknown = JSON.parse(rawPayload);
+          out.set(name, {
+            id,
+            name,
+            models: Array.isArray(parsed)
+              ? parsed.filter((m): m is string => typeof m === 'string')
+              : [],
+            rawPayload,
+            updatedAt,
+          });
+        } catch {
+          out.set(name, { id, name, models: [], rawPayload, updatedAt });
+        }
+      }
+    } else {
+      const tsCol = colNames.has('updated_at') ? 'updated_at' : 'NULL AS updated_at';
+      const rows = db
+        .prepare(`SELECT id, name, data, ${tsCol} FROM combos`)
+        .all() as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const id = String(row['id'] ?? '');
+        const name = String(row['name'] ?? '').trim();
+        if (!name) continue;
+        const rawPayload = String(row['data'] ?? '{}');
+        const updatedAt = typeof row['updated_at'] === 'string' ? row['updated_at'] : null;
+        try {
+          const parsed = JSON.parse(rawPayload) as { models?: unknown };
+          const raw = Array.isArray(parsed.models) ? parsed.models : [];
+          out.set(name, {
+            id,
+            name,
+            models: raw
+              .map((m) => (typeof m === 'string' ? m : (m as { model?: unknown })?.model))
+              .filter((m): m is string => typeof m === 'string'),
+            rawPayload,
+            updatedAt,
+          });
+        } catch {
+          out.set(name, { id, name, models: [], rawPayload, updatedAt });
+        }
+      }
+    }
+    return out;
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Applies the removals. Each change is matched by id AND name; a mismatch
  * aborts that change with a recorded error instead of falling back to a

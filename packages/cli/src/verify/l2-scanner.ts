@@ -19,6 +19,12 @@ import type { L2ModelEntry, L2ScanState } from './types.js';
 
 export const PROVIDER_ALIASES: Record<string, string> = {
   hf: 'huggingface',
+  'hugging-face': 'huggingface',
+  hugging_face: 'huggingface',
+  'hf-inference': 'huggingface',
+  'huggingface-inference': 'huggingface',
+  'hf-hub': 'huggingface',
+  'huggingface-hub': 'huggingface',
   gemini: 'google',
   google: 'gemini',
   huggingface: 'hf',

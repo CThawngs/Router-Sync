@@ -10,6 +10,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { lookupByProviderAlias } from '@routersync/core';
 import { runVerifyPhase, type VerifyPhaseOptions } from '../verify/verifier.js';
 import type { VerifyPhaseSummary } from '../verify/types.js';
 import {
@@ -235,7 +236,8 @@ export async function runVerifyCommand(options: VerifyCommandOptions = {}): Prom
       const prefix = slashIdx !== -1 ? step.slice(0, slashIdx) : 'unknown';
       const id = slashIdx !== -1 ? step.slice(slashIdx + 1) : step;
       const provEntry =
-        catalogState.providers[prefix] ?? catalogState.providers[canonicalPrefix(prefix)];
+        lookupByProviderAlias(catalogState.providers, prefix) ??
+        catalogState.providers[canonicalPrefix(prefix)];
       const isSkippedScan =
         !provEntry ||
         (Boolean(provEntry.skipReason) &&
