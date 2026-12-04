@@ -173,6 +173,10 @@ function seedRichFieldState(root: string): {
 
   // Seed apply + rollback + freeze + unfreeze lifecycle in stateDir
   const r1 = appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
     target: 'router:omni/rs-main',
     planHash: 'aabbccddeeff0011',
     appliedAt: '2026-11-26T10:05:00.000Z',

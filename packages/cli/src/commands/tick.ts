@@ -4052,6 +4052,10 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 readBackLevel: 'file-byte-verified',
                 rolledBack,
                 snapshotOrBackupRef: `${cfgFile}.routersync.bak`,
+                build: cliBuildIdentifier(),
+                operation: 'tick-harness-auto-safe-failure',
+                source: 'routersync-cli',
+                sourceOrigin: 'verified',
               });
             }
             recordAutoSafeRollbackAndTripFreeze(targetScope, `harness-${harnessId}`, err, rolledBack);

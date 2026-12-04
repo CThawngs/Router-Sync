@@ -915,6 +915,10 @@ describe('C53 RS-FIELD-04: Leading ^models/ namespace normalization', () => {
     // Seed verified propose receipt (without removedModels) AFTER t1Ms while combo STILL contains 'synth-prov/synth-dead-prev',
     // and promote standing consent to auto-safe.
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:synth-nine/synth-combo-as04',
       appliedAtLevel: 'propose',
       authorizedVia: 'interactive-tty',

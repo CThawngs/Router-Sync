@@ -889,6 +889,10 @@ describe('C48 apps apply removal gate', () => {
     ].join('\n'));
     upsertStandingConsentTarget(stateDir, { target: targetScope, level: 'propose', nowMs: now - 5_000 });
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: targetScope, planHash: 'fixture-initial-plan', appliedAt: iso(now - 4_000),
       appliedAtLevel: 'propose', authorizedVia: 'interactive-tty', snapshotOrBackupRef: 'fixture-initial-backup',
       success: true, readBackVerified: true, readBackLevel: 'file-byte-verified', rolledBack: false,
@@ -1143,6 +1147,10 @@ describe('C48 apps apply removal gate', () => {
 
       upsertStandingConsentTarget(stateDir, { target, level: 'propose', nowMs: now - 5_000 });
       appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target,
         planHash: 'qaf1-initial',
         appliedAt: iso(now - 4_000),
@@ -1334,6 +1342,10 @@ describe('C48 apps apply removal gate', () => {
 
     upsertStandingConsentTarget(stateDir, { target: targetScope, level: 'propose', nowMs: now - 5_000 });
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: targetScope,
       planHash: 'qaf2-initial',
       appliedAt: iso(now - 4_000),
@@ -1671,6 +1683,10 @@ describe('C48 apps apply removal gate', () => {
 
     upsertStandingConsentTarget(stateDir, { target: targetScope, level: 'propose', nowMs: now - 5_000 });
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: targetScope,
       planHash: 'ac3-hermes-init',
       appliedAt: iso(now - 4_000),
@@ -1908,6 +1924,10 @@ describe('C48 apps apply removal gate', () => {
 
     upsertStandingConsentTarget(stateDir, { target, level: 'propose', nowMs: now - 5_000 });
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target,
       planHash: 'ac3-omb-init',
       appliedAt: iso(now - 4_000),
@@ -2018,6 +2038,10 @@ describe('C48 apps apply removal gate', () => {
 
     upsertStandingConsentTarget(stateDir, { target: targetScope, level: 'propose', nowMs: now - 5_000 });
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: targetScope,
       planHash: 'ac4-grace-init',
       appliedAt: iso(now - 4_000),

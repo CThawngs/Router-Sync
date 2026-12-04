@@ -452,6 +452,10 @@ describe('C46-F1 MCP apply_plan Propose Token Gate & Auto-Safe Verification', ()
 
       // (b) Forged/signed receipt with authorizedVia: 'standing-consent' & appliedAtLevel: 'propose' -> AUTO_SAFE_RECEIPT_MISSING (kills M5)
       appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'router:nine/coding-main',
         planHash: hash1,
         appliedAt: '2026-11-25T02:00:00.000Z',

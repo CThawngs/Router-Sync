@@ -110,6 +110,10 @@ function appendRolledBackRemoval(
 ): ApplyHistoryReceipt {
   const appliedAt = options.appliedAt ?? APPLIED_AT;
   const receipt = appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
     target: TARGET,
     appliedAtLevel: 'propose',
     authorizedVia: 'interactive-tty',
@@ -372,6 +376,10 @@ describe('C48/S9 provenance and settlement hardening', () => {
     // The MCP `apply_plan` surface signs receipts without `removedModels`, so
     // such a removal carries no C48 settlement evidence at all.
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: TARGET,
       appliedAtLevel: 'auto-safe',
       authorizedVia: 'approval-token',
@@ -549,6 +557,10 @@ describe('C48/S9 provenance and settlement hardening', () => {
     archivePlan(stateDir, planHash, action);
 
     const receipt = appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: TARGET,
       appliedAtLevel: 'propose',
       authorizedVia: 'interactive-tty',
@@ -708,6 +720,10 @@ describe('C48/S9 provenance and settlement hardening', () => {
     archivePlan(stateDir, planHash, action);
 
     const receipt = appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: TARGET,
       appliedAtLevel: 'propose',
       authorizedVia: 'interactive-tty',
@@ -892,6 +908,10 @@ describe('C48/S9 provenance and settlement hardening', () => {
       archivePlan(stateDir, planHash, action);
 
       const receipt = appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: TARGET,
         appliedAtLevel: 'propose',
         authorizedVia: 'interactive-tty',

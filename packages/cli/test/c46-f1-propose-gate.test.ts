@@ -525,6 +525,10 @@ describe('C46-F1 CLI Propose Human-Approval Gate & Receipt Integrity', () => {
   it('5. NEVER accepts a standing-consent receipt in findVerifiedProposeReceipt even if appliedAtLevel is propose (kills M5)', async () => {
     const { tmpRoot, stateDir } = currentCtx;
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:nine/coding-primary',
       planHash: 'abcdef0123456789',
       appliedAt: '2026-11-25T01:00:00.000Z',
@@ -559,6 +563,10 @@ describe('C46-F1 CLI Propose Human-Approval Gate & Receipt Integrity', () => {
     for (const validVia of ['interactive-tty', 'approval-token', 'legacy-grant'] as const) {
       const subState = fs.mkdtempSync(path.join(tmpRoot, `via-${validVia}-`));
       appendApplyReceipt(subState, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'router:nine/coding-primary',
         planHash: 'abcdef0123456789',
         appliedAt: '2026-11-25T01:05:00.000Z',
@@ -904,6 +912,10 @@ describe('C46-F1 CLI Propose Human-Approval Gate & Receipt Integrity', () => {
   it('8. REJECTS non-TTY apply --write on dual-scope conflict when router:9router/coding-primary is auto-safe and router:nine/coding-primary is propose (kills Q1a)', async () => {
     const { stateDir, configPath, readComboModels } = currentCtx;
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:9router/coding-primary',
       planHash: 'abcdef0123456789',
       appliedAt: '2026-11-25T01:00:00.000Z',
@@ -985,6 +997,10 @@ describe('C46-F1 CLI Propose Human-Approval Gate & Receipt Integrity', () => {
     // Q2b: readBackVerified: false ONLY (every other field valid)
     const q2bState = fs.mkdtempSync(path.join(tmpRoot, 'q2b-unverified-'));
     appendApplyReceipt(q2bState, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:nine/coding-primary',
       planHash: 'abcdef0123456789',
       appliedAt: '2026-11-25T02:00:00.000Z',
@@ -1001,6 +1017,10 @@ describe('C46-F1 CLI Propose Human-Approval Gate & Receipt Integrity', () => {
     // Q2c: success: false ONLY (every other field valid)
     const q2cState = fs.mkdtempSync(path.join(tmpRoot, 'q2c-unsuccessful-'));
     appendApplyReceipt(q2cState, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:nine/coding-primary',
       planHash: 'abcdef0123456789',
       appliedAt: '2026-11-25T02:01:00.000Z',
@@ -1017,6 +1037,10 @@ describe('C46-F1 CLI Propose Human-Approval Gate & Receipt Integrity', () => {
     // Q2d: appliedAtLevel: 'auto-safe' ONLY (authorizedVia='approval-token', success=true, readBackVerified=true, rolledBack=false)
     const q2dState = fs.mkdtempSync(path.join(tmpRoot, 'q2d-autosafe-level-'));
     appendApplyReceipt(q2dState, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:nine/coding-primary',
       planHash: 'abcdef0123456789',
       appliedAt: '2026-11-25T02:02:00.000Z',
