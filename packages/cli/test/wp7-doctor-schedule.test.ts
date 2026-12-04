@@ -17,6 +17,8 @@ import {
   setConfiguredRouterDbPaths,
 } from '@routersync/core';
 import { runDoctorCommand } from '../src/commands/doctor.js';
+import { parseChangelogNotices } from '../src/verify/l3-scanner.js';
+import { runVerifyPhase } from '../src/verify/verifier.js';
 
 describe('C45-WP7: routersync doctor Schedule Ladder & Stale-Tick Diagnostics', () => {
   let tmpDir: string;
@@ -185,5 +187,95 @@ describe('C45-WP7: routersync doctor Schedule Ladder & Stale-Tick Diagnostics', 
       silent: true,
     });
     expect(r125.schedule.staleTickWarning).toBe(true);
+  });
+
+  it('detects Windows native Hermes YAML, DSH Cordis patch, OpenMausBot config.json, and OpenClaw', async () => {
+    const homeDir = path.join(tmpDir, 'win-home');
+    const tickStateDir = path.join(tmpDir, 'win-state');
+    fs.mkdirSync(path.join(homeDir, 'AppData', 'Local', 'hermes'), { recursive: true });
+    fs.writeFileSync(path.join(homeDir, 'AppData', 'Local', 'hermes', 'config.yaml'), 'model:\n  provider: openai\n', 'utf8');
+    fs.mkdirSync(path.join(homeDir, '.dsh', 'profiles', 'desktop'), { recursive: true });
+    fs.writeFileSync(path.join(homeDir, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'), '[]\n', 'utf8');
+    fs.mkdirSync(path.join(homeDir, '.openmausbot'), { recursive: true });
+    fs.writeFileSync(path.join(homeDir, '.openmausbot', 'config.json'), '{}\n', 'utf8');
+    fs.mkdirSync(path.join(homeDir, '.openclaw'), { recursive: true });
+    fs.writeFileSync(path.join(homeDir, '.openclaw', 'openclaw.json'), '{}\n', 'utf8');
+    fs.mkdirSync(tickStateDir, { recursive: true });
+
+    const report = await runDoctorCommand({
+      configPath: path.join(tmpDir, 'missing.yaml'),
+      homeDir,
+      tickStateDir,
+      probeOsScheduleFn: () => ({ installed: true, detail: 'Windows Task Scheduler (RouterSync)' }),
+      silent: true,
+    });
+
+    const appMap = new Map(report.apps.map((a) => [a.name, a.detected]));
+    expect(appMap.get('Hermes Agent')).toBe(true);
+    expect(appMap.get('DSH Desktop')).toBe(true);
+    expect(appMap.get('OpenMausBot')).toBe(true);
+    expect(appMap.get('OpenClaw')).toBe(true);
+
+    const hMap = new Map(report.harnessSchedules.map((h) => [h.harnessId, h.detected]));
+    expect(hMap.get('hermes')).toBe(true);
+    expect(hMap.get('dsh')).toBe(true);
+    expect(hMap.get('openmausbot')).toBe(true);
+  });
+
+  it('excludes Recommended replacement table columns from L3 deprecation false-positives', async () => {
+    const html = `
+      <table>
+        <tr><th>Shutdown date</th><th>Legacy model</th><th>Status</th><th>Recommended replacement</th><th>Deprecation date</th></tr>
+        <tr><td>Dec 11, 2026</td><td>gpt-5 , gpt-5-2025-08-07</td><td>Deprecated</td><td>gpt-6.2-sol</td><td>Jun 11, 2026</td></tr>
+      </table>
+    `;
+    const notices = parseChangelogNotices(
+      'openai-deprecations',
+      'https://platform.openai.com/docs/deprecations',
+      html,
+      '2026-12-04'
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.modelMatches).toContain('gpt-5');
+    expect(notices[0]?.modelMatches).not.toContain('gpt-6.2-sol');
+
+    const vDir = path.join(tmpDir, 'verify-state');
+    fs.mkdirSync(vDir, { recursive: true });
+    const nowMs = Date.parse('2026-12-04T03:00:00.000Z');
+    fs.writeFileSync(
+      path.join(vDir, 'l2-cache.json'),
+      JSON.stringify({
+        version: 1,
+        updatedAt: new Date(nowMs).toISOString(),
+        models: {
+          'gpt-5': { price: 1.25, isZeroPriceHidden: false, source: 'models.dev' },
+          'gpt-6.2-sol': { price: 2.2, isZeroPriceHidden: false, source: 'models.dev' },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(vDir, 'l3-cache.json'),
+      JSON.stringify({
+        version: 1,
+        updatedAt: new Date(nowMs).toISOString(),
+        sourceHashes: { 'openai-deprecations': 'abc12345' },
+        notices,
+      }),
+      'utf8'
+    );
+
+    const summary = await runVerifyPhase({
+      stateDir: vDir,
+      nowMs,
+      silent: true,
+      models: [
+        { id: 'gpt-5', prefix: 'openai', l1Exists: true, l1Status: 200 },
+        { id: 'gpt-6.2-sol', prefix: 'openai', l1Exists: true, l1Status: 200 },
+      ],
+    });
+    const byId = new Map(summary.records.map((r) => [r.id, r.label]));
+    expect(byId.get('gpt-5')).toBe('SẮP-NGỪNG');
+    expect(byId.get('gpt-6.2-sol')).toBe('ĐÃ-XÁC-NHẬN-CÒN');
   });
 });
