@@ -1,0 +1,18 @@
+{
+  "name": "RouterSync Dashboard",
+  "short_name": "RouterSync",
+  "description": "Local-first LLM router and AI agent model synchronization dashboard (0 inference tokens).",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B0A14",
+  "theme_color": "#3D6BFF",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

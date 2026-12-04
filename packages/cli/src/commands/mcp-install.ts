@@ -27,6 +27,8 @@ import {
   type HarnessId,
 } from '@routersync/core';
 import {
+  applySpanReplacements,
+  findJsoncProperty,
   parseJsoncObject,
   upsertJsoncNestedEntry,
   upsertTomlMcpServerTable,
@@ -42,7 +44,7 @@ const currentDir = typeof import.meta.dirname === 'string'
   ? import.meta.dirname
   : path.dirname(fileURLToPath(import.meta.url));
 
-export type McpClientType = HarnessId;
+export type McpClientType = HarnessId | 'openclaw';
 
 export interface McpInstallOptions {
   client: string;
@@ -256,16 +258,17 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
   }
 
   const allCapabilities = listHarnessCapabilities();
-  const validClients = allCapabilities.map((h) => h.id);
-  const cap = getHarnessCapability(options.client);
-  if (!cap) {
+  const validClients = [...allCapabilities.map((h) => h.id), 'openclaw'];
+  const isOpenClaw = options.client === 'openclaw';
+  const cap = isOpenClaw ? undefined : getHarnessCapability(options.client);
+  if (!cap && !isOpenClaw) {
     console.error(
       `Lỗi: Client không được hỗ trợ '${options.client}'. Các client hỗ trợ: ${validClients.join(', ')}`
     );
     process.exit(1);
   }
 
-  if (cap.id === 'openmausbot' && options.targetFile) {
+  if (cap?.id === 'openmausbot' && options.targetFile) {
     assertOpenMausBotSafeFile(options.targetFile);
   }
 
@@ -279,18 +282,148 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
   const mcpEntrypoint = resolveMcpServerEntrypoint();
   const normalizedEntrypoint = mcpEntrypoint.replace(/\\/g, '/');
 
+  if (isOpenClaw) {
+    const openClawHome =
+      process.env['OPENCLAW_HOME'] ??
+      path.join(process.env['HOME'] || process.env['USERPROFILE'] || os.homedir(), '.openclaw');
+    const filePath = options.targetFile ?? path.join(openClawHome, 'openclaw.json');
+    const entry = { command: 'node', args: [normalizedEntrypoint] };
+    const snippet =
+      `openclaw mcp add routersync -- node "${normalizedEntrypoint}"\n` +
+      JSON.stringify({ mcp: { servers: { routersync: entry } } }, null, 2);
+
+    if (options.print) {
+      if (isWrite) {
+        throw new Error('Cannot combine --print and --write.');
+      }
+      console.log(snippet);
+      return {
+        client: 'openclaw',
+        mode: 'dry-run',
+        configFile: filePath,
+        diff: snippet,
+        success: true,
+        message: 'Printed MCP configuration.',
+        timestamp,
+      };
+    }
+
+    if (isWrite) {
+      assertSafeMcpWriteTarget(filePath);
+    }
+
+    const originalContent = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
+    let newContent: string;
+    if (!originalContent.trim()) {
+      newContent = `${JSON.stringify({ mcp: { servers: { routersync: entry } } }, null, 2)}\n`;
+    } else {
+      const { root } = parseJsoncObject(originalContent);
+      const mcpProp = findJsoncProperty(root, 'mcp');
+      if (mcpProp && mcpProp.value.kind === 'object') {
+        const mcpSlice = originalContent.slice(mcpProp.value.start, mcpProp.value.end);
+        const updatedSlice = upsertJsoncNestedEntry(mcpSlice, 'servers', 'routersync', entry);
+        newContent = applySpanReplacements(originalContent, [
+          { start: mcpProp.value.start, end: mcpProp.value.end, replacement: updatedSlice },
+        ]);
+      } else {
+        newContent = upsertJsoncNestedEntry(originalContent, 'mcp', 'servers', {
+          routersync: entry,
+        });
+      }
+    }
+
+    const diffSummary = `--- ${filePath} (before)\n+++ ${filePath} (after)\n+ mcp.servers.routersync: ${JSON.stringify(entry)}`;
+    const verifyFn = (written: string): boolean => {
+      const { value } = parseJsoncObject(written);
+      const mcpObj = value['mcp'] as Record<string, unknown> | undefined;
+      const serversObj = mcpObj?.['servers'] as Record<string, unknown> | undefined;
+      const rs = serversObj?.['routersync'] as Record<string, unknown> | undefined;
+      return Boolean(rs && rs['command'] === 'node' && Array.isArray(rs['args']));
+    };
+
+    if (!isWrite) {
+      const report: McpInstallReport = {
+        client: 'openclaw',
+        mode: 'dry-run',
+        configFile: filePath,
+        diff: diffSummary,
+        success: true,
+        message: 'Dry-run successful. Zero files modified. Run with --write to apply.',
+        timestamp,
+      };
+      if (options.json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log('[routersync] [DRY-RUN] Previewing OpenClaw MCP configuration:');
+        console.log(`Target: ${filePath}`);
+        console.log(diffSummary);
+      }
+      return report;
+    }
+
+    assertSafeMcpWriteTarget(filePath);
+    if (!options.allowNonTtyForTest) {
+      if (!process.stdin.isTTY) {
+        throw new Error(
+          'Write Execution Blocked: Running with --write requires an interactive TTY terminal (Condition C2).'
+        );
+      }
+      console.log(`\nProposed change to: ${filePath}`);
+      console.log(diffSummary);
+      const confirmed = await askConfirmation(
+        'Are you sure you want to write to OpenClaw MCP config? [yes/N]: '
+      );
+      if (!confirmed) {
+        return {
+          client: 'openclaw',
+          mode: 'live-write',
+          configFile: filePath,
+          diff: diffSummary,
+          success: false,
+          message: 'Operation cancelled by user.',
+          timestamp,
+        };
+      }
+    }
+
+    const writeOutcome = atomicWriteWithBackupAndReadBack(
+      filePath,
+      newContent,
+      verifyFn,
+      Boolean(options.injectReadBackFault)
+    );
+    if (!writeOutcome.verified) {
+      throw new Error(
+        `Read-back verification failed for OpenClaw; automatic rollback restored ${filePath} from backup.`
+      );
+    }
+    return {
+      client: 'openclaw',
+      mode: 'live-write',
+      configFile: filePath,
+      backupFile: writeOutcome.backupFile,
+      diff: diffSummary,
+      success: true,
+      rolledBack: false,
+      message: 'Successfully configured OpenClaw MCP server.',
+      timestamp,
+    };
+  }
+
+  const verifiedCap = cap!;
+
   if (options.print) {
     if (isWrite) {
       throw new Error('Cannot combine --print and --write.');
     }
-    const printTarget = options.targetFile ?? resolveDefaultMcpTargetPath(cap);
-    if (cap.id === 'openmausbot' && printTarget) {
+    const printTarget = options.targetFile ?? resolveDefaultMcpTargetPath(verifiedCap);
+    if (verifiedCap.id === 'openmausbot' && printTarget) {
       assertOpenMausBotSafeFile(printTarget);
     }
-    const snippet = buildPrintSnippet(cap, normalizedEntrypoint);
+    const snippet = buildPrintSnippet(verifiedCap, normalizedEntrypoint);
     console.log(snippet);
     return {
-      client: cap.id,
+      client: verifiedCap.id,
       mode: 'dry-run',
       configFile: printTarget,
       diff: snippet,
@@ -300,13 +433,13 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
     };
   }
 
-  if (cap.id === 'grok-bot' && !options.targetFile) {
+  if (verifiedCap.id === 'grok-bot' && !options.targetFile) {
     if (isWrite) {
       throw new Error(
         '[grok-bot] Grok Bot (Cloud) chỉ hỗ trợ Remote HTTPS MCP công khai và không có tệp stdio cục bộ. Để ghi tệp cấu hình companion CLI cục bộ, vui lòng truyền tường minh targetFile / --file <path>.'
       );
     }
-    const guidance = buildPrintSnippet(cap, normalizedEntrypoint);
+    const guidance = buildPrintSnippet(verifiedCap, normalizedEntrypoint);
     if (options.json) {
       const report: McpInstallReport = {
         client: 'grok-bot',
@@ -314,7 +447,7 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
         configFile: '',
         diff: guidance,
         success: true,
-        message: cap.mcp.notes,
+        message: verifiedCap.mcp.notes,
         timestamp,
       };
       console.log(JSON.stringify(report, null, 2));
@@ -327,13 +460,13 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
       configFile: '',
       diff: guidance,
       success: true,
-      message: cap.mcp.notes,
+      message: verifiedCap.mcp.notes,
       timestamp,
     };
   }
 
-  let filePath = options.targetFile ?? resolveDefaultMcpTargetPath(cap);
-  if (cap.id === 'hermes' && !options.targetFile && !fs.existsSync(filePath)) {
+  let filePath = options.targetFile ?? resolveDefaultMcpTargetPath(verifiedCap);
+  if (verifiedCap.id === 'hermes' && !options.targetFile && !fs.existsSync(filePath)) {
     const home = process.env['HOME'] || os.homedir();
     const legacyJson = path.join(home, '.hermes', 'mcp_config.json');
     if (fs.existsSync(legacyJson)) {
@@ -341,7 +474,7 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
     }
   }
 
-  if (cap.id === 'openmausbot') {
+  if (verifiedCap.id === 'openmausbot') {
     assertOpenMausBotSafeFile(filePath);
   }
   if (isWrite) {
@@ -355,7 +488,7 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
   let diffSummary = '';
   let verifyFn: (written: string) => boolean;
 
-  if (cap.id === 'dsh') {
+  if (verifiedCap.id === 'dsh') {
     const patchEntry =
       `\n# RouterSync MCP Server Patch\n` +
       `- insert: mcpServers.routersync\n` +
@@ -367,7 +500,7 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
       : originalContent + patchEntry;
     diffSummary = `--- ${filePath} (before)\n+++ ${filePath} (after)\n+ insert: mcpServers.routersync -> command: node, args: ["${normalizedEntrypoint}"]`;
     verifyFn = (written) => written.includes('mcpServers.routersync');
-  } else if (cap.id === 'hermes' && ext === '.json') {
+  } else if (verifiedCap.id === 'hermes' && ext === '.json') {
     let existingJson: Record<string, unknown> = { mcpServers: {} };
     if (originalContent.trim()) {
       try {
@@ -396,8 +529,8 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
       const servers = parsed['mcpServers'] as Record<string, unknown> | undefined;
       return Boolean(servers && servers['routersync']);
     };
-  } else if (cap.id === 'hermes' || ext === '.yaml' || ext === '.yml') {
-    const topKey = cap.mcp.topLevelKey ?? 'mcp_servers';
+  } else if (verifiedCap.id === 'hermes' || ext === '.yaml' || ext === '.yml') {
+    const topKey = verifiedCap.mcp.topLevelKey ?? 'mcp_servers';
     newContent = upsertYamlMcpServer(originalContent, topKey, 'routersync', 'node', [
       normalizedEntrypoint,
     ]);
@@ -409,14 +542,14 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
       const servers = js[topKey] as Record<string, unknown> | undefined;
       return Boolean(servers && servers['routersync']);
     };
-  } else if (cap.id === 'codex' || ext === '.toml') {
-    const topKey = cap.mcp.topLevelKey ?? cap.companionCli?.topLevelKey ?? 'mcp_servers';
+  } else if (verifiedCap.id === 'codex' || ext === '.toml') {
+    const topKey = verifiedCap.mcp.topLevelKey ?? verifiedCap.companionCli?.topLevelKey ?? 'mcp_servers';
     newContent = upsertTomlMcpServerTable(originalContent, topKey, 'routersync', 'node', [
       normalizedEntrypoint,
     ]);
     diffSummary = `--- ${filePath} (before)\n+++ ${filePath} (after)\n+ [${topKey}.routersync] command = "node" args = ["${normalizedEntrypoint}"]`;
     verifyFn = (written) => verifyTomlMcpServerTable(written, topKey, 'routersync');
-  } else if (cap.id === 'opencode') {
+  } else if (verifiedCap.id === 'opencode') {
     const entry = {
       type: 'local',
       command: ['node', normalizedEntrypoint],
@@ -432,10 +565,10 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
     };
   } else {
     const entry: Record<string, unknown> =
-      cap.id === 'openmausbot'
+      verifiedCap.id === 'openmausbot'
         ? { command: 'node', args: [normalizedEntrypoint], enabled: true }
         : { command: 'node', args: [normalizedEntrypoint] };
-    const topKey = cap.mcp.topLevelKey ?? 'mcpServers';
+    const topKey = verifiedCap.mcp.topLevelKey ?? 'mcpServers';
     newContent = upsertJsoncNestedEntry(originalContent, topKey, 'routersync', entry);
     diffSummary = `--- ${filePath} (before)\n+++ ${filePath} (after)\n+ ${topKey}.routersync: ${JSON.stringify(entry)}`;
     verifyFn = (written) => {
@@ -443,14 +576,14 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
       const servers = value[topKey] as Record<string, unknown> | undefined;
       const rs = servers?.['routersync'] as Record<string, unknown> | undefined;
       if (!rs || rs['command'] !== 'node') return false;
-      if (cap.id === 'antigravity' && 'type' in rs) return false;
+      if (verifiedCap.id === 'antigravity' && 'type' in rs) return false;
       return true;
     };
   }
 
   if (!isWrite) {
     const report: McpInstallReport = {
-      client: cap.id,
+      client: verifiedCap.id,
       mode: 'dry-run',
       configFile: filePath,
       diff: diffSummary,
@@ -462,7 +595,7 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
     if (options.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
-      console.log(`[routersync] [DRY-RUN] Previewing ${cap.displayName} MCP configuration:`);
+      console.log(`[routersync] [DRY-RUN] Previewing ${verifiedCap.displayName} MCP configuration:`);
       console.log(`Target: ${filePath}`);
       console.log(diffSummary);
     }
@@ -480,11 +613,11 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
     console.log(`\nProposed change to: ${filePath}`);
     console.log(diffSummary);
     const confirmed = await askConfirmation(
-      `Are you sure you want to write to ${cap.displayName} MCP config? [yes/N]: `
+      `Are you sure you want to write to ${verifiedCap.displayName} MCP config? [yes/N]: `
     );
     if (!confirmed) {
       return {
-        client: cap.id,
+        client: verifiedCap.id,
         mode: 'live-write',
         configFile: filePath,
         diff: diffSummary,
@@ -504,19 +637,19 @@ export async function runMcpInstallCommand(options: McpInstallOptions): Promise<
 
   if (!writeOutcome.verified) {
     throw new Error(
-      `Read-back verification failed for ${cap.displayName}; automatic rollback restored ${filePath} from backup.`
+      `Read-back verification failed for ${verifiedCap.displayName}; automatic rollback restored ${filePath} from backup.`
     );
   }
 
   return {
-    client: cap.id,
+    client: verifiedCap.id,
     mode: 'live-write',
     configFile: filePath,
     backupFile: writeOutcome.backupFile,
     diff: diffSummary,
     success: true,
     rolledBack: false,
-    message: `Successfully configured ${cap.displayName} MCP server.`,
+    message: `Successfully configured ${verifiedCap.displayName} MCP server.`,
     timestamp,
   };
 }

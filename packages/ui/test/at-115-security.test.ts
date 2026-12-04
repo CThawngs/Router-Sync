@@ -14,6 +14,10 @@ describe('AT-115: Security & No External Leakage', () => {
 
     expect(indexHtml).toContain('http-equiv="Content-Security-Policy"');
     expect(indexHtml).toContain("default-src 'self'");
+    expect(indexHtml).toContain("object-src 'none'");
+    expect(indexHtml).toContain('name="description"');
+    expect(indexHtml).toContain('property="og:title"');
+    expect(indexHtml).toContain('rel="manifest"');
     expect(indexHtml).not.toContain('fonts.googleapis.com');
     expect(indexHtml).not.toContain('fonts.gstatic.com');
   });

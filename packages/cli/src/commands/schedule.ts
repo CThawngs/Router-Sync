@@ -453,6 +453,7 @@ function defaultSpawnFn(
     encoding: options?.encoding ?? 'utf8',
     timeout: options?.timeout,
     input: options?.input,
+    windowsHide: true,
   });
   return {
     status: res.status,
@@ -475,7 +476,7 @@ export function queryScheduleStatus(
   const run = options.spawnFn ?? defaultSpawnFn;
 
   if (platform === 'win32') {
-    const res = run('schtasks', ['/query', '/tn', WINDOWS_TASK_NAME], { encoding: 'utf8', timeout: 5_000 });
+    const res = run('schtasks', ['/query', '/tn', WINDOWS_TASK_NAME], { encoding: 'utf8', timeout: 15_000 });
     const installed = res.status === 0;
     return {
       os: 'windows',

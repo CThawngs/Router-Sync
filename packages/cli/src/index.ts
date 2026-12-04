@@ -447,8 +447,8 @@ export function createCliProgram(): Command {
 
   mcpCmd
     .command('install')
-    .description('Install read-only RouterSync MCP server into harness (all 9 WP1 harnesses)')
-    .requiredOption('--client <client>', 'Harness client type (hermes | claude-code | codex | antigravity | opencode | cursor | grok-bot | openmausbot | dsh)')
+    .description('Install read-only RouterSync MCP server into harness (all 9 WP1 harnesses + openclaw)')
+    .requiredOption('--client <client>', 'Harness client type (hermes | claude-code | codex | antigravity | opencode | cursor | grok-bot | openmausbot | dsh | openclaw)')
     .option('--print', 'Print harness configuration snippet without modifying files')
     .option('--write', 'Execute live file modification (requires interactive TTY confirmation)')
     .option('--yes', 'Rejected flag')

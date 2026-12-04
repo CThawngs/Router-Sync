@@ -56,6 +56,12 @@ export const App: React.FC = () => {
   const [theme] = useTheme();
   const [lang] = useLanguage();
 
+  useEffect(() => {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.lang = lang === 'en' ? 'en' : 'vi';
+    }
+  }, [lang]);
+
   const [currentScreen, setCurrentScreen] = useState<ScreenId>(getScreenFromHash);
   const [isAgentDrawerOpen, setIsAgentDrawerOpen] = useState(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
