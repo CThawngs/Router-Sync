@@ -103,6 +103,30 @@ import { isLowResource, applyLowResourcePriority } from '../low-resource.js';
 import { providerHasSingleModelGet } from '../verify/gateways.js';
 import { AGENT_APP_ADAPTERS } from '../apps/inspect.js';
 
+export const MAX_TICK_LOG_BYTES = 5 * 1024 * 1024; // 5 MiB per active tick.log
+
+export function rotateTickLogIfNeeded(
+  tickLogPath: string,
+  maxBytes: number = MAX_TICK_LOG_BYTES
+): boolean {
+  try {
+    if (!fs.existsSync(tickLogPath)) return false;
+    const stat = fs.statSync(tickLogPath);
+    if (stat.size < maxBytes) return false;
+    const rotatedPath = `${tickLogPath}.1`;
+    try {
+      if (fs.existsSync(rotatedPath)) fs.unlinkSync(rotatedPath);
+      fs.renameSync(tickLogPath, rotatedPath);
+    } catch {
+      fs.copyFileSync(tickLogPath, rotatedPath);
+      fs.truncateSync(tickLogPath, 0);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export type AutonomyMode = 'observe' | 'propose' | 'auto-safe';
 export type EffectiveTickMode = AutonomyMode | 'FROZEN';
 
@@ -2257,7 +2281,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         const slashIdx = step.indexOf('/');
         const prefix = slashIdx !== -1 ? step.slice(0, slashIdx) : 'unknown';
         const id = slashIdx !== -1 ? step.slice(slashIdx + 1) : step;
-        const provEntry = catalogState.providers[prefix];
+        const provEntry =
+          catalogState.providers[prefix] ?? catalogState.providers[canonicalPrefix(prefix)];
         const isSkippedScan =
           !provEntry ||
           (Boolean(provEntry.skipReason) &&
@@ -2825,7 +2850,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       for (const prefix of prefixesInCombo) {
         const addedSet = addedByPrefix.get(prefix);
         if (!addedSet || addedSet.size === 0) continue;
-        const provEntry = catalogState.providers[prefix];
+        const provEntry =
+          catalogState.providers[prefix] ?? catalogState.providers[canonicalPrefix(prefix)];
         const rState = getRouterStateFor(combo.router);
 
         for (const addedId of addedSet) {
@@ -4113,6 +4139,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     const latencyLogToken =
       detectionLatency.maxMs !== null ? String(detectionLatency.maxMs) : 'na';
     const logLine = `${nowIso} mode=${effectiveMode} requests=${totalRequests} changed=${changedProviders} unchanged=${unchangedProviders} backoff=${backoffSkipped} inbox_added=${inboxAdded} paid-requests=0 tokens=0 llm-calls=0 shrink_blocks=${JSON.stringify(Object.fromEntries(shrinkBlockReasons))} research_queue=${researchQueueCount} detection_latency_ms=${latencyLogToken} field_telemetry=${JSON.stringify(fieldTelemetry)}\n`;
+    rotateTickLogIfNeeded(tickLogPath);
     fs.appendFileSync(tickLogPath, logLine, 'utf8');
 
     if (options.json) {

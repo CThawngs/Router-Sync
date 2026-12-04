@@ -155,7 +155,7 @@ describe('C45-WP0: docs/RELEASE-CANDIDATE.md, CHANGELOG.md & tools/release/prepa
     expect(changelog).toContain('Read-only diagnostic snapshot');
   });
 
-  it('runs prepare-v1-release.mjs in --dry-run mode cleanly without modifying workspace 0.1.0 versions', () => {
+  it('runs prepare-v1-release.mjs in --dry-run mode cleanly without modifying workspace 1.0.0 versions', () => {
     expect(fs.existsSync(scriptPath)).toBe(true);
 
     const res = spawnSync(
@@ -183,9 +183,8 @@ describe('C45-WP0: docs/RELEASE-CANDIDATE.md, CHANGELOG.md & tools/release/prepa
     expect(report.privateCount).toBe(2);
     expect(report.entries.every((e) => e.written === false)).toBe(true);
 
-    // Workspace packages must remain at 0.1.0 so AT-167 stays green until WP9 release cut
     const cliPkg = JSON.parse(readRel('packages', 'cli', 'package.json')) as { version: string };
-    expect(cliPkg.version).toBe('0.1.0');
+    expect(cliPkg.version).toBe('1.0.0');
   });
 
   it('applies 1.0.0-rc.1 version bump cleanly on an isolated os.tmpdir() copy and rejects invalid targets', () => {

@@ -517,6 +517,7 @@ export function applyStepRemovals(
           });
           outcome.before[change.name] = raw.length;
           outcome.after[change.name] = kept.length;
+          data['name'] = change.name;
           data['models'] = kept;
           db.prepare('UPDATE combos SET data = ?, updated_at = ? WHERE id = ? AND name = ?').run(
             JSON.stringify(data),
@@ -609,11 +610,12 @@ export function applyStepReordering(
           }
 
           const reordered = change.orderedModelIds
-            .map((id) => objMap.get(id))
+            .map((id) => objMap.get(id) ?? id)
             .filter((m) => m !== undefined);
 
           outcome.before[change.name] = raw.length;
           outcome.after[change.name] = reordered.length;
+          data['name'] = change.name;
           data['models'] = reordered;
 
           db.prepare('UPDATE combos SET data = ?, updated_at = ? WHERE id = ? AND name = ?').run(

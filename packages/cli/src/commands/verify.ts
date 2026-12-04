@@ -17,7 +17,10 @@ import {
   loadCatalogState,
   loadAllRouterCombos,
   collectUsedComboSteps,
+  resolveCatalogPresence,
 } from './tick.js';
+import { canonicalPrefix } from '../sync/providers.js';
+import { stripModelsNamespace } from '../sync/step-exists.js';
 
 export interface VerifyCommandOptions {
   configPath?: string | undefined;
@@ -231,13 +234,25 @@ export async function runVerifyCommand(options: VerifyCommandOptions = {}): Prom
       const slashIdx = step.indexOf('/');
       const prefix = slashIdx !== -1 ? step.slice(0, slashIdx) : 'unknown';
       const id = slashIdx !== -1 ? step.slice(slashIdx + 1) : step;
-      const provEntry = catalogState.providers[prefix];
-      const isUnscanned = !provEntry || Boolean(provEntry.skipReason);
-      const unscannedReason = provEntry?.skipReason ?? (!provEntry ? 'nhà-cung-cấp-chưa-được-quét' : undefined);
-      const l1Exists = provEntry ? provEntry.ids.includes(id) : false;
-      const l1Status = provEntry ? provEntry.lastStatus : (isUnscanned ? 0 : (l1Exists ? 200 : 404));
-      const absenceCount = provEntry?.absenceCounts?.[id] ?? (l1Exists ? 0 : 1);
-      const firstAbsentAt = provEntry?.firstAbsentAt?.[id];
+      const provEntry =
+        catalogState.providers[prefix] ?? catalogState.providers[canonicalPrefix(prefix)];
+      const isSkippedScan =
+        !provEntry ||
+        (Boolean(provEntry.skipReason) &&
+          provEntry.skipReason !== 'MIN_INTERVAL_SKIPPED' &&
+          provEntry.skipReason !== '304_NOT_MODIFIED');
+      const unscannedReason = isSkippedScan
+        ? (provEntry?.skipReason ?? (!provEntry ? 'nhà-cung-cấp-chưa-được-quét' : undefined))
+        : undefined;
+      const presence = resolveCatalogPresence(provEntry, id);
+      const l1Exists = presence.l1Exists;
+      const l1Status = provEntry ? provEntry.lastStatus : 0;
+      const absenceCount = presence.absenceCount;
+      const bareId = stripModelsNamespace(id);
+      const firstAbsentAt =
+        provEntry?.firstAbsentAt?.[id] ??
+        provEntry?.firstAbsentAt?.[bareId] ??
+        provEntry?.firstAbsentAt?.[`models/${bareId}`];
       const firstAbsentAtMs = firstAbsentAt ? Date.parse(firstAbsentAt) : undefined;
       const isAdded = addedModelIds.has(id) || addedModelIds.has(step);
 
@@ -250,7 +265,7 @@ export async function runVerifyCommand(options: VerifyCommandOptions = {}): Prom
         firstAbsentAtMs,
         lastSeenAt: provEntry?.updatedAt,
         isAdded,
-        isUnscanned,
+        isUnscanned: isSkippedScan,
         unscannedReason,
       });
     }

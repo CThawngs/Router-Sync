@@ -387,6 +387,62 @@ describe('Round C4c1 Verification Engine & Wire-Up', () => {
       expect(res.isAbsentStable).toBe(false);
       expect(res.reasons.some((r) => r.includes('Hạn mức co rút'))).toBe(true);
     });
+
+    it('promotes stably absent covered provider models (>=3 scans, >=24h, absent on L2) to ĐÃ-XÁC-NHẬN-NGỪNG and rotates tick.log', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-v1-prune-'));
+      try {
+        const { rotateTickLogIfNeeded } = await import('../src/commands/tick.js');
+        const mockFetch: typeof fetch = async () => new Response(JSON.stringify({}), { status: 200 });
+        const summary = await runVerifyPhase({
+          stateDir: tmpDir,
+          nowMs,
+          fetchFn: mockFetch,
+          combos: [
+            {
+              name: '9Router-Dev',
+              router: '9router',
+              models: [
+                'groq/Qwen/Qwen3-32B',
+                ...Array.from({ length: 14 }, (_, idx) => `groq/llama-live-${idx}`),
+              ],
+            },
+          ],
+          models: [
+            {
+              id: 'Qwen/Qwen3-32B',
+              prefix: 'groq',
+              l1Exists: false,
+              l1Status: 200,
+              absenceCount: 4,
+              firstAbsentAtMs: nowMs - 30 * 3600 * 1000,
+            },
+            ...Array.from({ length: 14 }, (_, idx) => ({
+              id: `llama-live-${idx}`,
+              prefix: 'groq',
+              l1Exists: true,
+              l1Status: 200,
+              absenceCount: 0,
+            })),
+          ],
+          silent: true,
+        });
+
+        const retiredRec = summary.records.find((r) => r.fullStep === 'groq/Qwen/Qwen3-32B');
+        expect(retiredRec?.label).toBe('ĐÃ-XÁC-NHẬN-NGỪNG');
+        expect(retiredRec?.flags).toContain('ABSENT-STABLE');
+        expect(summary.absentStableCandidates).toContain('groq/Qwen/Qwen3-32B');
+        expect(summary.labels['ĐÃ-XÁC-NHẬN-NGỪNG']).toBe(1);
+        expect(summary.labels['ĐÃ-XÁC-NHẬN-CÒN']).toBe(14);
+
+        const logPath = path.join(tmpDir, 'tick.log');
+        fs.writeFileSync(logPath, 'X'.repeat(1024), 'utf8');
+        expect(rotateTickLogIfNeeded(logPath, 512)).toBe(true);
+        expect(fs.existsSync(`${logPath}.1`)).toBe(true);
+        expect(fs.statSync(`${logPath}.1`).size).toBe(1024);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('A8: Research Submission & Inbox Management', () => {

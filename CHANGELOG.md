@@ -5,32 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0] - Unreleased (C45 Full-Spec Target; optional 1.0.0-rc.1 on dist-tag next)
+## [1.0.0] - 2026-12-04
 
-Full-specification public release target fulfilling `S1`–`S10` (`docs/SPEC.md`), superseding the unreleased `0.1.0` read-only diagnostic snapshot. Owner will publish straight to `1.0.0` (with optional `1.0.0-rc.1` preview on npm dist-tag `next`) only after `WP0`–`WP9` complete and pass the owner's live pilot (`WP9`).
+Full-specification public release fulfilling `S1`–`S10` (`docs/SPEC.md`), superseding the unreleased `0.1.0` read-only diagnostic snapshot across Windows, macOS (Intel & Apple Silicon), and Linux (x64 & arm64).
 
-### Added (C45 WP0 & M1–M4 Foundations Carried Into 1.0.0)
+### Added (C45 `WP0`–`WP9`, Real-Time Model Pruning & Production Hardening)
 - **Canonical Specification & Traceability (`WP0`, Phục vụ: S10):**
-  - `docs/SPEC.md` recording `S1`–`S10` verbatim as the single source of truth, a verified `file:line` gap table against `main` (`2ea12c4`), and the C45 safety invariants (`Phục vụ: S#`, 3-level per-target modes `propose` / `auto-safe` / `off` with promotion gate, mandatory `backup -> atomic write -> read-back -> auto-rollback`, sandbox-copy-only team testing, and 0 LLM calls in product code).
-  - Updated `docs/ROADMAP.md` promoting Phase 5 (multi-harness ecosystem) and controlled `auto-safe` out of deferred post-v1 into active `1.0.0` work.
-  - `docs/RELEASE-CANDIDATE.md` and `tools/release/prepare-v1-release.mjs` (dry-run by default; opt-in `--write` for owner-executed `1.0.0` / `1.0.0-rc.1` version bumps across the workspace).
-  - `docs/BACKLOG.md` C45 section defining `WP0`–`WP9` work packages with mandatory `Phục vụ: S#` traceability and automated contract verification (`test/docs/c45-wp0-spec.test.ts`).
-- **M1–M4 Hardening Foundations (`#57`–`#69`, `main` @ `2ea12c4`):**
-  - CI health signals (`E2E-DAEMON-HEALTH-SIGNAL`), OmniRoute `comboModels` & `comboNames` drift resolution (`M1`).
-  - Scoped `GrantFile` lifecycle (`ADR-MAINTAIN-02`), single-use HMAC `ApprovalToken`, outbound webhook alerts, and honest serving-path read-back (`M2`).
-  - 5-OS tarball packaging allowlist verifier (`tools/agent/pack-verify.mjs`), resource variance harness (`tools/agent/resource-variance.mjs`), and SQLite driver evaluation (`ADR-SQLITE-01`) (`M3`).
-  - Unified documentation & offline hermetic CLI fixture smoke tests, multi-surface security auditor (`tools/agent/security-audit.mjs`, `SECURITY.md`), and client-side stream probe `RequestBudget` / `reconcileSentVsUsage` (`M4`, `W2`).
-
-### Planned (`WP1`–`WP9` for `1.0.0`)
-- **`WP1` (`S2, S3, S6`):** Verified Harness Capability Matrix (evidence tiers A/B/C) feeding `mcp install` and `schedule install`.
-- **`WP2` (`S3`):** Full harness write adapters (`inspect`, `plan`, `apply`, `rollback`, `read-back`) preserving formatting/comments for key-present providers.
-- **`WP3` (`S1, S3, S7`):** Two-tier real-time research loop (Tier 0 scheduled 0-token scan + Tier 1 agent web research via `submit_research` MCP tool with official domain verification and detection latency logging).
-- **`WP4` (`S3, S4, S9`):** Controlled automation (`standing consent` policy file, `apply_plan` MCP tool, 3-level `propose` / `auto-safe` / `off` per target, policy-scoped targets replacing `^test-\d+$`, emergency `freeze` command, and automated rollback tests).
-- **`WP5` (`S4`):** Personalized strategy & combo selector (`list_strategies`, reliability-ranked 12–15 step cap excluding HANG/DEAD) and LiteLLM adapter.
-- **`WP6` (`S5`):** Adaptive user interview (`<= 12` questions, everyday non-technical examples, explicit assumptions in `profile.yaml`, MCP skill/prompt per harness).
-- **`WP7` (`S6`):** 4-tier schedule ladder (native zero-LLM harness cron → OS scheduler → MCP `tick_if_due` → daemon) and `doctor` staleness reporting.
-- **`WP8` (`S7`):** Token ledger separating `tokens=0` ticks from agent research sessions, weekly session cap, `cost_report` MCP tool, and 0-LLM-call product verification tests.
-- **`WP9` (`S9`):** Live pilot readiness (`LIVE-E2E-v2` runbook + `live-check` pre-flight tool, owner-only pilot execution gate).
+  - `docs/SPEC.md` recording `S1`–`S10` verbatim as the single source of truth, a verified `file:line` gap table, and C45 safety invariants (`Phục vụ: S#`, 3-level per-target modes `propose` / `auto-safe` / `off` with promotion gate, mandatory `backup -> atomic write -> read-back -> auto-rollback`, sandbox-copy-only team testing, and 0 LLM calls in product code).
+  - `docs/RELEASE-CANDIDATE.md`, `docs/BACKLOG.md`, and `tools/release/prepare-v1-release.mjs` bumping all workspace manifests uniformly to `1.0.0`.
+- **Verified Harness Capability Matrix & Byte-Preserving Write Adapters (`WP1`–`WP2`, Phục vụ: S2, S3, S6):**
+  - Canonical harness matrix (`packages/core/src/harness/harness-matrix.json`) across Hermes, Claude Code, Codex, Antigravity, OpenCode, Cursor, Grok bot, and OpenMausBot.
+  - Full `apps inspect|plan|apply|rollback|drift` adapters preserving comments, indentation, and line endings across YAML, JSONC, JSON, and Cordis configs while refusing `bots.json` and `routines.json`.
+- **Two-Tier Real-Time Provider Deprecation & Unsupported-Model Pruning (`WP3`, Phục vụ: S1, S3, S7):**
+  - Tier 0 scheduled zero-token L1/L2/L3 catalog & changelog verification joined with Tier 1 official-domain-verified `submit_research` evidence (`research-evidence.json`, `research-queue.json`, and `detectionLatencyMs` telemetry).
+  - Accurate `resolveCatalogPresence` and canonical provider alias resolution (`canonicalPrefix`) in `routersync verify` & `routersync tick` so `MIN_INTERVAL_SKIPPED` / `304_NOT_MODIFIED` and router aliases (`nv`, `hf`, `or`, `google`, `oc`) are never misclassified as `CHƯA-QUÉT`.
+  - Real combo membership `comboStepCount` / `dropCount` evaluation and automatic promotion of `ABSENT-STABLE` (`>= 3` scans, `>= 24h`, absent on L2, `<= 10%` shrink cap) to `ĐÃ-XÁC-NHẬN-NGỪNG` for clean pruning of unsupported models while keeping supported models intact.
+  - Updated official Google Gemini deprecations URL (`https://ai.google.dev/gemini-api/docs/deprecations`) and 2026-12-04 verified source registry (`registry/sources.yaml`).
+- **Controlled Automation, Fail-Closed Write Gate & Signed Provenance (`WP4`, C71/C72, Phục vụ: S3, S4, S9):**
+  - Standing consent (`consent`), emergency kill-switch (`freeze`), HMAC-SHA256 `ApprovalToken` & `apply_plan` MCP tool, and fail-closed `assertWritePathAllowed` + `WriteAuditContext` + HMAC-signed `apply-history.json` intent/completion receipts across `write.ts`, `adapter-9router`, and `adapter-omniroute`.
+  - OmniRoute `data.name = combo.name` preservation across both `OmniRouteAdapter.comboToPayload` and narrow `applyStepRemovals` / `applyStepReordering` writers.
+- **Personalized Strategy Selector, Adaptive Interview, 4-Tier Schedule Ladder & Bounded Log Rotation (`WP5`–`WP8`, Phục vụ: S4, S5, S6, S7):**
+  - `list_strategies` reliability-ranked combo planner + LiteLLM config adapter (`WP5`), adaptive `<= 12`-question onboarding interview (`WP6`), 4-tier OS/harness `schedule install|status|uninstall` + MCP `tick_if_due` (`WP7`), and zero-LLM `OutboundGuard` + `cost_report` ledger (`WP8`).
+  - Automatic 5 MiB bounded log rotation (`tick.log` -> `tick.log.1`) in `routersync tick` with seamless multi-segment reading in `routersync field-report`.
+- **Live Pilot Readiness & Sanitized Field Diagnostics (`WP9`, C49/C50, Phục vụ: S9, S10):**
+  - `routersync live-check` pre-flight verifier, `docs/runbook/LIVE-E2E-v2.md`, and strictly read-only two-stage scrubbed `routersync field-report` exporter.
+- **M1–M4 Hardening Foundations (`#57`–`#69`):**
+  - 5-OS tarball packaging allowlist verifier (`tools/agent/pack-verify.mjs`), resource variance harness (`tools/agent/resource-variance.mjs`), multi-surface security auditor (`tools/agent/security-audit.mjs`, `SECURITY.md`), and client-side stream probe `RequestBudget` / `reconcileSentVsUsage`.
 
 ## [Unreleased] — C13
 

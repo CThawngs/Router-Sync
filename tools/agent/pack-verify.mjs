@@ -654,10 +654,14 @@ function runCleanInstallAndSmokePhase(packages, repoRoot, workDir, runNpm) {
   fs.mkdirSync(farCwd, { recursive: true });
 
   // 1. --version
+  const expectedCliVersion = String(
+    JSON.parse(fs.readFileSync(path.join(repoRoot, 'packages', 'cli', 'package.json'), 'utf8'))
+      .version ?? ''
+  ).trim();
   const verRes = runInstalledCli(['--version']);
-  if (verRes.status !== 0 || verRes.stdout.trim() !== '0.1.0') {
+  if (verRes.status !== 0 || verRes.stdout.trim() !== expectedCliVersion) {
     throw new Error(
-      `Clean CLI --version failed (exit ${verRes.status}, stdout="${verRes.stdout.trim()}")`
+      `Clean CLI --version failed (exit ${verRes.status}, stdout="${verRes.stdout.trim()}", expected="${expectedCliVersion}")`
     );
   }
 

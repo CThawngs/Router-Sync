@@ -1,10 +1,11 @@
 # Security Policy
 
-## 1. Supported Versions & v0.1 Security Scope
+## 1. Supported Versions & v1.0 Security Scope
 
 | Version | Supported | Default Posture |
 |---|---|---|
-| `0.1.0` | Yes | Read-only by default (`scan`, `plan`, `status`, `doctor`, `verify`, `tick`, `combos stale`, `apps drift`, loopback daemon, 24 MCP tools). All write paths fail closed without explicit human authorization. |
+| `1.0.0` | Yes | Read-only by default (`scan`, `plan`, `status`, `doctor`, `verify`, `tick`, `combos stale`, `apps drift`, loopback daemon, 24 MCP tools). All write paths fail closed without explicit human authorization or verified standing consent (`propose` / `auto-safe`). |
+| `0.1.0` | Unreleased diagnostic snapshot | Read-only by default (`scan`, `plan`, `status`, `doctor`, `verify`, `tick`, `combos stale`, `apps drift`, loopback daemon, 24 MCP tools). All write paths fail closed without explicit human authorization. |
 
 ### Read-Only Default Surface
 

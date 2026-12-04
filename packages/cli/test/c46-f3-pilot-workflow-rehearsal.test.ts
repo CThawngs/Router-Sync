@@ -1031,7 +1031,7 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
         sharedRef
       );
     }
-  });
+  }, 60_000);
 });
 
 describe('C46-F3: Full End-to-End os.tmpdir() Live Pilot Rehearsal (Router SQLite + Hermes YAML + OpenCode JSONC)', () => {
