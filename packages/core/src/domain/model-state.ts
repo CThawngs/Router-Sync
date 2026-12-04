@@ -15,6 +15,11 @@ import {
   NINE_ROUTER_PROVIDER_MODELS,
   NINE_ROUTER_EXPECTED_APP_VERSION,
 } from './9router-provider-models.js';
+import {
+  canonicalProviderId,
+  equivalentProviderKeys,
+  normalizeProviderToken,
+} from './provider-aliases.js';
 
 export { NINE_ROUTER_EXPECTED_APP_VERSION, NINE_ROUTER_PROVIDER_ALIASES };
 
@@ -34,16 +39,41 @@ export interface ModelTierClassification {
  */
 export const DEFAULT_AVAILABILITY_SOURCE: 'direct' | 'snapshot' = 'snapshot';
 
+const HUGGINGFACE_EQUIVALENTS = [
+  'huggingface',
+  'hf',
+  'hugging-face',
+  'hugging_face',
+  'hf-inference',
+  'huggingface-inference',
+  'hf-hub',
+  'huggingface-hub',
+];
+
 export const PROVIDER_ALIASES: Record<string, string[]> = {
   google: ['gemini'],
   gemini: ['google'],
+  huggingface: HUGGINGFACE_EQUIVALENTS.filter((k) => k !== 'huggingface'),
+  hf: HUGGINGFACE_EQUIVALENTS.filter((k) => k !== 'hf'),
+  'hugging-face': HUGGINGFACE_EQUIVALENTS.filter((k) => k !== 'hugging-face'),
+  hugging_face: HUGGINGFACE_EQUIVALENTS.filter((k) => k !== 'hugging_face'),
+  'hf-inference': HUGGINGFACE_EQUIVALENTS.filter((k) => k !== 'hf-inference'),
+  'huggingface-inference': HUGGINGFACE_EQUIVALENTS.filter((k) => k !== 'huggingface-inference'),
+  'hf-hub': HUGGINGFACE_EQUIVALENTS.filter((k) => k !== 'hf-hub'),
+  'huggingface-hub': HUGGINGFACE_EQUIVALENTS.filter((k) => k !== 'huggingface-hub'),
 };
 
 export function getProviderAliases(provider: string): string[] {
-  const norm = provider.trim().toLowerCase();
-  const aliases = PROVIDER_ALIASES[norm];
-  if (!aliases) return [norm];
-  return [norm, ...aliases];
+  const lower = provider.trim().toLowerCase();
+  const norm = normalizeProviderToken(provider);
+  const aliases = PROVIDER_ALIASES[lower] ?? PROVIDER_ALIASES[norm];
+  if (!aliases) {
+    if (canonicalProviderId(norm) === 'huggingface') {
+      return [...new Set([lower, ...equivalentProviderKeys(norm)])];
+    }
+    return [lower];
+  }
+  return [...new Set([lower, norm, ...aliases])];
 }
 
 /**

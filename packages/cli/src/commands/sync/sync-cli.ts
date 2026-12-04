@@ -44,11 +44,16 @@ import {
 import {
   readLastSync,
   writeLastSync,
+  recordLastAppliedFromRouters,
   readPendingPlan,
   writePendingPlan,
   deletePendingPlan,
   confirm as confirmWord,
 } from './sync-state.js';
+import {
+  detectDirectWriteDrift,
+  type ComboRouterKind,
+} from '../../sync/combo-content-hash.js';
 
 export interface SyncCommandOptions {
   configPath?: string | undefined;
@@ -107,7 +112,7 @@ export async function runSyncCommand(options: SyncCommandOptions = {}): Promise<
     return;
   }
 
-  if (!(await confirmWord('chay', 'Gõ "chay" để bắt đầu quét model của các nhà cung cấp trên: '))) {
+  if (!(await confirmWord('chay', 'Gõ "chạy" (hoặc "chay") để bắt đầu quét model của các nhà cung cấp trên: '))) {
     console.log('SYNC-REFUSED step=pre-scan (không nhận được "chay").');
     process.exitCode = 2;
     return;
@@ -234,7 +239,7 @@ export async function runSyncCommand(options: SyncCommandOptions = {}): Promise<
     }
   }
 
-  if (!(await confirmWord('chay', 'Gõ "chay" để sao lưu và áp dụng kế hoạch trên: '))) {
+  if (!(await confirmWord('chay', 'Gõ "chạy" (hoặc "chay") để sao lưu và áp dụng kế hoạch trên: '))) {
     console.log('SYNC-REFUSED step=pre-apply (không nhận được "chay").');
     process.exitCode = 2;
     return;
@@ -354,6 +359,9 @@ async function applyPlan(views: RouterView[], plan: SyncPlan): Promise<void> {
   }
 
   writeLastSync(record);
+  if (Object.keys(record.routers).length > 0) {
+    recordLastAppliedFromRouters(Object.keys(record.routers) as RouterName[]);
+  }
   // The plan has been consumed; a second --apply must not reuse it.
   deletePendingPlan();
 
@@ -419,7 +427,7 @@ export async function runUndoCommand(options: UndoCommandOptions = {}): Promise<
     return;
   }
 
-  if (!(await confirmWord('chay', `Gõ "chay" để khôi phục combo từ ${backupPath}: `))) {
+  if (!(await confirmWord('chay', `Gõ "chạy" (hoặc "chay") để khôi phục combo từ ${backupPath}: `))) {
     console.log('UNDO-REFUSED (không nhận được "chay").');
     process.exitCode = 2;
     return;
@@ -471,6 +479,9 @@ export async function runUndoCommand(options: UndoCommandOptions = {}): Promise<
   }
   for (const error of outcome.errors)
     console.log(`UNDO-APPLY-ERROR router=${routerName} ${error}`);
+  if (outcome.written.length > 0 && outcome.errors.length === 0) {
+    recordLastAppliedFromRouters([routerName]);
+  }
   console.log(
     `UNDO-FENCE before=${fenceBefore.digest} after=${fenceAfter.digest} same=${
       fenceBefore.digest === fenceAfter.digest
@@ -509,8 +520,27 @@ export async function runSyncStatusCommand(options: SyncCommandOptions = {}): Pr
     if (backups[0]) console.log(`  newest-backup ${backups[0].path}`);
   }
 
+  const dbPaths: Partial<Record<ComboRouterKind, string>> = {};
+  for (const router of config.routers) {
+    if (router.adapter === '9router' || router.adapter === 'omniroute') {
+      dbPaths[router.adapter] = resolveRouterDbPath(router);
+    }
+  }
+  const directWriteDrift = detectDirectWriteDrift({ dbPaths });
+  for (const item of directWriteDrift.findings) {
+    console.log(
+      `[DIRECT_WRITE_DETECTED] router=${item.router} combo=${item.comboName} updatedAtUnchanged=${item.updatedAtUnchanged} orderDiffCount=${item.orderDiffCount} expected=${item.expectedHash.slice(0, 12)} actual=${item.actualHash.slice(0, 12)}`
+    );
+  }
+
   if (options.json) {
-    console.log(JSON.stringify({ lastSync: record, backupsDir: backupsDirectory() }, null, 2));
+    console.log(
+      JSON.stringify(
+        { lastSync: record, backupsDir: backupsDirectory(), directWriteDrift },
+        null,
+        2
+      )
+    );
   }
 }
 
@@ -540,7 +570,7 @@ export async function runOmniRouteBackfillCliCommand(options: {
         `  combo=${c.name} id=${c.id} steps=${c.stepsBefore}->${c.stepsAfter} keys=[${c.keysBefore.join(',')}]->[${c.keysAfter.join(',')}]`
       );
     }
-    if (!(await confirmWord('chay', 'Gõ "chay" để sao lưu và áp dụng bù khóa data.name trên: '))) {
+    if (!(await confirmWord('chay', 'Gõ "chạy" (hoặc "chay") để sao lưu và áp dụng bù khóa data.name trên: '))) {
       console.log('OMNIROUTE-BACKFILL-REFUSED (không nhận được "chay").');
       process.exitCode = 2;
       return;

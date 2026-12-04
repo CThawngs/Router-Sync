@@ -17,7 +17,9 @@
 import {
   FORBIDDEN_LLM_PATH_PATTERNS,
   OutboundGuardError,
+  canonicalProviderId,
   locateRouterDb,
+  normalizeProviderToken,
   openBetterSqlite3,
   type SqliteDriver,
 } from '@routersync/core';
@@ -241,7 +243,12 @@ export function looksEncrypted(value: string | undefined): boolean {
 
 export function canonicalPrefix(prefix: string): string {
   const lower = prefix.trim().toLowerCase();
-  return prefixAliases()[lower] ?? lower;
+  const norm = normalizeProviderToken(prefix);
+  const aliases = prefixAliases();
+  if (aliases[lower]) return aliases[lower]!;
+  if (aliases[norm]) return aliases[norm]!;
+  if (canonicalProviderId(norm) === 'huggingface') return 'huggingface';
+  return lower;
 }
 
 export function resolveProviderTargets(

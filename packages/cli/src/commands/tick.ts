@@ -43,6 +43,8 @@ import {
   atomicWriteFileSync,
   canonicalizeResearchProvider,
   computeCanonicalTickPlanHash,
+  equivalentProviderKeys,
+  lookupByProviderAlias,
   planCombos,
   readFreezeState,
   readStandingConsent,
@@ -57,8 +59,10 @@ import {
   researchEvidenceIdentity,
   researchEvidenceLineageIdentity,
   loadResearchQueue,
+  locateRouterDb,
   openBetterSqlite3,
   readRouterModelState,
+  resolveSingleConfiguredDbPath,
   saveResearchEvidence,
   saveResearchQueue,
   sendActionableWebhook,
@@ -74,7 +78,13 @@ import {
 } from '@routersync/core';
 import type { ComboDefinition, Plan, WriteAuditContext } from '@routersync/adapter-sdk';
 import { cliBuildIdentifier } from '../sync/write.js';
-import { loadConfigFile, resolveConfigFilePath, resolveRouterDbPath } from '../config/loader.js';
+import {
+  detectDirectWriteDrift,
+  resolveSyncStateDirReadOnly,
+  type ComboRouterKind,
+  type DirectWriteDriftReport,
+} from '../sync/combo-content-hash.js';
+import { loadConfigFile } from '../config/loader.js';
 import { createAdapterForRouter } from '../adapters.js';
 import {
   HARNESS_WRITE_ADAPTERS,
@@ -508,6 +518,7 @@ export interface TickPlanFile {
   harnessActions: TickHarnessPlanAction[];
   blockedRemovals: BlockedRemovalRecord[];
   detectionLatency: DetectionLatencySummary;
+  directWriteDrift?: DirectWriteDriftReport | undefined;
 }
 
 export interface TickCommandOptions {
@@ -602,6 +613,7 @@ export interface TickRunSummary {
   shrinkBlockReasons?: Record<string, string[]>;
   absentNotInCombo?: Record<string, string[]>;
   webhookDelivery?: WebhookDeliveryResult | undefined;
+  directWriteDrift?: DirectWriteDriftReport | undefined;
 }
 
 const BACKOFF_MIN_MS = 2 * 60 * 1000;       // 2m
@@ -904,7 +916,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     const nowIso = new Date(nowMs).toISOString();
     const resolvedPlansDir = options.plansDir ?? path.join(sDir, 'plans');
 
-    const { config } = loadConfigFile(options.configPath);
+    const { config, filePath: loadedConfigFilePath } = loadConfigFile(options.configPath);
 
     const catalogPath = path.join(sDir, 'tick-catalog.json');
     const statusPath = path.join(sDir, 'status.json');
@@ -1163,6 +1175,35 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     let backoffSkipped = 0;
     const providerSummaries: TickRunSummary['providers'] = [];
     const newInboxCandidates: TickInboxItem[] = [];
+    const tickConfigDir = loadedConfigFilePath
+      ? path.dirname(path.resolve(loadedConfigFilePath))
+      : undefined;
+    const tickDbPaths: Partial<Record<ComboRouterKind, string>> = {};
+    for (const rCfg of config.routers) {
+      if (rCfg.adapter === '9router' || rCfg.adapter === 'omniroute') {
+        const rawDbPath = rCfg.db?.path?.trim();
+        tickDbPaths[rCfg.adapter] = rawDbPath
+          ? resolveSingleConfiguredDbPath(rawDbPath, tickConfigDir)
+          : locateRouterDb(rCfg.adapter);
+      }
+    }
+    const directWriteDrift = detectDirectWriteDrift({
+      syncStateDir: options.env ? resolveSyncStateDirReadOnly(options.env) : undefined,
+      controlStateDir: sDir,
+      dbPaths: tickDbPaths,
+    });
+    for (const item of directWriteDrift.findings) {
+      newInboxCandidates.push({
+        id: `direct-write-detected-${item.router}-${item.comboName}-${item.actualHash.slice(0, 12)}`,
+        title: `[DIRECT_WRITE_DETECTED] Combo ${item.router}/${item.comboName} bị thay đổi ngoài luồng`,
+        type: 'warning',
+        timestamp: nowIso,
+        body: `Phát hiện băm nội dung lệch với last-applied.json (expected=${item.expectedHash.slice(0, 12)}, actual=${item.actualHash.slice(0, 12)}, updatedAtUnchanged=${item.updatedAtUnchanged}, orderDiffCount=${item.orderDiffCount}). Hệ thống giữ nguyên DB, chờ chủ dự án kiểm tra.`,
+        provider: item.router,
+        label: 'DIRECT_WRITE_DETECTED',
+        proposed_by: { kind: 'system', source: 'tick' },
+      });
+    }
     const loadedDetectionCount = absenceDetections.length + officialNoticeDetections.length;
     let detectionHistoryCapExceeded = loadedDetectionCount > MAX_DETECTION_RECORDS ||
       (loadedDetectionCount >= MAX_DETECTION_RECORDS &&
@@ -2306,7 +2347,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         const prefix = slashIdx !== -1 ? step.slice(0, slashIdx) : 'unknown';
         const id = slashIdx !== -1 ? step.slice(slashIdx + 1) : step;
         const provEntry =
-          catalogState.providers[prefix] ?? catalogState.providers[canonicalPrefix(prefix)];
+          lookupByProviderAlias(catalogState.providers, prefix) ??
+          catalogState.providers[canonicalPrefix(prefix)];
         const isSkippedScan =
           !provEntry ||
           (Boolean(provEntry.skipReason) &&
@@ -2322,7 +2364,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         const absenceCount = presence.absenceCount;
         const firstAbsentAt = lookupModelRecordValue(provEntry?.firstAbsentAt, id);
         const firstAbsentAtMs = firstAbsentAt ? Date.parse(firstAbsentAt) : undefined;
-        const addedSetForPrefix = addedByPrefix.get(prefix);
+        const addedSetForPrefix = lookupByProviderAlias(addedByPrefix, prefix);
         const isAdded = addedSetForPrefix ? catalogContainsModelId(addedSetForPrefix, id) : false;
 
         realModels.push({
@@ -2579,7 +2621,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       replacementModelId: string | null;
       officialNotice?: OfficialNoticeDetectionRecord | undefined;
     } {
-      const provEntry = catalogState.providers[prefix];
+      const provEntry =
+        lookupByProviderAlias(catalogState.providers, prefix) ??
+        catalogState.providers[canonicalPrefix(prefix)];
       const ev = findEvidenceForModel(prefix, modelId);
       const fullStep = `${prefix}/${modelId}`;
       const verifyRec = verifyRecordsByStep.get(fullStep);
@@ -2610,7 +2654,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
       const firstAbsentAt = lookupModelRecordValue(provEntry?.firstAbsentAt, modelId) ?? null;
 
-      const officialEvidenceAt = qualifyingScanStarts.get(prefix) ?? nowMs;
+      const officialEvidenceAt = lookupByProviderAlias(qualifyingScanStarts, prefix) ?? nowMs;
       // Path 1a: Verified official deprecation evidence in research-evidence.json
       if (ev.official && ev.official.verdict === 'deprecated') {
         const shutdownMs = ev.official.shutdownDate ? Date.parse(ev.official.shutdownDate) : null;
@@ -2873,10 +2917,11 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           .filter(Boolean)
       );
       for (const prefix of prefixesInCombo) {
-        const addedSet = addedByPrefix.get(prefix);
+        const addedSet = lookupByProviderAlias(addedByPrefix, prefix);
         if (!addedSet || addedSet.size === 0) continue;
         const provEntry =
-          catalogState.providers[prefix] ?? catalogState.providers[canonicalPrefix(prefix)];
+          lookupByProviderAlias(catalogState.providers, prefix) ??
+          catalogState.providers[canonicalPrefix(prefix)];
         const rState = getRouterStateFor(combo.router);
 
         for (const addedId of addedSet) {
@@ -2965,7 +3010,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
           const fullStep = `${hp.providerId}/${modelId}`;
           const canonHp = canonicalizeResearchProvider(hp.providerId);
-          const hpCatalogEntry = catalogState.providers[hp.providerId];
+          const hpCatalogEntry =
+            lookupByProviderAlias(catalogState.providers, hp.providerId) ??
+            catalogState.providers[canonicalPrefix(hp.providerId)];
           const liveIdsForHp = new Set(
             (hpCatalogEntry?.ids ?? []).filter((m) => resolveCatalogPresence(hpCatalogEntry, m).l1Exists)
           );
@@ -3040,7 +3087,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               const fullStep = `${hp.providerId}/${rem.modelId}`;
               const epId = !isOfficialRemoval
                 ? (lookupModelRecordValue(
-                    catalogState.providers[hp.providerId]?.pendingEpisodes,
+                    lookupByProviderAlias(catalogState.providers, hp.providerId)?.pendingEpisodes,
                     rem.modelId
                   ) ??
                   `ep-${hp.providerId}-${rem.modelId}-${rem.sourceFirstChangedAt ?? planActionNowIso}`)
@@ -3085,8 +3132,10 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
         // Harness ADD_MODEL actions for newly discovered non-blacklisted models
         if (!explicitUnverifiable) {
-          const addedSet = addedByPrefix.get(hp.providerId);
-          const provEntry = catalogState.providers[hp.providerId];
+          const addedSet = lookupByProviderAlias(addedByPrefix, hp.providerId);
+          const provEntry =
+            lookupByProviderAlias(catalogState.providers, hp.providerId) ??
+            catalogState.providers[canonicalPrefix(hp.providerId)];
           if (addedSet && addedSet.size > 0) {
             for (const addedId of addedSet) {
               const fullStep = `${hp.providerId}/${addedId}`;
@@ -3274,7 +3323,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
     // Triggers 2, 3, 4 on verified model records (strictly excluding 429/5xx/401/unscanned transport failures)
     for (const [fullStep, rec] of verifyRecordsByStep.entries()) {
-      const provEntry = catalogState.providers[rec.prefix];
+      const provEntry =
+        lookupByProviderAlias(catalogState.providers, rec.prefix) ??
+        catalogState.providers[canonicalPrefix(rec.prefix)];
       const isTransportOrUnscanned =
         Boolean(rec.unscannedReason) ||
         rec.label === 'CHƯA-QUÉT' ||
@@ -3287,7 +3338,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
       const ev = findEvidenceForModel(rec.prefix, rec.id);
       const isActiveTargetModel = targetsByStep.has(fullStep);
-      const isAddedCandidate = addedByPrefix.get(rec.prefix)?.has(rec.id) ?? false;
+      const isAddedCandidate = lookupByProviderAlias(addedByPrefix, rec.prefix)?.has(rec.id) ?? false;
       const affectedTargets = [
         ...(targetsByStep.get(fullStep) ?? targetsByPrefix.get(rec.prefix) ?? new Set<string>()),
       ];
@@ -3376,9 +3427,18 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             pastL3NoticeMs <= nowMs;
 
           const aliasPrefix = PROVIDER_ALIASES[rec.prefix.toLowerCase()] ?? rec.prefix.toLowerCase();
-          const l2Bucket =
+          let l2Bucket =
             l2NormKeysByProvider.get(rec.prefix.toLowerCase()) ??
             l2NormKeysByProvider.get(aliasPrefix);
+          if (!l2Bucket) {
+            for (const eq of equivalentProviderKeys(rec.prefix)) {
+              const candidate = l2NormKeysByProvider.get(eq.toLowerCase());
+              if (candidate) {
+                l2Bucket = candidate;
+                break;
+              }
+            }
+          }
           const matchedCanonId = l2Bucket?.get(normalizeModelKey(rec.id));
           const divergentIdConflict = Boolean(matchedCanonId && matchedCanonId !== rec.id);
 
@@ -3438,6 +3498,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       harnessActions,
       blockedRemovals,
       detectionLatency,
+      ...(directWriteDrift.baselinePresent ? { directWriteDrift } : {}),
     };
     atomicWriteFileSync(tickPlanPath, JSON.stringify(tickPlan, null, 2));
     // Immutable per-plan artifact: `pilot-report` joins receipts -> plan -> action
@@ -3459,7 +3520,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       const reason = action.reason;
       // Use the same provider catalog persisted for this tick, before a later scan
       // can overwrite the evidence used for this removal.
-      const entry = catalogState.providers[provider];
+      const entry =
+        lookupByProviderAlias(catalogState.providers, provider) ??
+        catalogState.providers[canonicalPrefix(provider)];
       const entryPresence = resolveCatalogPresence(entry, modelId);
       const inProviderCatalog =
         entry &&
@@ -3617,7 +3680,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             });
           }
         }
-        const configDir = path.dirname(path.resolve(resolveConfigFilePath(options.configPath)));
+        const configDir = tickConfigDir;
 
         // 1. Router combo auto-safe execution
         const groupedRouterActions = new Map<
@@ -3661,7 +3724,11 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             continue;
           }
 
-          const dbPath = resolveRouterDbPath(routerCfg, configDir);
+          const rawDbPath = routerCfg.db?.path?.trim();
+          const dbPath =
+            rawDbPath && (routerCfg.adapter === '9router' || routerCfg.adapter === 'omniroute')
+              ? resolveSingleConfiguredDbPath(rawDbPath, configDir)
+              : locateRouterDb(routerCfg.adapter === 'omniroute' ? 'omniroute' : '9router');
           assertControlledWriteSandbox(dbPath, 'router-db');
 
           const adapter = createAdapterForRouter(routerCfg, sDir);
@@ -4192,6 +4259,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       shrinkBlockReasons: Object.fromEntries(shrinkBlockReasons),
       absentNotInCombo: Object.fromEntries(absentNotInCombo),
       webhookDelivery,
+      ...(directWriteDrift.baselinePresent ? { directWriteDrift } : {}),
     };
 
     const netSnap = strictAccounting.snapshot();
@@ -4207,7 +4275,13 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
     const latencyLogToken =
       detectionLatency.maxMs !== null ? String(detectionLatency.maxMs) : 'na';
-    const logLine = `${nowIso} mode=${effectiveMode} requests=${totalRequests} changed=${changedProviders} unchanged=${unchangedProviders} backoff=${backoffSkipped} inbox_added=${inboxAdded} paid-requests=0 tokens=0 llm-calls=0 shrink_blocks=${JSON.stringify(Object.fromEntries(shrinkBlockReasons))} research_queue=${researchQueueCount} detection_latency_ms=${latencyLogToken} field_telemetry=${JSON.stringify(fieldTelemetry)}\n`;
+    const directDriftLogPart =
+      directWriteDrift.findings.length > 0
+        ? ` direct_write_drift=${JSON.stringify(
+            directWriteDrift.findings.map((f) => `${f.code}:${f.router}/${f.comboName}`)
+          )}`
+        : '';
+    const logLine = `${nowIso} mode=${effectiveMode} requests=${totalRequests} changed=${changedProviders} unchanged=${unchangedProviders} backoff=${backoffSkipped} inbox_added=${inboxAdded} paid-requests=0 tokens=0 llm-calls=0 shrink_blocks=${JSON.stringify(Object.fromEntries(shrinkBlockReasons))} research_queue=${researchQueueCount} detection_latency_ms=${latencyLogToken}${directDriftLogPart} field_telemetry=${JSON.stringify(fieldTelemetry)}\n`;
     rotateTickLogIfNeeded(tickLogPath);
     fs.appendFileSync(tickLogPath, logLine, 'utf8');
 

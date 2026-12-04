@@ -33,10 +33,12 @@ import {
   type RemovedModelReceiptEvidence,
   assertControlledWriteSandbox,
   canonicalizeResearchProvider,
+  equivalentProviderKeys,
   findVerifiedProposeReceipt,
   issueSandboxTestApprovalToken,
   issueStandingConsentApprovalToken,
   loadResearchEvidence,
+  lookupByProviderAlias,
   markApplyReceiptRolledBack,
   readApplyHistory,
   readFreezeState,
@@ -379,7 +381,9 @@ function normalizeCatalogObject(
         }
 
         const typedEntry = (
-          options.explicitCatalog ? entryObj : (catalogState?.providers?.[provId] ?? entryObj)
+          options.explicitCatalog
+            ? entryObj
+            : (lookupByProviderAlias(catalogState?.providers, provId) ?? entryObj)
         ) as Parameters<typeof resolveCatalogPresence>[0];
         const liveModels = rawIds.filter((m) => resolveCatalogPresence(typedEntry, m).l1Exists);
         const liveSet = new Set(liveModels);
@@ -397,13 +401,14 @@ function normalizeCatalogObject(
         for (const m of modelsInOfficialByCanon.get(canonProv) ?? []) {
           candidateModels.add(m);
         }
+        const eqProvs = new Set(equivalentProviderKeys(provId));
         for (const ep of absenceEpisodes) {
-          if (ep.provider === provId || ep.fullStep.startsWith(`${provId}/`)) {
+          if (eqProvs.has(ep.provider) || [...eqProvs].some((p) => ep.fullStep.startsWith(`${p}/`))) {
             candidateModels.add(ep.modelId);
           }
         }
         for (const ep of noticeEpisodes) {
-          if (ep.provider === provId || ep.fullStep.startsWith(`${provId}/`)) {
+          if (eqProvs.has(ep.provider) || [...eqProvs].some((p) => ep.fullStep.startsWith(`${p}/`))) {
             candidateModels.add(ep.modelId);
           }
         }

@@ -24,6 +24,12 @@ providers:
   kilo: https://api.kilo.ai/api/gateway
 alias:
   hf: huggingface
+  hugging-face: huggingface
+  hugging_face: huggingface
+  hf-inference: huggingface
+  huggingface-inference: huggingface
+  hf-hub: huggingface
+  huggingface-hub: huggingface
   cf: cloudflare-ai
   aihm: aihubmix
   ag: antigravity

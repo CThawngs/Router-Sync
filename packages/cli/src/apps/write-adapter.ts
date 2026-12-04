@@ -26,11 +26,13 @@ import * as path from 'node:path';
 import { isMap, isScalar, isSeq, parseDocument, type YAMLMap, type YAMLSeq } from 'yaml';
 import {
   assertControlledWriteSandbox,
+  equivalentProviderKeys,
   executeGuardedHarnessRollback,
   executeGuardedHarnessWrite,
   expandHarnessPathPattern,
   getHarnessCapability,
   listHarnessCapabilities,
+  lookupByProviderAlias,
   type HarnessCapability,
 } from '@routersync/core';
 import type {
@@ -374,7 +376,7 @@ function providerContainsCandidate(
   catalog?: HarnessCatalogInput
 ): boolean {
   if (allProviderModels.get(provId)?.includes(candidate)) return true;
-  const cat = catalog?.[provId];
+  const cat = lookupByProviderAlias(catalog, provId);
   if (cat && (cat.liveModels.includes(candidate) || cat.deprecatedModels.includes(candidate))) {
     return true;
   }
@@ -458,7 +460,7 @@ function resolveDefaultSlotBindings(
     (!afterSlash.includes('/') || !MULTI_SEGMENT_AGGREGATOR_PROVIDERS.has(leadingPrefix.toLowerCase()));
   if (!isVendorModelUnderAggregatorHint) {
     if (
-      (allProviderModels.has(leadingPrefix) || Boolean(catalog?.[leadingPrefix])) &&
+      (allProviderModels.has(leadingPrefix) || Boolean(lookupByProviderAlias(catalog, leadingPrefix))) &&
       providerContainsCandidate(leadingPrefix, afterSlash, allProviderModels, catalog)
     ) {
       return [{ provider: leadingPrefix, model: afterSlash, hasProvPrefix: true }];
@@ -492,7 +494,7 @@ function resolveDefaultSlotBindings(
     if (cat.liveModels.includes(raw) || cat.deprecatedModels.includes(raw)) {
       catMatches.push({ provider: provId, model: raw, hasProvPrefix: false });
     } else if (
-      provId === leadingPrefix &&
+      (provId === leadingPrefix || equivalentProviderKeys(leadingPrefix).includes(provId)) &&
       (cat.liveModels.includes(afterSlash) || cat.deprecatedModels.includes(afterSlash))
     ) {
       catMatches.push({ provider: provId, model: afterSlash, hasProvPrefix: true });
@@ -514,7 +516,7 @@ function checkDefaultSlotWarnings(
 
     const bindings = resolveDefaultSlotBindings(info, allProviderModels, catalog);
     for (const { provider: provId, model, hasProvPrefix } of bindings) {
-      const cat = catalog[provId];
+      const cat = lookupByProviderAlias(catalog, provId);
       if (!cat) continue;
       const altStripped =
         !hasProvPrefix && raw.startsWith(`${provId}/`) ? raw.slice(provId.length + 1) : undefined;
@@ -1625,7 +1627,7 @@ function createTierAWriteAdapter(cap: HarnessCapability, parseState: StateParser
         if (!state.keyedProviders.has(provId)) {
           continue;
         }
-        const cat = options.catalog[provId];
+        const cat = lookupByProviderAlias(options.catalog, provId);
         if (!cat) {
           continue;
         }
