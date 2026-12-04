@@ -231,6 +231,9 @@ export type PersistentTokenRejectionReason =
 export interface PersistentTokenVerifyResult {
   valid: boolean;
   reason?: PersistentTokenRejectionReason | undefined;
+}
+
+export interface PersistentTokenVerifyDetailedResult extends PersistentTokenVerifyResult {
   issuedVia?: ApprovalTokenOrigin | undefined;
   sandboxOnly?: boolean | undefined;
   allowedTargets?: string[] | undefined;

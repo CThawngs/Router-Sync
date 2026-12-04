@@ -100,7 +100,7 @@ describe('P0-1 & C73 §2.1 unified write gate table', () => {
       'utf8'
     );
     expect(gateSrc).toContain('requireWriteAuditContext(');
-    expect(gateSrc).toContain('verifyAndConsumePersistentApprovalToken(');
+    expect(gateSrc).toContain('verifyAndConsumePersistentApprovalTokenDetailed(');
     expect(gateSrc).toContain('appendApplyReceipt(');
     expect(gateSrc).toContain('completeApplyReceipt(');
   });

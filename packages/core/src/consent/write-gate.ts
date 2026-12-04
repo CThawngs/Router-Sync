@@ -40,7 +40,7 @@ import {
 import {
   type IssuedPersistentApprovalToken,
   issuePersistentApprovalToken,
-  verifyAndConsumePersistentApprovalToken,
+  verifyAndConsumePersistentApprovalTokenDetailed,
 } from './approval-token-store.js';
 import { readFreezeState } from './freeze.js';
 import { resolveDeepCanonicalPath } from './sandbox-guard.js';
@@ -418,7 +418,7 @@ export function consumeAndMintScopedBatchTokens(options: {
 }): { valid: true; perTargetTokens: Map<string, string> } | { valid: false; reason: string } {
   const stateDir = path.resolve(options.stateDir.trim());
   const normalizedTargets = normalizeAndValidateTargets(options.targets);
-  const consumed = verifyAndConsumePersistentApprovalToken(
+  const consumed = verifyAndConsumePersistentApprovalTokenDetailed(
     stateDir,
     options.daemonToken.trim(),
     options.planHash.trim(),
@@ -543,7 +543,7 @@ function verifyAndEnterGate(params: {
   }
 
   // Enforce single-use HMAC ApprovalToken bound to (planHash, targets)
-  const tokRes = verifyAndConsumePersistentApprovalToken(
+  const tokRes = verifyAndConsumePersistentApprovalTokenDetailed(
     ctx.stateDir,
     ctx.approvalToken,
     ctx.planHash,

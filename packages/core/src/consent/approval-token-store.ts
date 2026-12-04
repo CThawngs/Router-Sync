@@ -23,6 +23,7 @@ import {
   type ApprovalTokenOrigin,
   type PersistentApprovalTokenEntry,
   type PersistentApprovalTokenStoreFile,
+  type PersistentTokenVerifyDetailedResult,
   type PersistentTokenVerifyResult,
   resolveControlStateDir,
 } from './types.js';
@@ -180,7 +181,7 @@ function verifyPersistentApprovalTokenInternal(
   requestedTargets: string[] | undefined,
   nowMs: number,
   consume: boolean
-): PersistentTokenVerifyResult {
+): PersistentTokenVerifyDetailedResult {
   if (typeof token !== 'string' || !token.includes('.')) {
     return { valid: false, reason: 'token_not_found' };
   }
@@ -306,6 +307,42 @@ export function verifyPersistentApprovalToken(
   requestedTargets?: string[] | undefined,
   nowMs = Date.now()
 ): PersistentTokenVerifyResult {
+  const res = verifyPersistentApprovalTokenInternal(
+    explicitStateDir,
+    token,
+    planHash,
+    requestedTargets,
+    nowMs,
+    false
+  );
+  return res.valid ? { valid: true } : { valid: false, reason: res.reason };
+}
+
+export function verifyAndConsumePersistentApprovalToken(
+  explicitStateDir: string | undefined,
+  token: string,
+  planHash: string,
+  requestedTargets?: string[] | undefined,
+  nowMs = Date.now()
+): PersistentTokenVerifyResult {
+  const res = verifyPersistentApprovalTokenInternal(
+    explicitStateDir,
+    token,
+    planHash,
+    requestedTargets,
+    nowMs,
+    true
+  );
+  return res.valid ? { valid: true } : { valid: false, reason: res.reason };
+}
+
+export function verifyPersistentApprovalTokenDetailed(
+  explicitStateDir: string | undefined,
+  token: string,
+  planHash: string,
+  requestedTargets?: string[] | undefined,
+  nowMs = Date.now()
+): PersistentTokenVerifyDetailedResult {
   return verifyPersistentApprovalTokenInternal(
     explicitStateDir,
     token,
@@ -316,13 +353,13 @@ export function verifyPersistentApprovalToken(
   );
 }
 
-export function verifyAndConsumePersistentApprovalToken(
+export function verifyAndConsumePersistentApprovalTokenDetailed(
   explicitStateDir: string | undefined,
   token: string,
   planHash: string,
   requestedTargets?: string[] | undefined,
   nowMs = Date.now()
-): PersistentTokenVerifyResult {
+): PersistentTokenVerifyDetailedResult {
   return verifyPersistentApprovalTokenInternal(
     explicitStateDir,
     token,
