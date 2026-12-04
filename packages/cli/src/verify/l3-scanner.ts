@@ -169,17 +169,23 @@ export function parseChangelogNotices(
   const notices: L3NoticeItem[] = [];
   const seenTitles = new Set<string>();
 
-  const push = (rawTitle: string, typeOverride?: L3NoticeItem['noticeType'], dateOverride?: string | null): void => {
+  const push = (
+    rawTitle: string,
+    typeOverride?: L3NoticeItem['noticeType'],
+    dateOverride?: string | null,
+    modelMatchesOverride?: string[]
+  ): void => {
     const title = rawTitle.trim();
     if (title.length < 4 || seenTitles.has(title) || notices.length >= 60) return;
     seenTitles.add(title);
     const date = dateOverride ?? extractNoticeDate(title);
+    const resolvedMatches = modelMatchesOverride ?? extractModelTokens(title);
     notices.push({
       sourceId,
       url,
       title,
       date,
-      modelMatches: [...new Set(extractModelTokens(title))],
+      modelMatches: [...new Set(resolvedMatches)],
       noticeType: typeOverride ?? classifyNoticeType(title),
       snippet: title,
     });
@@ -194,6 +200,7 @@ export function parseChangelogNotices(
   }
 
   if (LIFECYCLE_WORDING.test(content)) {
+    const replacementHeaderRe = /replace|migrat|alternat|instead|upgrade|successor/i;
     const tableMatches = [...content.matchAll(/<table[^>]*>([\s\S]*?)<\/table>/gi)];
     for (const table of tableMatches.slice(0, 40)) {
       const rowMatches = [...(table[1] ?? '').matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
@@ -204,13 +211,26 @@ export function parseChangelogNotices(
 
       const headerCells = rowMatches[0] ? readCells(rowMatches[0][1] ?? '') : [];
       const lifecycleTable = LIFECYCLE_WORDING.test(headerCells.join(' '));
+      const replacementCols = new Set<number>();
+      headerCells.forEach((hdr, idx) => {
+        if (replacementHeaderRe.test(hdr)) {
+          replacementCols.add(idx);
+        }
+      });
 
       for (const row of rowMatches.slice(1, 121)) {
         const cells = readCells(row[1] ?? '');
         if (cells.length < 2) continue;
 
+        const nonReplacementCells =
+          replacementCols.size > 0 && replacementCols.size < cells.length
+            ? cells.filter((_, idx) => !replacementCols.has(idx))
+            : cells;
+
         const carriesDate = cells.some((cell) => extractNoticeDate(cell) !== null);
-        const carriesModelId = cells.some((cell) => looksLikeModelId(cell) || extractModelTokens(cell).length > 0);
+        const carriesModelId = nonReplacementCells.some(
+          (cell) => looksLikeModelId(cell) || extractModelTokens(cell).length > 0
+        );
         if (!carriesDate && !carriesModelId) continue;
 
         const rowTitle = cells.join(' | ');
@@ -220,7 +240,9 @@ export function parseChangelogNotices(
         if (lifecycleTable && !stillActive) {
           typeOverride = rowDate && rowDate > nowIsoDate ? 'upcoming_deprecation' : 'deprecated';
         }
-        push(rowTitle, typeOverride, rowDate);
+        const scopedMatches =
+          replacementCols.size > 0 ? extractModelTokens(nonReplacementCells.join(' | ')) : undefined;
+        push(rowTitle, typeOverride, rowDate, scopedMatches);
       }
     }
   }

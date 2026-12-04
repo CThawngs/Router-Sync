@@ -36,6 +36,12 @@ import { LINUX_CRON_MARKER, WINDOWS_TASK_NAME } from './schedule.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+let cachedPnpmResult: { checked: boolean; version: string | null } = {
+  checked: false,
+  version: null,
+};
+let cachedWinTaskProbe: { checkedAtMs: number; installed: boolean; detail: string } | null = null;
+
 export type ActiveScheduleTier = 'harness-native' | 'os-scheduler' | 'tick-if-due' | 'daemon' | 'none';
 
 export interface DoctorCommandOptions {
@@ -400,10 +406,16 @@ export async function runDoctorCommand(options: DoctorCommandOptions = {}): Prom
 
   // ---- K8: machine-readable environment diagnostics ----
   function detectPnpm(): string | null {
+    if (cachedPnpmResult.checked) {
+      return cachedPnpmResult.version;
+    }
     try {
-      const out = execSync('pnpm --version', { encoding: 'utf8', timeout: 5000 }).trim();
-      return out.length > 0 ? out : null;
+      const out = execSync('pnpm --version', { encoding: 'utf8', timeout: 5000, windowsHide: true }).trim();
+      const ver = out.length > 0 ? out : null;
+      cachedPnpmResult = { checked: true, version: ver };
+      return ver;
     } catch {
+      cachedPnpmResult = { checked: true, version: null };
       return null;
     }
   }
@@ -575,17 +587,55 @@ export async function runDoctorCommand(options: DoctorCommandOptions = {}): Prom
     });
   }
 
+  const localAppDataDir = options.homeDir
+    ? path.join(homeDir, 'AppData', 'Local')
+    : (process.env['LOCALAPPDATA'] ?? path.join(homeDir, 'AppData', 'Local'));
+
   function detectApps(): AppDiagnostic[] {
     const probes: Array<{ name: string; paths: string[] }> = [
-      { name: 'Hermes Agent', paths: [path.join(homeDir, '.hermes', 'config.json')] },
-      { name: 'DSH Desktop', paths: [path.join(homeDir, '.dsh', 'config.yml')] },
+      {
+        name: 'Hermes Agent',
+        paths: [
+          path.join(homeDir, '.hermes', 'config.yaml'),
+          path.join(localAppDataDir, 'hermes', 'config.yaml'),
+          path.join(homeDir, '.hermes', 'config.json'),
+        ],
+      },
+      {
+        name: 'DSH Desktop',
+        paths: [
+          path.join(homeDir, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'),
+          path.join(homeDir, '.dsh', 'config.yml'),
+        ],
+      },
       {
         name: 'Claude Code',
         paths: [path.join(homeDir, '.claude.json'), path.join(homeDir, '.config', 'claude-code', 'config.json')],
       },
-      { name: 'OpenCode', paths: [path.join(homeDir, '.config', 'opencode', 'opencode.json')] },
+      {
+        name: 'OpenCode',
+        paths: [
+          path.join(homeDir, '.config', 'opencode', 'opencode.json'),
+          path.join(homeDir, '.config', 'opencode', 'opencode.jsonc'),
+        ],
+      },
       { name: 'Codex', paths: [path.join(homeDir, '.codex', 'config.toml')] },
-      { name: 'Antigravity', paths: [path.join(homeDir, '.gemini', 'antigravity')] },
+      {
+        name: 'Antigravity',
+        paths: [
+          path.join(homeDir, '.gemini', 'antigravity'),
+          path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
+        ],
+      },
+      { name: 'Cursor', paths: [path.join(homeDir, '.cursor', 'mcp.json')] },
+      {
+        name: 'OpenMausBot',
+        paths: [
+          path.join(homeDir, '.openmausbot', 'config.json'),
+          path.join(homeDir, '.openmausbot', 'settings.json'),
+        ],
+      },
+      { name: 'OpenClaw', paths: [path.join(homeDir, '.openclaw', 'openclaw.json')] },
     ];
     return probes.map((a) => {
       let detected = false;
@@ -675,17 +725,24 @@ export async function runDoctorCommand(options: DoctorCommandOptions = {}): Prom
         osDetail = probed.detail;
       } else if (!options.homeDir && !options.tickStateDir) {
         if (process.platform === 'win32') {
-          try {
-            const res = spawnSync('schtasks', ['/query', '/tn', WINDOWS_TASK_NAME], {
-              encoding: 'utf8',
-              timeout: 3000,
-            });
-            if (res.status === 0) {
-              osInstalled = true;
-              osDetail = `Windows Task Scheduler (${WINDOWS_TASK_NAME})`;
+          if (cachedWinTaskProbe && Date.now() - cachedWinTaskProbe.checkedAtMs < 10_000) {
+            osInstalled = cachedWinTaskProbe.installed;
+            osDetail = cachedWinTaskProbe.detail;
+          } else {
+            try {
+              const res = spawnSync('schtasks', ['/query', '/tn', WINDOWS_TASK_NAME], {
+                encoding: 'utf8',
+                timeout: 8_000,
+                windowsHide: true,
+              });
+              if (res.status === 0) {
+                osInstalled = true;
+                osDetail = `Windows Task Scheduler (${WINDOWS_TASK_NAME})`;
+              }
+              cachedWinTaskProbe = { checkedAtMs: Date.now(), installed: osInstalled, detail: osDetail };
+            } catch {
+              // ignore
             }
-          } catch {
-            // ignore
           }
         } else if (process.platform === 'linux') {
           try {
@@ -775,18 +832,33 @@ export async function runDoctorCommand(options: DoctorCommandOptions = {}): Prom
 
     // 6. Build 9 canonical harness schedule entries
     const harnessDetectionProbes: Record<string, string[]> = {
-      hermes: [path.join(homeDir, '.hermes', 'config.json'), path.join(homeDir, '.hermes')],
+      hermes: [
+        path.join(homeDir, '.hermes', 'config.yaml'),
+        path.join(localAppDataDir, 'hermes', 'config.yaml'),
+        path.join(homeDir, '.hermes', 'config.json'),
+        path.join(homeDir, '.hermes'),
+      ],
       'claude-code': [path.join(homeDir, '.claude.json'), path.join(homeDir, '.claude', 'settings.json')],
       codex: [path.join(homeDir, '.codex', 'config.toml')],
       antigravity: [
         path.join(homeDir, '.gemini', 'antigravity'),
+        path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
         path.join(homeDir, '.gemini', 'config', 'config.json'),
       ],
-      opencode: [path.join(homeDir, '.config', 'opencode', 'opencode.json')],
+      opencode: [
+        path.join(homeDir, '.config', 'opencode', 'opencode.json'),
+        path.join(homeDir, '.config', 'opencode', 'opencode.jsonc'),
+      ],
       cursor: [path.join(homeDir, '.cursor', 'mcp.json')],
       'grok-bot': [path.join(homeDir, '.grok', 'user-settings.json')],
-      openmausbot: [path.join(homeDir, '.openmausbot', 'settings.json')],
-      dsh: [path.join(homeDir, '.dsh', 'config.yml')],
+      openmausbot: [
+        path.join(homeDir, '.openmausbot', 'config.json'),
+        path.join(homeDir, '.openmausbot', 'settings.json'),
+      ],
+      dsh: [
+        path.join(homeDir, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'),
+        path.join(homeDir, '.dsh', 'config.yml'),
+      ],
     };
 
     const harnessSchedules: HarnessScheduleStatus[] = listHarnessCapabilities().map((cap) => {

@@ -441,12 +441,28 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
 
     const mIdLower = m.id.toLowerCase();
     const fullStepLower = fullStep.toLowerCase();
+    const prefixLower = m.prefix.toLowerCase();
     const l3Notice = l3Res.state.notices.find((n) => {
+      if (n.url) {
+        try {
+          const host = new URL(n.url).hostname.toLowerCase();
+          if (host.endsWith('groq.com') && prefixLower !== 'groq') return false;
+          if ((host.endsWith('together.ai') || host.endsWith('together.xyz')) && !prefixLower.startsWith('together')) return false;
+          if (host.endsWith('fireworks.ai') && !prefixLower.startsWith('fireworks')) return false;
+          if (host.endsWith('sambanova.ai') && prefixLower !== 'sambanova') return false;
+        } catch {
+          // ignore malformed notice URL
+        }
+      }
+
       const matchInTokens = n.modelMatches.some((token) => {
         const tLower = token.toLowerCase();
         return mIdLower === tLower || fullStepLower === tLower;
       });
       if (matchInTokens) return true;
+      if (n.title.includes(' | ') && n.modelMatches.length > 0) {
+        return false;
+      }
 
       const escaped = mIdLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const regex = new RegExp(`(^|[^a-zA-Z0-9_.-])${escaped}([^a-zA-Z0-9_.-]|$)`, 'i');
