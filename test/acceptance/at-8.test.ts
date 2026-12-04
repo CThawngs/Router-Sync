@@ -10,11 +10,13 @@
  *  - Managed combos are fully updated and managed according to rules.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { FakeRouter } from '../harness/fake-router.js';
+import { cleanupSandboxAuditDirs, sandboxFakeRouterAudit } from '../harness/sandbox-audit.js';
 import { planCombos, applyPlanSafe, type ComboRule, type ComboDefinition, type ModelInfo } from '@routersync/core';
 
 describe('Acceptance Test AT-8: Adopt Guard & Unmanaged Combo Safety (Condition B2 & I5)', () => {
+  afterEach(() => cleanupSandboxAuditDirs());
   it('preserves unmanaged combo, prunes dead model in adopt guard, and updates managed combo', async () => {
     // 1. Initial State on Router: 3 combos
     // - Combo 1: Completely manual/unmanaged, not in adopt config
@@ -109,7 +111,10 @@ describe('Acceptance Test AT-8: Adopt Guard & Unmanaged Combo Safety (Condition 
     expect(managedMod?.models).toContain('provider-c/model-3');
 
     // 6. Apply Plan to router
-    const applyResult = await applyPlanSafe(router, plan, { dryRun: false });
+    const applyResult = await applyPlanSafe(router, plan, {
+      dryRun: false,
+      audit: sandboxFakeRouterAudit(router.name, plan),
+    });
     expect(applyResult.success).toBe(true);
     expect(applyResult.readBackVerified).toBe(true);
 

@@ -4,7 +4,7 @@
  * Snapshot utilities for capturing and restoring router combo state.
  */
 
-import type { ComboDefinition, Snapshot, RouterAdapter } from '@routersync/adapter-sdk';
+import type { ComboDefinition, Snapshot, RouterAdapter, WriteAuditContext } from '@routersync/adapter-sdk';
 
 /**
  * Creates an in-memory Snapshot entity with timestamp and combo definitions.
@@ -37,6 +37,10 @@ export function createSnapshotEntity(
 /**
  * Restores a router state using a snapshot via its adapter.
  */
-export async function restoreSnapshot(adapter: RouterAdapter, snapshot: Snapshot): Promise<boolean> {
-  return adapter.rollback(snapshot);
+export async function restoreSnapshot(
+  adapter: RouterAdapter,
+  snapshot: Snapshot,
+  audit: WriteAuditContext
+): Promise<boolean> {
+  return adapter.rollback(snapshot, audit);
 }

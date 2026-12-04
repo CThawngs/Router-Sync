@@ -16,7 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { locateRouterDb, openBetterSqlite3 } from '@routersync/core';
+import { locateRouterDb, openBetterSqlite3, resolveControlStateDir } from '@routersync/core';
 import { loadConfigFile } from '../config/loader.js';
 import { buildViews, printTargets, type RouterView } from './sync/sync-plan.js';
 import { scanAll } from './sync/sync-scan.js';
@@ -32,7 +32,9 @@ import {
   tableFence,
   applyStepReordering,
   assertWriteTargetMatchesPlan,
+  cliBuildIdentifier,
   grantLiveWriteToken,
+  mintCliHumanConfirmedToken,
   type RouterName,
   type ComboReorderChange,
 } from '../sync/write.js';
@@ -517,10 +519,27 @@ async function applyRanking(
     }
 
     console.log(`>>> [BƯỚC 2/5] Áp dụng hoán vị in-place qua writer hẹp cho ${changes.length} combos...`);
+    const sDir = resolveControlStateDir();
+    const targetDbPath = locateRouterDb(router);
+    const rankTargets =
+      changes.length > 0 ? changes.map((c) => `router:${router}/${c.name}`) : [`router:${router}`];
+    const approvalToken = mintCliHumanConfirmedToken({
+      stateDir: sDir,
+      targetPaths: [targetDbPath],
+      planHash: record.planHash,
+      targets: rankTargets,
+      verifiedOrigin: Boolean(process.stdin.isTTY),
+    });
     const outcome = applyStepReordering(router, changes, {
       operation: 'rank-apply',
       planHash: record.planHash,
+      source: 'routersync-cli',
+      build: cliBuildIdentifier(),
+      stateDir: sDir,
+      approvalToken,
       backupPath: backup.path,
+      fenceBeforeDigest: fenceBefore.digest,
+      targets: rankTargets,
     });
     console.log(`SYNC-APPLIED router=${router} combos=${outcome.written.length} errors=${outcome.errors.length}`);
     resultLines.push(`SYNC-APPLIED router=${router} combos=${outcome.written.length} errors=${outcome.errors.length}`);

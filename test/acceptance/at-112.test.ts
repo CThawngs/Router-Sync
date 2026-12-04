@@ -35,6 +35,7 @@ import {
 } from '../../packages/core/src/snapshots/store.js';
 import { runRollbackCommand } from '../../packages/cli/src/commands/rollback.js';
 import type { Plan, Snapshot } from '@routersync/adapter-sdk';
+import { cleanupSandboxAuditDirs, sandboxRouterPlanAudit } from '../harness/sandbox-audit.js';
 
 const KEY_VARS = ['NINEROUTER_CLIENT_KEY', 'NINEROUTER_API_KEY', 'NINE_ROUTER_API_KEY'];
 
@@ -162,7 +163,11 @@ describe('Acceptance Test AT-112: durable snapshots + real rollback (Gate R)', (
     const adapter = new NineRouterAdapter({ dbPath: tmpNinePath, isolated: true });
     const snap = await adapter.createSnapshot();
     saveSnapshot(snap);
-    await adapter.applyPlan(makePlan());
+    const p1 = makePlan();
+    await adapter.applyPlan(
+      p1,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan: p1, stateDir: tmpStateDir })
+    );
     expect(countCombos()).toBe(1);
 
     let captured = '';
@@ -190,7 +195,11 @@ describe('Acceptance Test AT-112: durable snapshots + real rollback (Gate R)', (
     const adapter = new NineRouterAdapter({ dbPath: tmpNinePath, isolated: true });
     const snap = await adapter.createSnapshot();
     saveSnapshot(snap);
-    await adapter.applyPlan(makePlan());
+    const p2 = makePlan();
+    await adapter.applyPlan(
+      p2,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan: p2, stateDir: tmpStateDir })
+    );
     expect(countCombos()).toBe(1);
 
     Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
@@ -219,7 +228,12 @@ describe('Acceptance Test AT-112: durable snapshots + real rollback (Gate R)', (
     expect(countCombos()).toBe(0);
 
     // Apply writes a combo
-    await adapter.applyPlan(makePlan());
+    const p3 = makePlan();
+    await adapter.applyPlan(
+      p3,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan: p3, stateDir: tmpStateDir })
+    );
+    cleanupSandboxAuditDirs();
     expect(countCombos()).toBe(1);
 
     // CLI rollback --write with the persisted id restores state

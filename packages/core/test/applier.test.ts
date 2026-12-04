@@ -2,11 +2,43 @@
  * packages/core/test/applier.test.ts
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { applyPlanSafe } from '../src/applier/index.js';
-import type { RouterAdapter, ComboDefinition, Plan, Snapshot, HealthStatus, ApplyResult } from '@routersync/adapter-sdk';
+import { issueSandboxTestApprovalToken } from '../src/consent/write-gate.js';
+import type { RouterAdapter, ComboDefinition, Plan, Snapshot, HealthStatus, ApplyResult, WriteAuditContext } from '@routersync/adapter-sdk';
 
 describe('Safe Write Protocol (Applier)', () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  function makeMockAudit(plan: Plan): WriteAuditContext {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-applier-test-'));
+    tempDirs.push(dir);
+    const dummyDb = path.join(dir, 'mock.sqlite');
+    const targets = [`router:mock-router/${plan.additions[0]?.name ?? 'default'}`];
+    const tok = issueSandboxTestApprovalToken({
+      stateDir: dir,
+      targetPaths: [dummyDb],
+      planHash: plan.id,
+      targets,
+    });
+    return {
+      operation: 'sandbox-rehearsal',
+      planHash: plan.id,
+      source: 'routersync-test',
+      build: '@routersync/core@1.0.0',
+      stateDir: dir,
+      approvalToken: tok.token,
+      targets,
+    };
+  }
   const initialCombos: ComboDefinition[] = [
     {
       id: 'combo-1',
@@ -131,7 +163,10 @@ describe('Safe Write Protocol (Applier)', () => {
 
   it('performs safe apply with snapshot and read-back verification', async () => {
     const { adapter, state } = createMockAdapter({ combos: initialCombos });
-    const result = await applyPlanSafe(adapter, samplePlan, { dryRun: false });
+    const result = await applyPlanSafe(adapter, samplePlan, {
+      dryRun: false,
+      audit: makeMockAudit(samplePlan),
+    });
 
     expect(result.success).toBe(true);
     expect(result.readBackVerified).toBe(true);
@@ -143,7 +178,10 @@ describe('Safe Write Protocol (Applier)', () => {
 
   it('detects STALE cache on read-back and triggers automatic rollback', async () => {
     const { adapter, state } = createMockAdapter({ combos: initialCombos, staleOnReadBack: true });
-    const result = await applyPlanSafe(adapter, samplePlan, { dryRun: false });
+    const result = await applyPlanSafe(adapter, samplePlan, {
+      dryRun: false,
+      audit: makeMockAudit(samplePlan),
+    });
 
     expect(result.success).toBe(false);
     expect(result.staleDetected).toBe(true);

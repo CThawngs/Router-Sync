@@ -6,17 +6,25 @@
  */
 
 import { normalizeReadBackLevel } from '@routersync/adapter-sdk';
-import type { RouterAdapter, ApplyResult, Plan, Snapshot } from '@routersync/adapter-sdk';
+import type { RouterAdapter, ApplyResult, Plan, Snapshot, WriteAuditContext } from '@routersync/adapter-sdk';
+import { completeApplyReceipt } from '../consent/apply-history.js';
+import {
+  INTERNAL_AUTO_ROLLBACK_SYMBOL,
+  mintInternalEmergencyRollbackAudit,
+  requireWriteAuditContext,
+} from '../consent/write-gate.js';
 
 export interface ApplySafeOptions {
   dryRun?: boolean;
   approvalToken?: string;
   expectedToken?: string;
+  audit?: WriteAuditContext | undefined;
 }
 
 export interface MultiRouterTarget {
   adapter: RouterAdapter;
   plan: Plan;
+  audit?: WriteAuditContext | undefined;
 }
 
 export interface MultiRouterApplyResult {
@@ -38,7 +46,12 @@ export async function applyMultiRouterSafe(
   const dryRun = options.dryRun ?? true;
 
   const settled = await Promise.allSettled(
-    targets.map((t) => executeSingleApply(t.adapter, t.plan, options))
+    targets.map((t) =>
+      executeSingleApply(t.adapter, t.plan, {
+        ...options,
+        ...(t.audit ? { audit: t.audit } : {}),
+      })
+    )
   );
 
   const results: ApplyResult[] = settled.map((s, idx) => {
@@ -147,7 +160,10 @@ async function executeSingleApply(
     };
   }
 
-  // 3. Pre-apply Snapshot
+  // 3. Validate WriteAuditContext BEFORE snapshot/write so missing audit fails closed immediately
+  const verifiedAudit = requireWriteAuditContext(options.audit, 'applyPlanSafe');
+
+  // 4. Pre-apply Snapshot
   const snapshot = await adapter.createSnapshot();
   const touchedComboIds = [
     ...plan.additions.map((a) => a.id),
@@ -159,15 +175,59 @@ async function executeSingleApply(
     touchedComboIds,
   };
 
-  // 4. Execute Write (unconditional rollback on ANY write failure — C45-WP4 M5)
-  const writeResult = await adapter.applyPlan(plan);
-  if (!writeResult.success) {
-    let rollbackExecuted = false;
+  const routerKey =
+    verifiedAudit.routerTargetId ??
+    (plan.target && plan.target !== 'default' ? plan.target : adapter.name);
+  const emergencyTargets =
+    verifiedAudit.targets && verifiedAudit.targets.length > 0
+      ? verifiedAudit.targets
+      : [`router:${routerKey}`];
+  const emergencyPaths = snapshot.backupFilePath ? [snapshot.backupFilePath] : [];
+
+  const runEmergencyRollback = async (receiptIds: readonly string[] | undefined): Promise<boolean> => {
+    let rbOk = false;
     try {
-      rollbackExecuted = await adapter.rollback(snapshot);
+      if (emergencyPaths.length > 0) {
+        const rbAudit = mintInternalEmergencyRollbackAudit(
+          INTERNAL_AUTO_ROLLBACK_SYMBOL,
+          verifiedAudit,
+          emergencyTargets,
+          emergencyPaths
+        );
+        rbOk = await adapter.rollback(snapshot, rbAudit);
+      } else {
+        const rbAudit = mintInternalEmergencyRollbackAudit(
+          INTERNAL_AUTO_ROLLBACK_SYMBOL,
+          verifiedAudit,
+          emergencyTargets,
+          [verifiedAudit.stateDir]
+        );
+        rbOk = await adapter.rollback(snapshot, rbAudit);
+      }
     } catch {
-      rollbackExecuted = false;
+      rbOk = false;
     }
+    if (receiptIds && receiptIds.length > 0) {
+      for (const rId of receiptIds) {
+        try {
+          completeApplyReceipt(verifiedAudit.stateDir, rId, {
+            success: false,
+            readBackVerified: false,
+            rolledBack: rbOk,
+            removedModels: [],
+          });
+        } catch {
+          // ignore ledger update error during emergency rollback
+        }
+      }
+    }
+    return rbOk;
+  };
+
+  // 5. Execute Write (unconditional rollback on ANY write failure — C45-WP4 M5)
+  const writeResult = await adapter.applyPlan(plan, verifiedAudit);
+  if (!writeResult.success) {
+    const rollbackExecuted = await runEmergencyRollback(writeResult.receiptIds);
     return {
       success: false,
       target: adapter.name,
@@ -181,6 +241,7 @@ async function executeSingleApply(
         writeResult.canonicalReadBackLevel ?? normalizeReadBackLevel(writeResult.readBackLevel),
       degradedReason: writeResult.degradedReason,
       error: writeResult.error ?? 'Adapter write failed',
+      receiptIds: writeResult.receiptIds,
     };
   }
 
@@ -242,7 +303,7 @@ async function executeSingleApply(
 
   // 6. Handle verification failure (STALE detection & automatic rollback)
   if (!verified) {
-    const rollbackSuccess = await adapter.rollback(snapshot);
+    const rollbackSuccess = await runEmergencyRollback(writeResult.receiptIds);
     return {
       success: false,
       target: adapter.name,
@@ -252,6 +313,7 @@ async function executeSingleApply(
       staleDetected: true,
       rollbackExecuted: rollbackSuccess,
       error: `Read-back verification failed (STALE cache detected): ${mismatchReason}`,
+      receiptIds: writeResult.receiptIds,
     };
   }
 
@@ -266,6 +328,7 @@ async function executeSingleApply(
     canonicalReadBackLevel:
       writeResult.canonicalReadBackLevel ?? normalizeReadBackLevel(writeResult.readBackLevel),
     degradedReason: writeResult.degradedReason,
+    receiptIds: writeResult.receiptIds,
   };
 }
 
@@ -275,10 +338,11 @@ async function executeSingleApply(
  */
 export async function rollbackRouterSnapshot(
   adapter: RouterAdapter,
-  snapshot: Snapshot
+  snapshot: Snapshot,
+  audit: WriteAuditContext
 ): Promise<boolean> {
   try {
-    return await adapter.rollback(snapshot);
+    return await adapter.rollback(snapshot, audit);
   } catch {
     return false;
   }
@@ -295,7 +359,7 @@ export function withEmptyReadBackAdapter(adapter: RouterAdapter): RouterAdapter 
     readCombos: async () => [],
     readCatalog: () => adapter.readCatalog(),
     createSnapshot: () => adapter.createSnapshot(),
-    applyPlan: (p) => adapter.applyPlan(p),
-    rollback: (s) => adapter.rollback(s),
+    applyPlan: (p, a) => adapter.applyPlan(p, a),
+    rollback: (s, a) => adapter.rollback(s, a),
   };
 }

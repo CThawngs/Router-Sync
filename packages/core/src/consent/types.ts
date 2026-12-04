@@ -193,11 +193,21 @@ export interface FreezeStateFile {
   history?: FreezeHistoryEvent[] | undefined;
 }
 
+export type ApprovalTokenOrigin =
+  | 'interactive-tty'
+  | 'daemon-approval'
+  | 'standing-consent'
+  | 'legacy-grant'
+  | 'sandbox-test';
+
 export interface PersistentApprovalTokenEntry {
   nonceHex: string;
   sigHex: string;
   planHash: string;
   allowedTargets?: string[] | undefined;
+  consumedTargets?: string[] | undefined;
+  sandboxOnly?: boolean | undefined;
+  issuedVia?: ApprovalTokenOrigin | undefined;
   createdAt: number;
   expiresAt: number;
   consumed: boolean;
@@ -221,6 +231,12 @@ export type PersistentTokenRejectionReason =
 export interface PersistentTokenVerifyResult {
   valid: boolean;
   reason?: PersistentTokenRejectionReason | undefined;
+}
+
+export interface PersistentTokenVerifyDetailedResult extends PersistentTokenVerifyResult {
+  issuedVia?: ApprovalTokenOrigin | undefined;
+  sandboxOnly?: boolean | undefined;
+  allowedTargets?: string[] | undefined;
 }
 
 /**

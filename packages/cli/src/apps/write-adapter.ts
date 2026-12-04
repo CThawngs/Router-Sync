@@ -26,6 +26,8 @@ import * as path from 'node:path';
 import { isMap, isScalar, isSeq, parseDocument, type YAMLMap, type YAMLSeq } from 'yaml';
 import {
   assertControlledWriteSandbox,
+  executeGuardedHarnessRollback,
+  executeGuardedHarnessWrite,
   expandHarnessPathPattern,
   getHarnessCapability,
   listHarnessCapabilities,
@@ -43,6 +45,7 @@ import type {
   HarnessRollbackOptions,
   HarnessRollbackResult,
   HarnessWriteAdapter,
+  WriteAuditContext,
 } from '@routersync/adapter-sdk';
 import {
   applySpanReplacements,
@@ -318,17 +321,6 @@ function nonEmptyStr(val: unknown): string | undefined {
   if (typeof val !== 'string') return undefined;
   const trimmed = val.trim();
   return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function atomicWriteBytes(filePath: string, content: Buffer | string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  if (typeof content === 'string') {
-    fs.writeFileSync(tmpPath, content, 'utf8');
-  } else {
-    fs.writeFileSync(tmpPath, content);
-  }
-  fs.renameSync(tmpPath, filePath);
 }
 
 interface ProviderMetaFingerprint {
@@ -1694,7 +1686,7 @@ function createTierAWriteAdapter(cap: HarnessCapability, parseState: StateParser
       };
     },
 
-    async apply(options: HarnessApplyOptions): Promise<HarnessApplyResult> {
+    async apply(options: HarnessApplyOptions, audit: WriteAuditContext): Promise<HarnessApplyResult> {
       const configPath = options.configPath ?? resolveDefaultModelsConfigPath(cap, options.homeDir);
       if (!configPath) {
         throw new Error(`[${cap.id}] Missing configPath for apply.`);
@@ -1702,188 +1694,175 @@ function createTierAWriteAdapter(cap: HarnessCapability, parseState: StateParser
       if (cap.id === 'openmausbot') {
         assertOpenMausBotSafeFile(configPath);
       }
-      assertHarnessWriteSandboxAllowed(configPath);
       const backupPath = options.backupPath ?? `${configPath}.routersync.bak`;
+      assertHarnessWriteSandboxAllowed(configPath);
       assertHarnessWriteSandboxAllowed(backupPath);
 
-      if (!fs.existsSync(configPath)) {
-        throw new Error(`[${cap.id}] Config file does not exist: ${configPath}`);
-      }
-
-      const preBytes = fs.readFileSync(configPath);
-      const preSha256 = sha256(preBytes);
-      const rawText = preBytes.toString('utf8');
-      const preState = parseState(rawText, configPath, options.homeDir);
-
-      const plan = await this.plan({ ...options, configPath });
-      if (options.expectedPlanHash && options.expectedPlanHash !== plan.planHash) {
-        throw new Error(
-          `[${cap.id}] Plan hash mismatch: expected ${options.expectedPlanHash}, computed ${plan.planHash}`
-        );
-      }
-
-      const providerChanges = new Map<string, { removeSet: Set<string>; addIds: string[] }>();
-      const expectedModelsByProvider = new Map<string, string[]>();
-
-      for (const [provId, currentModels] of preState.allProviderModels.entries()) {
-        const provRemovals = new Set(
-          plan.removals.filter((r) => r.provider === provId).map((r) => r.model)
-        );
-        const provAdditions = plan.additions
-          .filter((a) => a.provider === provId)
-          .map((a) => a.model);
-
-        if (provRemovals.size > 0 || provAdditions.length > 0) {
-          providerChanges.set(provId, { removeSet: provRemovals, addIds: provAdditions });
-          const surviving = currentModels.filter((m) => !provRemovals.has(m));
-          expectedModelsByProvider.set(provId, [...surviving, ...provAdditions]);
-        } else {
-          expectedModelsByProvider.set(provId, [...currentModels]);
-        }
-      }
-
-      const nextText =
-        providerChanges.size > 0 ? preState.buildUpdatedText(providerChanges) : rawText;
-
-      if (providerChanges.size > 0 || !fs.existsSync(backupPath) || Boolean(options.injectReadBackFault)) {
-        atomicWriteBytes(backupPath, preBytes);
-      }
-      if (providerChanges.size > 0) {
-        atomicWriteBytes(configPath, nextText);
-      }
-
-      try {
-        if (typeof options.injectReadBackFault === 'function') {
-          options.injectReadBackFault(nextText);
-        } else if (options.injectReadBackFault === true) {
-          throw new Error('Injected post-write read-back fault');
-        }
-
-        const postDiskText = fs.readFileSync(configPath, 'utf8');
-        const postState = parseState(postDiskText, configPath, options.homeDir);
-
-        // 1. Verify exact model sets across EVERY provider (both target and untouched keyless)
-        if (postState.allProviderModels.size !== expectedModelsByProvider.size) {
-          throw new Error('Provider count changed unexpectedly during read-back');
-        }
-        for (const [provId, expectedModels] of expectedModelsByProvider.entries()) {
-          const actualModels = postState.allProviderModels.get(provId);
-          if (
-            !actualModels ||
-            actualModels.length !== expectedModels.length ||
-            actualModels.some((m, i) => m !== expectedModels[i])
-          ) {
-            throw new Error(
-              `Read-back model mismatch on provider "${provId}": expected [${expectedModels.join(', ')}], got [${(actualModels ?? []).join(', ')}]`
-            );
-          }
-        }
-
-        // 2. Verify zero mutation on default model slots (including automaticRecovery.backup)
-        if (postState.defaultSlots.size !== preState.defaultSlots.size) {
-          throw new Error('Read-back detected default-slot count mutation');
-        }
-        for (const [slot, preSlot] of preState.defaultSlots.entries()) {
-          const postSlot = postState.defaultSlots.get(slot);
-          if (!postSlot || postSlot.rawValue !== preSlot.rawValue) {
-            throw new Error(`Read-back detected forbidden default-slot mutation on "${slot}"`);
-          }
-        }
-
-        // 3. Verify zero mutation on provider endpoints (baseURL/base_url/url), keys, and non-model metadata
-        if (postState.providerMeta.size !== preState.providerMeta.size) {
-          throw new Error('Read-back detected provider metadata count mismatch');
-        }
-        for (const [provId, preMeta] of preState.providerMeta.entries()) {
-          const postMeta = postState.providerMeta.get(provId);
-          if (!postMeta) {
-            throw new Error(`Read-back missing provider metadata for "${provId}"`);
-          }
-          if (postMeta.endpointFingerprint !== preMeta.endpointFingerprint) {
-            throw new Error(
-              `Read-back detected forbidden baseURL/endpoint mutation on provider "${provId}"`
-            );
-          }
-          if (postMeta.authFingerprint !== preMeta.authFingerprint) {
-            throw new Error(
-              `Read-back detected forbidden API key/credential mutation on provider "${provId}"`
-            );
-          }
-          if (postMeta.nonModelsFingerprint !== preMeta.nonModelsFingerprint) {
-            throw new Error(
-              `Read-back detected forbidden non-model field mutation on provider "${provId}"`
-            );
-          }
-        }
-      } catch (verifyErr) {
-        // Automatic rollback to exact pre-apply bytes
-        const backupBytes = fs.readFileSync(backupPath);
-        atomicWriteBytes(configPath, backupBytes);
-        const detail = verifyErr instanceof Error ? verifyErr.message : String(verifyErr);
-        throw new Error(
-          `[${cap.id}] Post-write read-back verification failed (${detail}); automatic rollback restored pre-apply file.`
-        );
-      }
-
-      const postSha256 = sha256(fs.readFileSync(configPath));
-      return {
-        app: cap.id,
+      const guarded = await executeGuardedHarnessWrite({
+        fnName: `HarnessWriteAdapter(${cap.id}).apply`,
+        harnessId: cap.id,
         configPath,
         backupPath,
+        audit,
+        alwaysWriteBackup: Boolean(options.injectReadBackFault),
+        prepareMutation: async (preBytes) => {
+          const rawText = preBytes.toString('utf8');
+          const preState = parseState(rawText, configPath, options.homeDir);
+
+          const plan = await this.plan({ ...options, configPath });
+          if (options.expectedPlanHash && options.expectedPlanHash !== plan.planHash) {
+            throw new Error(
+              `[${cap.id}] Plan hash mismatch: expected ${options.expectedPlanHash}, computed ${plan.planHash}`
+            );
+          }
+
+          const providerChanges = new Map<string, { removeSet: Set<string>; addIds: string[] }>();
+          const expectedModelsByProvider = new Map<string, string[]>();
+
+          for (const [provId, currentModels] of preState.allProviderModels.entries()) {
+            const provRemovals = new Set(
+              plan.removals.filter((r) => r.provider === provId).map((r) => r.model)
+            );
+            const provAdditions = plan.additions
+              .filter((a) => a.provider === provId)
+              .map((a) => a.model);
+
+            if (provRemovals.size > 0 || provAdditions.length > 0) {
+              providerChanges.set(provId, { removeSet: provRemovals, addIds: provAdditions });
+              const surviving = currentModels.filter((m) => !provRemovals.has(m));
+              expectedModelsByProvider.set(provId, [...surviving, ...provAdditions]);
+            } else {
+              expectedModelsByProvider.set(provId, [...currentModels]);
+            }
+          }
+
+          const nextText =
+            providerChanges.size > 0 ? preState.buildUpdatedText(providerChanges) : rawText;
+
+          return {
+            changed: providerChanges.size > 0,
+            nextText,
+            planHash: plan.planHash,
+            meta: {
+              preState,
+              plan,
+              providerChanges,
+              expectedModelsByProvider,
+              nextText,
+            },
+          };
+        },
+        verifyAfterWrite: async (_postBytes, _postText, meta) => {
+          try {
+            if (typeof options.injectReadBackFault === 'function') {
+              options.injectReadBackFault(meta.nextText);
+            } else if (options.injectReadBackFault === true) {
+              throw new Error('Injected post-write read-back fault');
+            }
+
+            const postDiskText = fs.readFileSync(configPath, 'utf8');
+            const postState = parseState(postDiskText, configPath, options.homeDir);
+
+            if (postState.allProviderModels.size !== meta.expectedModelsByProvider.size) {
+              throw new Error('Provider count changed unexpectedly during read-back');
+            }
+            for (const [provId, expectedModels] of meta.expectedModelsByProvider.entries()) {
+              const actualModels = postState.allProviderModels.get(provId);
+              if (
+                !actualModels ||
+                actualModels.length !== expectedModels.length ||
+                actualModels.some((m, i) => m !== expectedModels[i])
+              ) {
+                throw new Error(
+                  `Read-back model mismatch on provider "${provId}": expected [${expectedModels.join(', ')}], got [${(actualModels ?? []).join(', ')}]`
+                );
+              }
+            }
+
+            if (postState.defaultSlots.size !== meta.preState.defaultSlots.size) {
+              throw new Error('Read-back detected default-slot count mutation');
+            }
+            for (const [slot, preSlot] of meta.preState.defaultSlots.entries()) {
+              const postSlot = postState.defaultSlots.get(slot);
+              if (!postSlot || postSlot.rawValue !== preSlot.rawValue) {
+                throw new Error(`Read-back detected forbidden default-slot mutation on "${slot}"`);
+              }
+            }
+
+            if (postState.providerMeta.size !== meta.preState.providerMeta.size) {
+              throw new Error('Read-back detected provider metadata count mismatch');
+            }
+            for (const [provId, preMeta] of meta.preState.providerMeta.entries()) {
+              const postMeta = postState.providerMeta.get(provId);
+              if (!postMeta) {
+                throw new Error(`Read-back missing provider metadata for "${provId}"`);
+              }
+              if (postMeta.endpointFingerprint !== preMeta.endpointFingerprint) {
+                throw new Error(
+                  `Read-back detected forbidden baseURL/endpoint mutation on provider "${provId}"`
+                );
+              }
+              if (postMeta.authFingerprint !== preMeta.authFingerprint) {
+                throw new Error(
+                  `Read-back detected forbidden API key/credential mutation on provider "${provId}"`
+                );
+              }
+              if (postMeta.nonModelsFingerprint !== preMeta.nonModelsFingerprint) {
+                throw new Error(
+                  `Read-back detected forbidden non-model field mutation on provider "${provId}"`
+                );
+              }
+            }
+          } catch (verifyErr) {
+            const detail = verifyErr instanceof Error ? verifyErr.message : String(verifyErr);
+            throw new Error(
+              `[${cap.id}] Post-write read-back verification failed (${detail}); automatic rollback restored pre-apply file.`
+            );
+          }
+        },
+      });
+
+      return {
+        app: cap.id,
+        configPath: guarded.configPath,
+        backupPath: guarded.backupPath,
         applied: true,
         rolledBack: false,
         readBackVerified: true,
-        reloadRequired: plan.reloadRequired,
-        runningProcesses: plan.runningProcesses,
-        planHash: plan.planHash,
-        preSha256,
-        postSha256,
-        message:
-          providerChanges.size === 0
-            ? `Không có thay đổi model cho ${cap.displayName} (tệp giữ nguyên từng byte).`
-            : `Đã cập nhật danh sách model của ${cap.displayName} an toàn (đã sao lưu & kiểm chứng đọc lại).`,
+        reloadRequired: guarded.meta.plan.reloadRequired,
+        runningProcesses: guarded.meta.plan.runningProcesses,
+        planHash: guarded.meta.plan.planHash,
+        preSha256: guarded.preSha256,
+        postSha256: guarded.postSha256,
+        receiptId: guarded.receiptId,
+        message: !guarded.changed
+          ? `Không có thay đổi model cho ${cap.displayName} (tệp giữ nguyên từng byte).`
+          : `Đã cập nhật danh sách model của ${cap.displayName} an toàn (đã sao lưu & kiểm chứng đọc lại).`,
       };
     },
 
-    async rollback(options: HarnessRollbackOptions): Promise<HarnessRollbackResult> {
+    async rollback(options: HarnessRollbackOptions, audit: WriteAuditContext): Promise<HarnessRollbackResult> {
       if (cap.id === 'openmausbot') {
         assertOpenMausBotSafeFile(options.configPath);
       }
-      assertHarnessWriteSandboxAllowed(options.configPath);
-
       const backupPath = options.backupPath ?? `${options.configPath}.routersync.bak`;
-      assertHarnessWriteSandboxAllowed(backupPath);
-      if (!fs.existsSync(backupPath)) {
-        throw new Error(`[${cap.id}] Backup file not found for rollback: ${backupPath}`);
-      }
 
-      const backupBytes = fs.readFileSync(backupPath);
-      const backupSha = sha256(backupBytes);
-      const expectedSha = options.expectedPreSha256 ?? backupSha;
-      if (backupSha.toLowerCase() !== expectedSha.toLowerCase()) {
-        const currentSha = fs.existsSync(options.configPath)
-          ? sha256(fs.readFileSync(options.configPath))
-          : '';
-        return {
-          app: cap.id,
-          configPath: options.configPath,
-          backupPath,
-          restored: false,
-          byteIdenticalToPreApply: false,
-          postSha256: currentSha,
-        };
-      }
-      atomicWriteBytes(options.configPath, backupBytes);
-
-      const postSha256 = sha256(fs.readFileSync(options.configPath));
+      const rb = await executeGuardedHarnessRollback({
+        fnName: `HarnessWriteAdapter(${cap.id}).rollback`,
+        harnessId: cap.id,
+        configPath: options.configPath,
+        backupPath,
+        expectedPreSha256: options.expectedPreSha256,
+        audit,
+      });
 
       return {
         app: cap.id,
-        configPath: options.configPath,
-        backupPath,
-        restored: true,
-        byteIdenticalToPreApply: postSha256.toLowerCase() === expectedSha.toLowerCase(),
-        postSha256,
+        configPath: rb.configPath,
+        backupPath: rb.backupPath,
+        restored: rb.restored,
+        byteIdenticalToPreApply: rb.byteIdenticalToPreApply,
+        postSha256: rb.postSha256,
       };
     },
   };
@@ -1922,13 +1901,13 @@ function createReportOnlyAdapter(cap: HarnessCapability): HarnessWriteAdapter {
       };
     },
 
-    async apply(_options: HarnessApplyOptions): Promise<HarnessApplyResult> {
+    async apply(_options: HarnessApplyOptions, _audit: WriteAuditContext): Promise<HarnessApplyResult> {
       throw new Error(
         `[${cap.id}] Chế độ chỉ báo cáo (report-only): từ chối ghi cấu hình model của ${cap.displayName}. ${cap.modelsConfig.editSafetyNotes}`
       );
     },
 
-    async rollback(_options: HarnessRollbackOptions): Promise<HarnessRollbackResult> {
+    async rollback(_options: HarnessRollbackOptions, _audit: WriteAuditContext): Promise<HarnessRollbackResult> {
       throw new Error(
         `[${cap.id}] Chế độ chỉ báo cáo (report-only): không có bản ghi model để khôi phục cho ${cap.displayName}.`
       );

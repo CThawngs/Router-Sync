@@ -93,6 +93,32 @@ export function normalizeReadBackLevel(
  */
 export type ApplyState = 'verified' | 'written-pending-reload' | 'unwritten';
 
+export interface WriteAuditContext {
+  operation: string;
+  planHash: string;
+  source: string;
+  build: string;
+  stateDir: string;
+  approvalToken: string;
+  targets?: string[] | undefined;
+  routerTargetId?: string | undefined;
+  appliedAt?: string | undefined;
+  appliedAtLevel?: 'propose' | 'auto-safe' | undefined;
+  authorizedVia?:
+    | 'standing-consent'
+    | 'approval-token'
+    | 'interactive-tty'
+    | 'legacy-grant'
+    | 'non-interactive'
+    | undefined;
+  backupPath?: string | undefined;
+  snapshotOrBackupRef?: string | undefined;
+  fenceBeforeDigest?: string | undefined;
+  preDigest?: string | undefined;
+  removedModels?: unknown[] | undefined;
+  allowSyntheticFixture?: boolean | undefined;
+}
+
 export interface ApplyResult {
   success: boolean;
   target: string;
@@ -106,6 +132,7 @@ export interface ApplyResult {
   applyState?: ApplyState | undefined;
   error?: string | undefined;
   rollbackExecuted?: boolean | undefined;
+  receiptIds?: string[] | undefined;
 }
 
 export interface HealthStatus {
@@ -123,8 +150,8 @@ export interface RouterAdapter {
   readCatalog(): Promise<ModelInfo[]>;
   readCombos(): Promise<ComboDefinition[]>;
   createSnapshot(): Promise<Snapshot>;
-  applyPlan(plan: Plan): Promise<ApplyResult>;
-  rollback(snapshot: Snapshot): Promise<boolean>;
+  applyPlan(plan: Plan, audit: WriteAuditContext): Promise<ApplyResult>;
+  rollback(snapshot: Snapshot, audit: WriteAuditContext): Promise<boolean>;
 }
 
 export interface HarnessConfigInfo {

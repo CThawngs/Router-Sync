@@ -23,6 +23,7 @@ import { runStatusCommand } from '../../packages/cli/src/commands/status.js';
 import { runScanCommand } from '../../packages/cli/src/commands/scan.js';
 import { runInitCommand } from '../../packages/cli/src/commands/init.js';
 import type { Plan } from '@routersync/adapter-sdk';
+import { cleanupSandboxAuditDirs, sandboxRouterPlanAudit } from '../harness/sandbox-audit.js';
 
 describe('Acceptance Test AT-101: Existence-Only Read-Back with Client Key (Condition G0-5)', () => {
   let tmpOmniPath: string;
@@ -157,7 +158,10 @@ describe('Acceptance Test AT-101: Existence-Only Read-Back with Client Key (Cond
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniPath, routerName: 'omniroute', plan })
+    );
     expect(res.success).toBe(false);
     expect(res.staleDetected).toBe(true);
     expect(res.readBackLevel).toBe('existence-only');
@@ -204,7 +208,10 @@ describe('Acceptance Test AT-101: Existence-Only Read-Back with Client Key (Cond
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniPath, routerName: 'omniroute', plan })
+    );
     expect(res.success).toBe(true);
     expect(res.readBackVerified).toBe(true);
     expect(res.staleDetected).toBe(false);
@@ -249,7 +256,10 @@ describe('Acceptance Test AT-101: Existence-Only Read-Back with Client Key (Cond
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan })
+    );
     expect(res.success).toBe(true);
     expect(res.readBackVerified).toBe(true);
     expect(res.readBackLevel).toBe('existence-only');
@@ -282,7 +292,11 @@ describe('Acceptance Test AT-101: Existence-Only Read-Back with Client Key (Cond
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan })
+    );
+    cleanupSandboxAuditDirs();
     expect(res.success).toBe(true);
     expect(res.readBackVerified).toBe(true);
     expect(res.readBackLevel).toBe('db-only (degraded)');

@@ -19,6 +19,11 @@ import { OmniRouteAdapter } from '../../packages/adapter-omniroute/src/index.js'
 import { NineRouterAdapter } from '../../packages/adapter-9router/src/index.js';
 import { openBetterSqlite3 } from '../../packages/core/src/index.js';
 import type { Plan } from '@routersync/adapter-sdk';
+import {
+  cleanupSandboxAuditDirs,
+  sandboxRouterPlanAudit,
+  sandboxRouterRollbackAudit,
+} from '../harness/sandbox-audit.js';
 
 function computeOmniLogicHash(dbPath: string): string {
   const db = openBetterSqlite3(dbPath, { readOnly: true });
@@ -125,7 +130,10 @@ describe('Acceptance Test AT-98: Serving-Path Read-Back & Stale Cache Detection'
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniPath, routerName: 'omniroute', plan })
+    );
     expect(res.success).toBe(false);
     expect(res.staleDetected).toBe(true);
     expect(res.readBackLevel).toBe('full');
@@ -165,7 +173,10 @@ describe('Acceptance Test AT-98: Serving-Path Read-Back & Stale Cache Detection'
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniPath, routerName: 'omniroute', plan })
+    );
     expect(res.success).toBe(true);
     expect(res.staleDetected).toBe(false);
     expect(res.readBackVerified).toBe(true);
@@ -211,7 +222,10 @@ describe('Acceptance Test AT-98: Serving-Path Read-Back & Stale Cache Detection'
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniPath, routerName: 'omniroute', plan })
+    );
     expect(res.success).toBe(true);
     expect(res.readBackVerified).toBe(true);
     expect(res.readBackLevel).toBe('existence-only');
@@ -256,7 +270,10 @@ describe('Acceptance Test AT-98: Serving-Path Read-Back & Stale Cache Detection'
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniPath, routerName: 'omniroute', plan })
+    );
     expect(res.success).toBe(true);
     expect(res.readBackVerified).toBe(true);
     expect(res.readBackLevel).toBe('full');
@@ -306,7 +323,10 @@ describe('Acceptance Test AT-98: Serving-Path Read-Back & Stale Cache Detection'
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniPath, routerName: 'omniroute', plan })
+    );
     // C25 P1.2: the ARM node 24 leg reported success=true here in several runs.
     // Keep the assertion unchanged; attach a diagnostic so the next red exposes
     // which read-back level actually ran and which fixture ids were compared.
@@ -316,7 +336,10 @@ describe('Acceptance Test AT-98: Serving-Path Read-Back & Stale Cache Detection'
     expect(res.error, diagnostic).toMatch(/unmatched-combo-id-999/);
 
     // Rollback
-    const rolledBack = await adapter.rollback(snapshot);
+    const rolledBack = await adapter.rollback(
+      snapshot,
+      sandboxRouterRollbackAudit({ dbPath: tmpOmniPath, routerName: 'omniroute', snapshot })
+    );
     expect(rolledBack).toBe(true);
 
     const hashAfter = computeOmniLogicHash(tmpOmniPath);
@@ -357,7 +380,10 @@ describe('Acceptance Test AT-98: Serving-Path Read-Back & Stale Cache Detection'
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan })
+    );
     expect(res.success).toBe(true);
     expect(res.readBackVerified).toBe(true);
     expect(res.readBackLevel).toBe('existence-only');
@@ -402,7 +428,10 @@ describe('Acceptance Test AT-98: Serving-Path Read-Back & Stale Cache Detection'
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan })
+    );
     expect(res.success).toBe(false);
     expect(res.staleDetected).toBe(true);
     expect(res.readBackLevel).toBe('existence-only');
@@ -437,7 +466,11 @@ describe('Acceptance Test AT-98: Serving-Path Read-Back & Stale Cache Detection'
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpNinePath, routerName: '9router', plan })
+    );
+    cleanupSandboxAuditDirs();
     expect(res.success).toBe(true);
     expect(res.readBackLevel).toBe('db-only (degraded)');
     expect(res.degradedReason).toBe('no-api-path');

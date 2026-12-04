@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import {
   appendApplyReceipt,
   clearConfiguredRouterDbPaths,
-  grantLiveWriteToken,
+  issueSandboxTestApprovalToken,
   liveRouterDirs,
   openBetterSqlite3,
   readApplyHistory,
@@ -60,33 +60,27 @@ function codeLines(file: string): Array<{ line: number; text: string }> {
     });
 }
 
-describe('P0-1 write gate table (C69 section 2.1)', () => {
-  it('allowLiveDbWrite: true only appears in the allowed production write paths', () => {
-    const allowedFiles = new Set([
-      path.join(ROOT, 'packages/cli/src/sync/write.ts'),
-      path.join(ROOT, 'packages/adapter-9router/src/index.ts'),
-      path.join(ROOT, 'packages/adapter-omniroute/src/index.ts'),
-    ]);
-    const occurrences: Array<{ file: string; line: number }> = [];
+describe('P0-1 & C73 §2.1 unified write gate table', () => {
+  it('eliminates raw allowLiveDbWrite: true from adapters/CLI and restricts _liveWriteCapability strictly to write-gate.ts', () => {
+    const rawAllowOccurrences: Array<{ file: string; line: number }> = [];
+    const capOccurrences: Array<{ file: string; line: number }> = [];
     for (const file of readSrcTsFiles(path.join(ROOT, 'packages'))) {
       for (const { line, text } of codeLines(file)) {
-        if (text.includes('allowLiveDbWrite: true')) occurrences.push({ file, line });
+        if (text.includes('allowLiveDbWrite: true')) rawAllowOccurrences.push({ file, line });
+        if (text.includes('_liveWriteCapability: INTERNAL_LIVE_DB_WRITE_CAPABILITY')) {
+          capOccurrences.push({ file, line });
+        }
       }
     }
-    for (const occ of occurrences) {
-      expect(
-        allowedFiles.has(occ.file),
-        `allowLiveDbWrite: true outside the allowed write paths: ${path.relative(
-          ROOT,
-          occ.file
-        )}:${occ.line}`
-      ).toBe(true);
+    expect(rawAllowOccurrences).toEqual([]);
+    const allowedGateFile = path.join(ROOT, 'packages/core/src/consent/write-gate.ts');
+    for (const occ of capOccurrences) {
+      expect(occ.file).toBe(allowedGateFile);
     }
-    // write.ts has 3 write functions, each adapter has 2 (applyPlan + rollback).
-    expect(occurrences.length).toBe(7);
+    expect(capOccurrences).toHaveLength(2);
   });
 
-  it('every writer keeps the path guard, the audit context, and both receipt calls', () => {
+  it('every narrow writer delegates through executeGuardedRouterWriteSync with Phase 1 + Phase 2 receipts', () => {
     const src = fs.readFileSync(path.join(ROOT, 'packages/cli/src/sync/write.ts'), 'utf8');
     for (const name of [
       'applyStepRemovals',
@@ -97,11 +91,18 @@ describe('P0-1 write gate table (C69 section 2.1)', () => {
       expect(start, `${name} not found`).toBeGreaterThan(-1);
       const next = src.indexOf('export function ', start + 1);
       const body = src.slice(start, next === -1 ? undefined : next);
-      expect(body, `${name} lost assertWritePathAllowed`).toContain('assertWritePathAllowed(');
-      expect(body, `${name} lost requireAuditContext`).toContain('requireAuditContext(');
-      expect(body, `${name} lost the intent receipt`).toContain('openIntentReceipts(');
-      expect(body, `${name} lost the completion call`).toContain('completeIntentReceipts(');
+      expect(body, `${name} must delegate through executeGuardedRouterWriteSync`).toContain(
+        'executeGuardedRouterWriteSync('
+      );
     }
+    const gateSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/core/src/consent/write-gate.ts'),
+      'utf8'
+    );
+    expect(gateSrc).toContain('requireWriteAuditContext(');
+    expect(gateSrc).toContain('verifyAndConsumePersistentApprovalTokenDetailed(');
+    expect(gateSrc).toContain('appendApplyReceipt(');
+    expect(gateSrc).toContain('completeApplyReceipt(');
   });
 });
 
@@ -122,9 +123,17 @@ describe('P0-1 writers fail closed without an audit context', () => {
   });
 
   it('restoreCombosFromBackup refuses without WriteAuditContext', () => {
-    expect(() =>
-      restoreCombosFromBackup('9router', 'C:/does/not/exist.sqlite', undefined as never)
-    ).toThrow(/missing WriteAuditContext/);
+    const tmpBak = path.join(os.tmpdir(), `rs-p01-empty-${Date.now()}.sqlite`);
+    const db = openBetterSqlite3(tmpBak, { restrictToDir: os.tmpdir() });
+    db.exec('CREATE TABLE combos (id TEXT PRIMARY KEY, name TEXT, models TEXT, createdAt TEXT, updatedAt TEXT)');
+    db.close();
+    try {
+      expect(() =>
+        restoreCombosFromBackup('9router', tmpBak, undefined as never)
+      ).toThrow(/missing WriteAuditContext/);
+    } finally {
+      fs.rmSync(tmpBak, { force: true });
+    }
   });
 
   it('a context with a blank planHash is still refused', () => {
@@ -132,6 +141,10 @@ describe('P0-1 writers fail closed without an audit context', () => {
       applyStepRemovals('9router', [change], {
         operation: 'sync-removal',
         planHash: '   ',
+        source: 'routersync-cli',
+        build: '@routersync/cli@1.0.0',
+        stateDir: os.tmpdir(),
+        approvalToken: 'tok',
       })
     ).toThrow(/missing WriteAuditContext/);
   });
@@ -144,13 +157,12 @@ describe('P0-1 sourceOrigin is not hardcoded', () => {
     expect(typesContent).toContain("sourceOrigin?: 'verified' | 'unverified' | undefined;");
   });
 
-  it('write.ts derives sourceOrigin from the live-write token, not a constant', () => {
-    const writeSrc = fs.readFileSync(
-      path.join(ROOT, 'packages/cli/src/sync/write.ts'),
+  it('write-gate.ts derives sourceOrigin dynamically from token origin, not a constant', () => {
+    const gateSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/core/src/consent/write-gate.ts'),
       'utf8'
     );
-    expect(writeSrc).toContain("isLiveWriteTokenGranted()");
-    expect(writeSrc).toContain("? 'verified'");
+    expect(gateSrc).toContain("issuedVia === 'sandbox-test' ? 'unverified' : 'verified'");
   });
 });
 
@@ -290,12 +302,25 @@ describe('P0-1 writers persist a verified, HMAC-signed provenance receipt', () =
     expect(r.readBackLevel).toBe('db-real');
   }
 
-  it('applyStepReordering (9router, no token) writes an unverified but complete, read-back verified receipt', () => {
-    createNineRouterDb();
+  it('applyStepReordering (9router, sandbox test token) writes an unverified but complete, read-back verified receipt', () => {
+    const dbPath = createNineRouterDb();
+    const tok = issueSandboxTestApprovalToken({
+      stateDir,
+      targetPaths: [dbPath],
+      planHash: 'plan-hash-reorder-9r',
+      targets: ['router:9router/NineCombo'],
+    });
     const outcome = applyStepReordering(
       '9router',
       [{ id: 'n1', name: 'NineCombo', orderedModelIds: ['openrouter/fast:free', 'nvidia/slow'] }],
-      { operation: 'rank-apply', planHash: 'plan-hash-reorder-9r' }
+      {
+        operation: 'rank-apply',
+        planHash: 'plan-hash-reorder-9r',
+        source: 'routersync-cli',
+        build: '@routersync/cli@1.0.0',
+        stateDir,
+        approvalToken: tok.token,
+      }
     );
     expect(outcome.errors).toEqual([]);
     expect(readCombosWithDetails('9router').get('NineCombo')?.models).toEqual([
@@ -313,13 +338,26 @@ describe('P0-1 writers persist a verified, HMAC-signed provenance receipt', () =
     expect(receipts[0]!.planHash).toBe('plan-hash-reorder-9r');
   });
 
-  it('applyStepRemovals (omniroute, live-write token granted) records sourceOrigin verified', () => {
-    createOmniRouteDb();
-    grantLiveWriteToken();
+  it('applyStepRemovals (omniroute, verified-origin token) records sourceOrigin verified', () => {
+    const dbPath = createOmniRouteDb();
+    const tok = issueSandboxTestApprovalToken({
+      stateDir,
+      targetPaths: [dbPath],
+      planHash: 'plan-hash-removal-omni',
+      targets: ['router:omniroute/OmniCombo'],
+      verifiedOrigin: true,
+    });
     const outcome = applyStepRemovals(
       'omniroute',
       [{ id: 'o1', name: 'OmniCombo', remove: ['retired/model'] }],
-      { operation: 'sync-removal', planHash: 'plan-hash-removal-omni' }
+      {
+        operation: 'sync-removal',
+        planHash: 'plan-hash-removal-omni',
+        source: 'routersync-cli',
+        build: '@routersync/cli@1.0.0',
+        stateDir,
+        approvalToken: tok.token,
+      }
     );
     expect(outcome.errors).toEqual([]);
     expect(outcome.after['OmniCombo']).toBe(2);
@@ -334,11 +372,17 @@ describe('P0-1 writers persist a verified, HMAC-signed provenance receipt', () =
   });
 
   it('restoreCombosFromBackup writes an undo-restore receipt after a reorder, and the ledger stays valid', () => {
-    createOmniRouteDb();
+    const dbPath = createOmniRouteDb();
     const backup = backupRouterDb('omniroute');
     expect(backup.integrity).toBe('ok');
     assertOutsideLiveRouterDirs(backup.path);
 
+    const reorderTok = issueSandboxTestApprovalToken({
+      stateDir,
+      targetPaths: [dbPath],
+      planHash: 'plan-hash-reorder-omni',
+      targets: ['router:omniroute/OmniCombo'],
+    });
     applyStepReordering(
       'omniroute',
       [
@@ -348,11 +392,28 @@ describe('P0-1 writers persist a verified, HMAC-signed provenance receipt', () =
           orderedModelIds: ['retired/model', 'openrouter/fast:free', 'nvidia/slow'],
         },
       ],
-      { operation: 'rank-apply', planHash: 'plan-hash-reorder-omni' }
+      {
+        operation: 'rank-apply',
+        planHash: 'plan-hash-reorder-omni',
+        source: 'routersync-cli',
+        build: '@routersync/cli@1.0.0',
+        stateDir,
+        approvalToken: reorderTok.token,
+      }
     );
+    const undoTok = issueSandboxTestApprovalToken({
+      stateDir,
+      targetPaths: [dbPath],
+      planHash: 'plan-hash-undo-omni',
+      targets: ['router:omniroute/OmniCombo'],
+    });
     const restored = restoreCombosFromBackup('omniroute', backup.path, {
       operation: 'undo-restore',
       planHash: 'plan-hash-undo-omni',
+      source: 'routersync-cli',
+      build: '@routersync/cli@1.0.0',
+      stateDir,
+      approvalToken: undoTok.token,
       backupPath: backup.path,
     });
     expect(restored.errors).toEqual([]);

@@ -750,17 +750,37 @@ describe('C45-WP4 Controlled Automation CLI Lifecycle', () => {
       },
     };
 
+    const mockPlan = {
+      id: 'p1',
+      target: 'mock-router',
+      timestamp: '2026-11-24T00:00:00.000Z',
+      additions: [{ id: 'c1', name: 'c1', models: ['a/m1', 'b/m2'], managed: true }],
+      modifications: [],
+      deletions: [],
+    };
+    const mockAuditStateDir = path.join(stateDir, 'm5-audit');
+    fs.mkdirSync(mockAuditStateDir, { recursive: true });
+    const mockTok = (await import('@routersync/core')).issueSandboxTestApprovalToken({
+      stateDir: mockAuditStateDir,
+      targetPaths: [nineDbPath],
+      planHash: 'p1',
+      targets: ['router:mock-router/c1'],
+    });
     const failRes = await applyPlanSafe(
       mockFailingAdapter as any,
+      mockPlan as any,
       {
-        id: 'p1',
-        target: 'mock-router',
-        timestamp: '2026-11-24T00:00:00.000Z',
-        additions: [{ id: 'c1', name: 'c1', models: ['a/m1', 'b/m2'], managed: true }],
-        modifications: [],
-        deletions: [],
-      },
-      { dryRun: false }
+        dryRun: false,
+        audit: {
+          operation: 'sandbox-rehearsal',
+          planHash: 'p1',
+          source: 'routersync-test',
+          build: '@routersync/test@1.0.0',
+          stateDir: mockAuditStateDir,
+          approvalToken: mockTok.token,
+          targets: ['router:mock-router/c1'],
+        },
+      }
     );
     expect(failRes.success).toBe(false);
     expect(rollbackCalled).toBe(true);

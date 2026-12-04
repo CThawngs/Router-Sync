@@ -25,6 +25,7 @@ import {
   findVerifiedProposeReceipt,
   getHarnessCapability,
   isPathInsideDir,
+  issueSandboxTestApprovalToken,
   loadHarnessMatrix,
   openBetterSqlite3,
   parseTargetScope,
@@ -899,19 +900,55 @@ export async function runLiveCheckCommand(
         );
       }
 
-      await writeAdapter.apply({
-        configPath: tmpHarnessCopy,
-        backupPath: tmpHarnessBackup,
-        homeDir: tmpFakeHome,
-        catalog: {},
-        processRunner: () => [],
+      const tmpRehearsalStateDir = path.join(tmpRehearsalDir, 'state');
+      fs.mkdirSync(tmpRehearsalStateDir, { recursive: true });
+      const applyRehearsalToken = issueSandboxTestApprovalToken({
+        stateDir: tmpRehearsalStateDir,
+        targetPaths: [tmpHarnessCopy, tmpHarnessBackup],
+        planHash: origHarnessTempSha,
+        targets: [`harness:${matchedHarnessCap.id}`],
       });
 
-      const rollbackRes = await writeAdapter.rollback({
-        configPath: tmpHarnessCopy,
-        backupPath: tmpHarnessBackup,
-        expectedPreSha256: origHarnessTempSha,
+      await writeAdapter.apply(
+        {
+          configPath: tmpHarnessCopy,
+          backupPath: tmpHarnessBackup,
+          homeDir: tmpFakeHome,
+          catalog: {},
+          processRunner: () => [],
+        },
+        {
+          operation: 'sandbox-rehearsal',
+          planHash: origHarnessTempSha,
+          source: 'routersync-live-check',
+          build: '@routersync/cli',
+          stateDir: tmpRehearsalStateDir,
+          approvalToken: applyRehearsalToken.token,
+        }
+      );
+
+      const rbRehearsalToken = issueSandboxTestApprovalToken({
+        stateDir: tmpRehearsalStateDir,
+        targetPaths: [tmpHarnessCopy, tmpHarnessBackup],
+        planHash: origHarnessTempSha,
+        targets: [`harness:${matchedHarnessCap.id}`],
       });
+
+      const rollbackRes = await writeAdapter.rollback(
+        {
+          configPath: tmpHarnessCopy,
+          backupPath: tmpHarnessBackup,
+          expectedPreSha256: origHarnessTempSha,
+        },
+        {
+          operation: 'sandbox-rehearsal',
+          planHash: origHarnessTempSha,
+          source: 'routersync-live-check',
+          build: '@routersync/cli',
+          stateDir: tmpRehearsalStateDir,
+          approvalToken: rbRehearsalToken.token,
+        }
+      );
 
       const restoredHarnessTempSha = sha256File(tmpHarnessCopy);
       if (

@@ -8,6 +8,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { locateRouterDb, openBetterSqlite3, resolveControlStateDir } from '@routersync/core';
 import {
   loadConfigFile,
   resolveRouterDbPath,
@@ -26,11 +27,14 @@ import {
   assertWriteTargetMatchesPlan,
   backupRouterDb,
   backupsDirectory,
+  cliBuildIdentifier,
   grantLiveWriteToken,
   listBackups,
+  mintCliHumanConfirmedToken,
   readComboModels,
   restoreCombosFromBackup,
   previewUndoStepCounts,
+  runOmniRouteNameBackfill,
   tableFence,
   tableFenceDetail,
   diffFenceTables,
@@ -286,11 +290,26 @@ async function applyPlan(views: RouterView[], plan: SyncPlan): Promise<void> {
 
     const fenceBefore = tableFence(view.name);
     const fenceDetailBefore = tableFenceDetail(view.name);
+    const sDir = resolveControlStateDir();
+    const targetDbPath = locateRouterDb(view.name);
+    const syncTargets = changes.map((c) => `router:${view.name}/${c.name}`);
+    const approvalToken = mintCliHumanConfirmedToken({
+      stateDir: sDir,
+      targetPaths: [targetDbPath],
+      planHash: plan.planHash,
+      targets: syncTargets,
+      verifiedOrigin: Boolean(process.stdin.isTTY),
+    });
     const outcome = applyStepRemovals(view.name, changes, {
       operation: 'sync-removal',
       planHash: plan.planHash,
+      source: 'routersync-cli',
+      build: cliBuildIdentifier(),
+      stateDir: sDir,
+      approvalToken,
       backupPath: backup.path,
       fenceBeforeDigest: fenceBefore.digest,
+      targets: syncTargets,
     });
     const fenceAfter = tableFence(view.name);
     const fenceDetailAfter = tableFenceDetail(view.name);
@@ -408,11 +427,38 @@ export async function runUndoCommand(options: UndoCommandOptions = {}): Promise<
   grantLiveWriteToken();
 
   const fenceBefore = tableFence(routerName);
+  const sDir = resolveControlStateDir();
+  const targetDbPath = locateRouterDb(routerName);
+  const undoPlanHash = record?.planHash ?? `undo-${routerName}`;
+  const backupDb = openBetterSqlite3(backupPath, { readOnly: true, busyTimeoutMs: 5000 });
+  let backupComboNames: string[] = [];
+  try {
+    const bRows = backupDb.prepare('SELECT name FROM combos').all() as Array<Record<string, unknown>>;
+    backupComboNames = bRows.map((r) => String(r['name'] ?? '')).filter(Boolean);
+  } finally {
+    backupDb.close();
+  }
+  const undoTargets =
+    backupComboNames.length > 0
+      ? backupComboNames.map((n) => `router:${routerName}/${n}`)
+      : [`router:${routerName}`];
+  const approvalToken = mintCliHumanConfirmedToken({
+    stateDir: sDir,
+    targetPaths: [targetDbPath],
+    planHash: undoPlanHash,
+    targets: undoTargets,
+    verifiedOrigin: Boolean(process.stdin.isTTY),
+  });
   const outcome = restoreCombosFromBackup(routerName, backupPath, {
     operation: 'undo-restore',
-    planHash: record?.planHash ?? `undo-${routerName}`,
+    planHash: undoPlanHash,
+    source: 'routersync-cli',
+    build: cliBuildIdentifier(),
+    stateDir: sDir,
+    approvalToken,
     backupPath,
     fenceBeforeDigest: fenceBefore.digest,
+    targets: undoTargets,
   });
   const fenceAfter = tableFence(routerName);
 
@@ -465,5 +511,68 @@ export async function runSyncStatusCommand(options: SyncCommandOptions = {}): Pr
 
   if (options.json) {
     console.log(JSON.stringify({ lastSync: record, backupsDir: backupsDirectory() }, null, 2));
+  }
+}
+
+export async function runOmniRouteBackfillCliCommand(options: {
+  dbPath?: string | undefined;
+  stateDir?: string | undefined;
+  write?: boolean | undefined;
+  json?: boolean | undefined;
+} = {}): Promise<void> {
+  if (options.write) {
+    if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) {
+      process.exitCode = 1;
+      throw new Error(
+        'Write Execution Blocked: `backfill-omniroute-names --write` requires an interactive human TTY terminal.'
+      );
+    }
+    const preview = await runOmniRouteNameBackfill({
+      dbPath: options.dbPath,
+      stateDir: options.stateDir,
+      write: false,
+    });
+    console.log(
+      `OMNIROUTE-BACKFILL-PREVIEW planHash=${preview.planHash} combos=${preview.combos.length}`
+    );
+    for (const c of preview.combos) {
+      console.log(
+        `  combo=${c.name} id=${c.id} steps=${c.stepsBefore}->${c.stepsAfter} keys=[${c.keysBefore.join(',')}]->[${c.keysAfter.join(',')}]`
+      );
+    }
+    if (!(await confirmWord('chay', 'Gõ "chay" để sao lưu và áp dụng bù khóa data.name trên: '))) {
+      console.log('OMNIROUTE-BACKFILL-REFUSED (không nhận được "chay").');
+      process.exitCode = 2;
+      return;
+    }
+  }
+
+  const res = await runOmniRouteNameBackfill({
+    dbPath: options.dbPath,
+    stateDir: options.stateDir,
+    write: Boolean(options.write),
+  });
+  if (options.json) {
+    console.log(
+      JSON.stringify(
+        {
+          mode: res.mode,
+          planHash: res.planHash,
+          combos: res.combos,
+          fenceBefore: res.fenceBefore,
+          fenceAfter: res.fenceAfter,
+          receiptIds: res.receiptIds,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+  console.log(`OMNIROUTE-BACKFILL mode=${res.mode} planHash=${res.planHash} combos=${res.combos.length}`);
+  for (const c of res.combos) {
+    console.log(
+      `  combo=${c.name} id=${c.id} steps=${c.stepsBefore}->${c.stepsAfter} keys=[${c.keysBefore.join(',')}]->[${c.keysAfter.join(',')}]`
+    );
   }
 }

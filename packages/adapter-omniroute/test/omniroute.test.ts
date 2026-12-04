@@ -15,6 +15,11 @@ const { DatabaseSync } = require('node:sqlite');
 import type { Plan } from '@routersync/adapter-sdk';
 import { applyPlanSafe } from '@routersync/core';
 import { FakeRouter } from '../../../test/harness/fake-router.js';
+import {
+  cleanupSandboxAuditDirs,
+  sandboxRouterPlanAudit,
+  sandboxRouterRollbackAudit,
+} from '../../../test/harness/sandbox-audit.js';
 
 describe('OmniRouteAdapter (Tier 3 SQLite + Health)', () => {
   let tmpDbPath: string;
@@ -40,6 +45,7 @@ describe('OmniRouteAdapter (Tier 3 SQLite + Health)', () => {
     if (fs.existsSync(tmpDbPath)) {
       fs.unlinkSync(tmpDbPath);
     }
+    cleanupSandboxAuditDirs();
   });
 
   it('checks health via HTTP probe with 0 tokens', async () => {
@@ -116,7 +122,10 @@ describe('OmniRouteAdapter (Tier 3 SQLite + Health)', () => {
       reasons: {},
     };
 
-    const applyResult = await adapter.applyPlan(plan);
+    const applyResult = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: 'omniroute', plan })
+    );
     expect(applyResult.success).toBe(true);
 
     const combosAfterApply = await adapter.readCombos();
@@ -125,7 +134,10 @@ describe('OmniRouteAdapter (Tier 3 SQLite + Health)', () => {
     expect(combosAfterApply[0]?.strategy).toBe('weighted');
 
     // 3. Rollback to initial snapshot
-    const rollbackSuccess = await adapter.rollback(initialSnapshot);
+    const rollbackSuccess = await adapter.rollback(
+      initialSnapshot,
+      sandboxRouterRollbackAudit({ dbPath: tmpDbPath, routerName: 'omniroute', snapshot: initialSnapshot })
+    );
     expect(rollbackSuccess).toBe(true);
 
     const combosAfterRollback = await adapter.readCombos();
@@ -162,6 +174,7 @@ describe('M2-03: OmniRoute serving-path HTTP read-back', () => {
 
   afterEach(() => {
     if (fs.existsSync(tmpDbPath)) fs.unlinkSync(tmpDbPath);
+    cleanupSandboxAuditDirs();
   });
 
   function seed(combo: { id: string; models: string[] }): void {
@@ -226,8 +239,10 @@ describe('M2-03: OmniRoute serving-path HTTP read-back', () => {
         apiBaseUrl: fake.baseUrl,
         servingWaitMs: 250,
       });
-      const result = (await applyPlanSafe(adapter, makePlan([], [modified]), {
+      const pT2 = makePlan([], [modified]);
+      const result = (await applyPlanSafe(adapter, pT2, {
         dryRun: false,
+        audit: sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: 'omniroute', plan: pT2 }),
       })) as unknown as Record<string, unknown>;
 
       expect(result['success']).toBe(true);
@@ -267,10 +282,14 @@ describe('M2-03: OmniRoute serving-path HTTP read-back', () => {
         apiBaseUrl: fake.baseUrl,
         servingWaitMs: 250,
       });
+      const pT3 = makePlan([added], [modified], ['test-2']);
       const result = (await applyPlanSafe(
         adapter,
-        makePlan([added], [modified], ['test-2']),
-        { dryRun: false }
+        pT3,
+        {
+          dryRun: false,
+          audit: sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: 'omniroute', plan: pT3 }),
+        }
       )) as unknown as Record<string, unknown>;
 
       expect(result['success']).toBe(true);
@@ -303,8 +322,10 @@ describe('M2-03: OmniRoute serving-path HTTP read-back', () => {
         apiBaseUrl: fake.baseUrl,
         servingWaitMs: 200,
       });
-      const result = (await applyPlanSafe(adapter, makePlan([added], [modified]), {
+      const pT4 = makePlan([added], [modified]);
+      const result = (await applyPlanSafe(adapter, pT4, {
         dryRun: false,
+        audit: sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: 'omniroute', plan: pT4 }),
       })) as unknown as Record<string, unknown>;
 
       expect(result['success']).toBe(false);
@@ -333,8 +354,10 @@ describe('M2-03: OmniRoute serving-path HTTP read-back', () => {
         apiBaseUrl: fake.baseUrl,
         servingWaitMs: 200,
       });
-      const result = (await applyPlanSafe(adapter, makePlan([added], []), {
+      const pT5 = makePlan([added], []);
+      const result = (await applyPlanSafe(adapter, pT5, {
         dryRun: false,
+        audit: sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: 'omniroute', plan: pT5 }),
       })) as unknown as Record<string, unknown>;
 
       expect(result['success']).toBe(true);

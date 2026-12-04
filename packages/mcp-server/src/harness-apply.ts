@@ -21,9 +21,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isMap, isScalar, isSeq, parseDocument, type YAMLMap, type YAMLSeq } from 'yaml';
+import type { WriteAuditContext } from '@routersync/adapter-sdk';
 import {
+  ConsentValidationError,
   assertControlledWriteSandbox,
-  atomicWriteFileSync,
+  executeGuardedHarnessRollback,
+  executeGuardedHarnessWrite,
   getHarnessCapability,
   isPathInsideDir,
   resolveDeepCanonicalPath,
@@ -57,6 +60,7 @@ export interface HarnessControlledApplyResult {
   rolledBack: boolean;
   preDigest: string;
   postDigest: string;
+  receiptId?: string | undefined;
   errorCode?: HarnessPreFlightErrorCode | undefined;
   error?: string | undefined;
 }
@@ -1553,139 +1557,139 @@ export function validateHarnessPlanActionsPreFlight(options: {
   }
 }
 
-export function restoreHarnessBackupBytes(configPath: string, preBytes: Buffer): void {
-  atomicWriteFileSync(configPath, preBytes);
+export async function restoreHarnessBackupBytes(
+  harnessId: string,
+  configPath: string,
+  backupPath: string,
+  audit: WriteAuditContext
+): Promise<void> {
+  await executeGuardedHarnessRollback({
+    fnName: 'restoreHarnessBackupBytes',
+    harnessId,
+    configPath,
+    backupPath,
+    audit,
+  });
 }
 
 /**
  * Executes lossless `backup -> atomic write -> read-back -> auto-rollback`
- * for a single Tier-A `write-adapter` harness target (`hermes`, `openmausbot`, `opencode`, `dsh`).
+ * for a single Tier-A `write-adapter` harness target (`hermes`, `openmausbot`, `opencode`, `dsh`)
+ * strictly through `@routersync/core` unified `executeGuardedHarnessWrite`.
  */
-export function applyHarnessPlanActionsSafe(options: {
+export async function applyHarnessPlanActionsSafe(options: {
   harnessId: string;
   configPath: string;
   actions: HarnessPlanActionInput[];
+  audit: WriteAuditContext;
   injectReadBackFault?: boolean | undefined;
-}): HarnessControlledApplyResult {
-  const { harnessId, configPath, actions } = options;
+}): Promise<HarnessControlledApplyResult> {
+  const { harnessId, configPath, actions, audit } = options;
   const cap = getHarnessCapability(harnessId);
   if (!cap || cap.directionAMode !== 'write-adapter') {
     throw new Error(`Harness '${harnessId}' is not a verified write-adapter target.`);
   }
 
-  assertControlledWriteSandbox(configPath, 'harness-config');
-
   const resolvedPath = path.resolve(configPath);
-  if (!fs.existsSync(resolvedPath)) {
-    throw new Error(`Harness config file does not exist: ${resolvedPath}`);
-  }
-
-  const preBytes = fs.readFileSync(resolvedPath);
-  const preDigest = sha256Hex(preBytes);
   const backupPath = `${resolvedPath}.routersync.bak`;
-  const preText = preBytes.toString('utf8');
-  const preView = parseHarnessSnapshot(harnessId, preText, resolvedPath);
 
-  const preFlight = evaluateHarnessViewPreFlight(harnessId, preView, actions);
-  if (!preFlight.ok) {
-    return {
-      success: false,
+  try {
+    const guarded = await executeGuardedHarnessWrite({
+      fnName: 'applyHarnessPlanActionsSafe',
       harnessId,
       configPath: resolvedPath,
       backupPath,
-      readBackVerified: false,
-      rolledBack: false,
-      preDigest,
-      postDigest: preDigest,
-      errorCode: preFlight.errorCode,
-      error: preFlight.message,
-    };
-  }
+      audit: {
+        ...audit,
+        snapshotOrBackupRef: path.basename(backupPath),
+      },
+      alwaysWriteBackup: true,
+      prepareMutation: (preBytes) => {
+        assertControlledWriteSandbox(configPath, 'harness-config');
+        const preText = preBytes.toString('utf8');
+        const preView = parseHarnessSnapshot(harnessId, preText, resolvedPath);
 
-  // 1. Persist byte-exact `.routersync.bak` backup BEFORE mutating target
-  atomicWriteFileSync(backupPath, preBytes);
-
-  const changesByProvider = new Map<string, { removeSet: Set<string>; addIds: string[] }>();
-  for (const act of actions) {
-    const entry = changesByProvider.get(act.providerId) ?? { removeSet: new Set<string>(), addIds: [] };
-    if (act.action === 'REMOVE_MODEL') {
-      entry.removeSet.add(act.modelId);
-    } else if (act.action === 'ADD_MODEL') {
-      if (!entry.addIds.includes(act.modelId)) entry.addIds.push(act.modelId);
-    }
-    changesByProvider.set(act.providerId, entry);
-  }
-
-  // 2. Compute lossless span update & write atomically
-  let nextText: string;
-  try {
-    nextText = preView.applyChanges(changesByProvider);
-    atomicWriteFileSync(resolvedPath, nextText);
-  } catch (err) {
-    restoreHarnessBackupBytes(resolvedPath, preBytes);
-    return {
-      success: false,
-      harnessId,
-      configPath: resolvedPath,
-      backupPath,
-      readBackVerified: false,
-      rolledBack: true,
-      preDigest,
-      postDigest: sha256Hex(fs.readFileSync(resolvedPath)),
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
-
-  // 3. Read-back verification (models + untouched defaults/keys/endpoints/comments/rows)
-  try {
-    if (options.injectReadBackFault === true && process.env['VITEST'] === 'true') {
-      throw new Error('Injected post-write read-back fault (VITEST)');
-    }
-
-    const postBytes = fs.readFileSync(resolvedPath);
-    const postText = postBytes.toString('utf8');
-    const postView = parseHarnessSnapshot(harnessId, postText, resolvedPath);
-
-    if (postView.nonModelsDigest !== preView.nonModelsDigest) {
-      throw new Error('Harness read-back failed: non-model fields/defaults/keys/comments digest changed');
-    }
-
-    for (const [provId, ch] of changesByProvider.entries()) {
-      const postModels = new Set(postView.providerModels.get(provId) ?? []);
-      for (const rem of ch.removeSet) {
-        if (postModels.has(rem)) {
-          throw new Error(`Harness read-back failed: removed model '${rem}' still present`);
+        const preFlight = evaluateHarnessViewPreFlight(harnessId, preView, actions);
+        if (!preFlight.ok) {
+          const preErr = new Error(preFlight.message) as Error & { preFlightCode?: HarnessPreFlightErrorCode };
+          preErr.preFlightCode = preFlight.errorCode;
+          throw preErr;
         }
-      }
-      for (const add of ch.addIds) {
-        if (!postModels.has(add)) {
-          throw new Error(`Harness read-back failed: added model '${add}' missing`);
+
+        const changesByProvider = new Map<string, { removeSet: Set<string>; addIds: string[] }>();
+        for (const act of actions) {
+          const entry = changesByProvider.get(act.providerId) ?? {
+            removeSet: new Set<string>(),
+            addIds: [],
+          };
+          if (act.action === 'REMOVE_MODEL') {
+            entry.removeSet.add(act.modelId);
+          } else if (act.action === 'ADD_MODEL') {
+            if (!entry.addIds.includes(act.modelId)) entry.addIds.push(act.modelId);
+          }
+          changesByProvider.set(act.providerId, entry);
         }
-      }
-    }
+
+        const nextText = preView.applyChanges(changesByProvider);
+        return {
+          changed: nextText !== preText,
+          nextText,
+          meta: { preView, changesByProvider },
+        };
+      },
+      verifyAfterWrite: (_postBytes, postText, meta) => {
+        if (options.injectReadBackFault === true && process.env['VITEST'] === 'true') {
+          throw new Error('Injected post-write read-back fault (VITEST)');
+        }
+        const postView = parseHarnessSnapshot(harnessId, postText, resolvedPath);
+        if (postView.nonModelsDigest !== meta.preView.nonModelsDigest) {
+          throw new Error('Harness read-back failed: non-model fields/defaults/keys/comments digest changed');
+        }
+        for (const [provId, ch] of meta.changesByProvider.entries()) {
+          const postModels = new Set(postView.providerModels.get(provId) ?? []);
+          for (const rem of ch.removeSet) {
+            if (postModels.has(rem)) {
+              throw new Error(`Harness read-back failed: removed model '${rem}' still present`);
+            }
+          }
+          for (const add of ch.addIds) {
+            if (!postModels.has(add)) {
+              throw new Error(`Harness read-back failed: added model '${add}' missing`);
+            }
+          }
+        }
+      },
+    });
 
     return {
       success: true,
       harnessId,
-      configPath: resolvedPath,
-      backupPath,
+      configPath: guarded.configPath,
+      backupPath: guarded.backupPath,
       readBackVerified: true,
       rolledBack: false,
-      preDigest,
-      postDigest: sha256Hex(postBytes),
+      preDigest: guarded.preSha256,
+      postDigest: guarded.postSha256,
+      receiptId: guarded.receiptId,
     };
   } catch (err) {
-    // 4. Automatic byte-exact rollback from preBytes (.routersync.bak) — C45-WP4 M5
-    restoreHarnessBackupBytes(resolvedPath, preBytes);
+    // Re-throw security gate rejections so gate bypass attempts never return silent structs
+    if (err instanceof ConsentValidationError) {
+      throw err;
+    }
+    const preBytesNow = fs.existsSync(resolvedPath) ? fs.readFileSync(resolvedPath) : Buffer.alloc(0);
+    const curDigest = sha256Hex(preBytesNow);
+    const preCode = (err as { preFlightCode?: HarnessPreFlightErrorCode })?.preFlightCode;
     return {
       success: false,
       harnessId,
       configPath: resolvedPath,
       backupPath,
       readBackVerified: false,
-      rolledBack: true,
-      preDigest,
-      postDigest: sha256Hex(fs.readFileSync(resolvedPath)),
+      rolledBack: preCode === undefined && fs.existsSync(backupPath),
+      preDigest: curDigest,
+      postDigest: curDigest,
+      ...(preCode ? { errorCode: preCode } : {}),
       error: err instanceof Error ? err.message : String(err),
     };
   }

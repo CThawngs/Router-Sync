@@ -28,11 +28,17 @@ import type {
   Plan,
   RouterAdapter,
   Snapshot,
+  WriteAuditContext,
 } from '@routersync/adapter-sdk';
 import {
   ConsentValidationError,
-  appendApplyReceipt,
   applyPlanSafe,
+  compensateHarnessWriteAfterFailure,
+  compensateRouterWriteAfterFailure,
+  consumeAndMintScopedBatchTokens,
+  isStrictlyInsideTmpDir,
+  issueStandingConsentApprovalToken,
+  readApplyHistory,
   rollbackRouterSnapshot,
   withEmptyReadBackAdapter,
   assertControlledWriteSandbox,
@@ -51,7 +57,6 @@ import {
   saveSnapshot,
   sendActionableWebhook,
   validateInvariants,
-  verifyAndConsumePersistentApprovalToken,
   verifyPersistentApprovalToken,
   type CanonicalTickHarnessActionInput,
   type CanonicalTickRouterActionInput,
@@ -60,7 +65,6 @@ import {
 } from '@routersync/core';
 import {
   applyHarnessPlanActionsSafe,
-  restoreHarnessBackupBytes,
   validateHarnessPlanActionsPreFlight,
   type HarnessPlanActionInput,
 } from './harness-apply.js';
@@ -553,15 +557,20 @@ export function registerApplyPlanTool(
 
             assertControlledWriteSandbox(configuredDb, 'router-db');
 
+            const isTmpSandboxWithoutBaseUrl =
+              isStrictlyInsideTmpDir(configuredDb) && !routerCfg?.baseUrl;
+            const effectiveIsolated = !allowLiveRouter || isTmpSandboxWithoutBaseUrl;
             const adapter: RouterAdapter =
               adapterName === 'omniroute'
                 ? new OmniRouteAdapter({
                     dbPath: configuredDb,
-                    isolated: !allowLiveRouter,
+                    ...(routerCfg?.baseUrl ? { apiBaseUrl: routerCfg.baseUrl } : {}),
+                    isolated: effectiveIsolated,
                   })
                 : new NineRouterAdapter({
                     dbPath: configuredDb,
-                    isolated: !allowLiveRouter,
+                    ...(routerCfg?.baseUrl ? { apiBaseUrl: routerCfg.baseUrl } : {}),
+                    isolated: effectiveIsolated,
                     stateDir: paths.stateDir,
                   });
 
@@ -832,33 +841,86 @@ export function registerApplyPlanTool(
         );
       }
 
-      // Atomically consume single-use approvalToken right before Gate 6 writes
-      if (trimmedApprovalToken) {
-        const tokConsume = verifyAndConsumePersistentApprovalToken(
-          paths.stateDir,
-          trimmedApprovalToken,
-          computedPlanHash,
-          parsedTargets.map((p) => p.target)
-        );
-        if (!tokConsume.valid) {
+      // Atomically consume single-use approvalToken (or mint standing-consent execution tokens) right before Gate 6 writes
+      const batchTargetPaths: string[] = [
+        ...preparedRouters.map((r) => r.dbPath),
+        ...preparedHarnesses.flatMap((h) => [h.configPath, `${h.configPath}.routersync.bak`]),
+      ];
+      let perTargetTokens = new Map<string, string>();
+      try {
+        if (trimmedApprovalToken) {
+          const tokExchange = consumeAndMintScopedBatchTokens({
+            stateDir: paths.stateDir,
+            daemonToken: trimmedApprovalToken,
+            planHash: computedPlanHash,
+            targets: parsedTargets.map((p) => p.target),
+            targetPaths: batchTargetPaths,
+          });
+          if (!tokExchange.valid) {
+            return mcpJsonResponse(
+              {
+                applied: false,
+                errorCode: 'INVALID_APPROVAL_TOKEN',
+                reason: tokExchange.reason,
+                message: `Approval token rejected (${tokExchange.reason}).`,
+              },
+              true
+            );
+          }
+          perTargetTokens = tokExchange.perTargetTokens;
+        } else {
+          for (const pt of parsedTargets) {
+            const rMatch = preparedRouters.find((r) => r.scope.target === pt.target);
+            const hMatch = preparedHarnesses.find((h) => h.scope.target === pt.target);
+            const tPaths = rMatch
+              ? [rMatch.dbPath]
+              : hMatch
+                ? [hMatch.configPath, `${hMatch.configPath}.routersync.bak`]
+                : batchTargetPaths;
+            const standingTok = issueStandingConsentApprovalToken({
+              stateDir: paths.stateDir,
+              targetPaths: tPaths,
+              planHash: computedPlanHash,
+              targets: [pt.target],
+            });
+            perTargetTokens.set(pt.target, standingTok.token);
+          }
+        }
+      } catch (err) {
+        if (err instanceof ConsentValidationError) {
           return mcpJsonResponse(
-            {
-              applied: false,
-              errorCode: 'INVALID_APPROVAL_TOKEN',
-              reason: tokConsume.reason ?? 'invalid_signature',
-              message: `Approval token rejected (${tokConsume.reason ?? 'invalid_signature'}).`,
-            },
+            { applied: false, errorCode: err.code, message: err.message },
             true
           );
         }
+        throw err;
       }
+
+      const historyBeforeGate6 = readApplyHistory(paths.stateDir);
+      const prevReceiptIds = new Set(
+        historyBeforeGate6.valid ? historyBeforeGate6.receipts.map((r) => r.receiptId) : []
+      );
 
       // ---------------------------------------------------------------------
       // Gate 6: Atomic Write + Read-Back + I4 Idempotency + Auto-Rollback
       // ---------------------------------------------------------------------
       const injectFault = args.injectReadBackFault === true && process.env['VITEST'] === 'true';
-      const succeededRouterRollbacks: Array<{ adapter: RouterAdapter; snapshot: Snapshot }> = [];
-      const succeededHarnessRollbacks: Array<{ configPath: string; preBytes: Buffer }> = [];
+      const succeededRouterRollbacks: Array<{
+        adapter: RouterAdapter;
+        snapshot: Snapshot;
+        audit: WriteAuditContext;
+        target: string;
+        dbPath: string;
+        receiptIds: string[];
+        readBackLevel: string;
+      }> = [];
+      const succeededHarnessRollbacks: Array<{
+        harnessId: string;
+        configPath: string;
+        backupPath: string;
+        audit: WriteAuditContext;
+        receiptId?: string | undefined;
+      }> = [];
       const targetOutcomes: Array<{
         target: string;
         appliedAtLevel: 'propose' | 'auto-safe';
@@ -882,11 +944,31 @@ export function registerApplyPlanTool(
           ? withEmptyReadBackAdapter(rExec.adapter)
           : rExec.adapter;
 
-        const applyRes = await applyPlanSafe(effectiveAdapter, rExec.singlePlan, { dryRun: false });
+        const rLevel = targetAppliedLevels.get(rExec.scope.target) ?? 'propose';
+        const rAudit: WriteAuditContext = {
+          operation: 'mcp-apply-plan',
+          planHash: computedPlanHash,
+          source: 'routersync-mcp',
+          build: '@routersync/mcp-server@1.0.0',
+          stateDir: paths.stateDir,
+          approvalToken: perTargetTokens.get(rExec.scope.target) ?? '',
+          targets: [rExec.scope.target],
+          appliedAt: nowIso,
+          appliedAtLevel: rLevel,
+          authorizedVia,
+          snapshotOrBackupRef: preSnapshot.id,
+        };
+
+        const applyRes = await applyPlanSafe(effectiveAdapter, rExec.singlePlan, {
+          dryRun: false,
+          audit: rAudit,
+        });
 
         let i4Verified = applyRes.success && applyRes.readBackVerified;
         let rolledBack = Boolean(applyRes.rollbackExecuted);
         let errText = applyRes.error;
+        const resolvedReadBackLevel =
+          applyRes.canonicalReadBackLevel ?? applyRes.readBackLevel ?? 'db-only';
 
         if (i4Verified) {
           // Verify I4 idempotency: immediate re-plan produces 0 diff
@@ -932,10 +1014,26 @@ export function registerApplyPlanTool(
             residual.deletions.length > 0
           ) {
             i4Verified = false;
-            rolledBack = await rollbackRouterSnapshot(rExec.adapter, preSnapshot);
+            rolledBack = await compensateRouterWriteAfterFailure({
+              primaryAudit: rAudit,
+              targets: [rExec.scope.target],
+              dbPath: rExec.dbPath,
+              receiptIds: applyRes.receiptIds ?? [],
+              readBackLevel: resolvedReadBackLevel,
+              performRollback: (rbAudit) =>
+                rollbackRouterSnapshot(rExec.adapter, preSnapshot, rbAudit),
+            });
             errText = 'Invariant I4 idempotency check failed after router write.';
           } else {
-            succeededRouterRollbacks.push({ adapter: rExec.adapter, snapshot: preSnapshot });
+            succeededRouterRollbacks.push({
+              adapter: rExec.adapter,
+              snapshot: preSnapshot,
+              audit: rAudit,
+              target: rExec.scope.target,
+              dbPath: rExec.dbPath,
+              receiptIds: applyRes.receiptIds ?? [],
+              readBackLevel: resolvedReadBackLevel,
+            });
           }
         } else {
           anyFailed = true;
@@ -947,10 +1045,10 @@ export function registerApplyPlanTool(
 
         targetOutcomes.push({
           target: rExec.scope.target,
-          appliedAtLevel: targetAppliedLevels.get(rExec.scope.target) ?? 'propose',
+          appliedAtLevel: rLevel,
           success: i4Verified,
           readBackVerified: i4Verified,
-          readBackLevel: applyRes.canonicalReadBackLevel ?? applyRes.readBackLevel ?? 'db-only',
+          readBackLevel: resolvedReadBackLevel,
           rolledBack,
           snapshotOrBackupRef: preSnapshot.id,
           error: errText,
@@ -958,17 +1056,36 @@ export function registerApplyPlanTool(
       }
 
       for (const hExec of preparedHarnesses) {
-        const hRes = applyHarnessPlanActionsSafe({
+        const hLevel = targetAppliedLevels.get(hExec.scope.target) ?? 'propose';
+        const hAudit: WriteAuditContext = {
+          operation: 'mcp-apply-plan',
+          planHash: computedPlanHash,
+          source: 'routersync-mcp',
+          build: '@routersync/mcp-server@1.0.0',
+          stateDir: paths.stateDir,
+          approvalToken: perTargetTokens.get(hExec.scope.target) ?? '',
+          targets: [hExec.scope.target],
+          appliedAt: nowIso,
+          appliedAtLevel: hLevel,
+          authorizedVia,
+          snapshotOrBackupRef: path.basename(`${hExec.configPath}.routersync.bak`),
+        };
+
+        const hRes = await applyHarnessPlanActionsSafe({
           harnessId: hExec.harnessId,
           configPath: hExec.configPath,
           actions: hExec.actions,
+          audit: hAudit,
           injectReadBackFault: injectFault,
         });
 
         if (hRes.success && hRes.readBackVerified) {
           succeededHarnessRollbacks.push({
+            harnessId: hExec.harnessId,
             configPath: hExec.configPath,
-            preBytes: hExec.preBytes,
+            backupPath: hRes.backupPath,
+            audit: hAudit,
+            receiptId: hRes.receiptId,
           });
         } else {
           anyFailed = true;
@@ -976,7 +1093,7 @@ export function registerApplyPlanTool(
 
         targetOutcomes.push({
           target: hExec.scope.target,
-          appliedAtLevel: targetAppliedLevels.get(hExec.scope.target) ?? 'propose',
+          appliedAtLevel: hLevel,
           success: hRes.success,
           readBackVerified: hRes.readBackVerified,
           readBackLevel: 'file-byte-verified',
@@ -989,14 +1106,23 @@ export function registerApplyPlanTool(
       // All-or-nothing rollback across multi-target batch if any target failed
       if (anyFailed) {
         for (const rRb of succeededRouterRollbacks) {
-          await rollbackRouterSnapshot(rRb.adapter, rRb.snapshot);
+          await compensateRouterWriteAfterFailure({
+            primaryAudit: rRb.audit,
+            targets: [rRb.target],
+            dbPath: rRb.dbPath,
+            receiptIds: rRb.receiptIds,
+            readBackLevel: rRb.readBackLevel,
+            performRollback: (rbAudit) => rollbackRouterSnapshot(rRb.adapter, rRb.snapshot, rbAudit),
+          });
         }
         for (const hRb of succeededHarnessRollbacks) {
-          try {
-            restoreHarnessBackupBytes(hRb.configPath, hRb.preBytes);
-          } catch {
-            // ignore
-          }
+          await compensateHarnessWriteAfterFailure({
+            primaryAudit: hRb.audit,
+            harnessId: hRb.harnessId,
+            configPath: hRb.configPath,
+            backupPath: hRb.backupPath,
+            receiptId: hRb.receiptId,
+          });
         }
         for (const outcome of targetOutcomes) {
           if (outcome.success) {
@@ -1008,22 +1134,12 @@ export function registerApplyPlanTool(
       }
 
       // ---------------------------------------------------------------------
-      // Gate 7: Persist HMAC-Signed Apply History Receipts
+      // Gate 7: Collect Single Completed HMAC-Signed Apply History Receipt per Target
       // ---------------------------------------------------------------------
-      const receipts = targetOutcomes.map((o) =>
-        appendApplyReceipt(paths.stateDir, {
-          target: o.target,
-          planHash: computedPlanHash,
-          appliedAt: nowIso,
-          appliedAtLevel: o.appliedAtLevel,
-          authorizedVia,
-          success: o.success,
-          readBackVerified: o.readBackVerified,
-          readBackLevel: o.readBackLevel,
-          rolledBack: o.rolledBack,
-          snapshotOrBackupRef: o.snapshotOrBackupRef,
-        })
-      );
+      const historyAfterGate6 = readApplyHistory(paths.stateDir);
+      const receipts = historyAfterGate6.valid
+        ? historyAfterGate6.receipts.filter((r) => !prevReceiptIds.has(r.receiptId))
+        : [];
 
       // ---------------------------------------------------------------------
       // Gate 8: Dual Sanitized Notification (`inbox.json` + Outbound Webhook)

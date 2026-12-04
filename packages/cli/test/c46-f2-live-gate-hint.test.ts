@@ -429,7 +429,11 @@ describe('C46-F2: live_gate_hint & Unified Sandbox Write Guard (3-Case Suite)', 
       const fx = createSyntheticPilotAt(outsideDir);
       const preHarnessSha = sha256File(fx.harnessConfigPath);
 
+      const origStdinTTY = process.stdin.isTTY;
+      const origStdoutTTY = process.stdout.isTTY;
       try {
+        Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+        Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
         process.env['ROUTERSYNC_ALLOW_LIVE_ROUTER_WRITE'] = '1';
         process.env['ROUTERSYNC_ALLOW_LIVE_HOME_WRITE'] = '1';
 
@@ -501,6 +505,8 @@ describe('C46-F2: live_gate_hint & Unified Sandbox Write Guard (3-Case Suite)', 
         });
         expect(sha256File(fx.harnessConfigPath)).toBe(preHarnessSha);
       } finally {
+        Object.defineProperty(process.stdin, 'isTTY', { value: origStdinTTY, configurable: true });
+        Object.defineProperty(process.stdout, 'isTTY', { value: origStdoutTTY, configurable: true });
         delete process.env['ROUTERSYNC_ALLOW_LIVE_ROUTER_WRITE'];
         delete process.env['ROUTERSYNC_ALLOW_LIVE_HOME_WRITE'];
       }

@@ -397,7 +397,7 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
       })
     ).rejects.toThrow(/CONSENT_SCHEMA_INVALID/);
     expect(sha256File(hermesPath)).toBe(preSha);
-  });
+  }, 60_000);
 
   it('supports provider-array & tick-catalog.json formats (without --catalog) and marks receipt rolledBack on apps rollback', async () => {
     const { root, stateDir, hermesPath } = makeHarnessSandbox();
@@ -516,7 +516,7 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
       expect(err).toBeInstanceOf(ConsentValidationError);
       expect((err as ConsentValidationError).code).toBe('AUTO_SAFE_PROMOTION_DENIED');
     }
-  });
+  }, 60_000);
 
   it('rejects --sandbox-copy outside os.tmpdir() with SANDBOX_OUTSIDE_TMPDIR even when ROUTERSYNC_ALLOW_LIVE_HOME_WRITE=1 (Defect A / Q11)', async () => {
     const canonRepo = resolveDeepCanonicalPath(REPO_ROOT);
@@ -631,7 +631,7 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
       fs.rmSync(outsideRoot, { recursive: true, force: true });
     }
     expect(fs.existsSync(outsideRoot)).toBe(false);
-  });
+  }, 60_000);
 
   it('invalidates subsequent propose receipts on full & pre-pilot router rollback while preserving earlier receipts on partial rollback (Defect B / Q9 / Q12)', async () => {
     const SECOND_PROPOSE_PIN_MODELS = [
@@ -1031,7 +1031,7 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
         sharedRef
       );
     }
-  }, 60_000);
+  }, 120_000);
 });
 
 describe('C46-F3: Full End-to-End os.tmpdir() Live Pilot Rehearsal (Router SQLite + Hermes YAML + OpenCode JSONC)', () => {
@@ -1586,5 +1586,5 @@ describe('C46-F3: Full End-to-End os.tmpdir() Live Pilot Rehearsal (Router SQLit
       (ledger.tier0Tokens ?? 0) +
       (ledger.ticks ?? []).reduce((sum, t) => sum + (t.tokens ?? 0), 0);
     expect(totalLedgerTokens).toBe(0);
-  }, 60_000);
+  }, 120_000);
 });

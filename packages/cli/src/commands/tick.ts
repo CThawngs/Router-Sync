@@ -22,6 +22,8 @@ import { readRouterCombos } from '@routersync/daemon';
 import {
   activateFreeze,
   appendApplyReceipt,
+  compensateRouterWriteAfterFailure,
+  issueStandingConsentApprovalToken,
   readApplyHistory,
   COMPLETED_DETECTION_RETENTION_MS,
   MAX_DETECTION_RECORDS,
@@ -70,7 +72,8 @@ import {
   type RouterModelState,
   type WebhookDeliveryResult,
 } from '@routersync/core';
-import type { ComboDefinition, Plan } from '@routersync/adapter-sdk';
+import type { ComboDefinition, Plan, WriteAuditContext } from '@routersync/adapter-sdk';
+import { cliBuildIdentifier } from '../sync/write.js';
 import { loadConfigFile, resolveConfigFilePath, resolveRouterDbPath } from '../config/loader.js';
 import { createAdapterForRouter } from '../adapters.js';
 import {
@@ -2640,14 +2643,15 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         (verifyRec.l1.absenceCount ?? 0) >= 2 &&
         isOfficialUrlForProvider(prefix, verifyRec.l3.url)
       ) {
-        const shutdownMs = parseRemovalEvidenceTimestamp(verifyRec.l3.noticeDate);
+        const effectiveL3Date = verifyRec.l3.shutdownDate ?? verifyRec.l3.noticeDate;
+        const shutdownMs = parseRemovalEvidenceTimestamp(effectiveL3Date);
         if (shutdownMs !== null && shutdownMs <= officialEvidenceAt) {
           return {
             eligible: true,
             reason: `OFFICIAL_L3_DEPRECATION (${verifyRec.l3.url ?? 'l3'})`,
             sourcePublishedAt: null,
             officialNotice: latchOfficialScan(prefix, modelId,
-              JSON.stringify([verifyRec.l3.url, verifyRec.l3.noticeDate]), null, false, shutdownMs,
+              JSON.stringify([verifyRec.l3.url, effectiveL3Date]), null, false, shutdownMs,
               undefined,
               {
                 sourceUrl: verifyRec.l3.url ?? null,
@@ -2661,7 +2665,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                       url: verifyRec.l3.url,
                     })
                   : null,
-                sourceShutdownDate: verifyRec.l3.noticeDate ?? null,
+                sourceShutdownDate: effectiveL3Date ?? null,
                 sourceDomainVerified: isOfficialUrlForProvider(prefix, verifyRec.l3.url),
               }),
             sourceFirstChangedAt: firstAbsentAt,
@@ -3812,7 +3816,32 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             ],
           };
           saveSnapshot(snapshot, sDir);
-          const applyRes = await applyPlanSafe(adapter, singlePlan, { dryRun: false });
+          const routerTok = issueStandingConsentApprovalToken({
+            stateDir: sDir,
+            targetPaths: [dbPath],
+            planHash,
+            targets: [matchedScope],
+          });
+          const routerAudit: WriteAuditContext = {
+            operation: 'tick-auto-safe',
+            planHash,
+            source: 'routersync-tick',
+            build: cliBuildIdentifier(),
+            stateDir: sDir,
+            approvalToken: routerTok.token,
+            routerTargetId: routerCfg.id,
+            targets: [matchedScope],
+            appliedAt: writeStartedIso,
+            appliedAtLevel: 'auto-safe',
+            authorizedVia: 'standing-consent',
+            snapshotOrBackupRef: snapshot.id,
+            removedModels,
+            allowSyntheticFixture: allowSyntheticNoticeFixture,
+          };
+          const applyRes = await applyPlanSafe(adapter, singlePlan, {
+            dryRun: false,
+            audit: routerAudit,
+          });
 
           // I4 post-apply idempotency check
           let i4Verified = Boolean(applyRes.success && applyRes.readBackVerified);
@@ -3851,23 +3880,20 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             } catch {
               i4Verified = false;
             }
-            if (!i4Verified) rolledBack = await adapter.rollback(snapshot).catch(() => false);
+            if (!i4Verified) {
+              rolledBack = await compensateRouterWriteAfterFailure({
+                primaryAudit: routerAudit,
+                targets: [matchedScope],
+                dbPath,
+                receiptIds: applyRes.receiptIds ?? [],
+                readBackLevel: applyRes.readBackLevel ?? 'db-only',
+                allowSyntheticFixture: allowSyntheticNoticeFixture,
+                performRollback: (rbAudit) => adapter.rollback(snapshot, rbAudit),
+              });
+            }
           }
 
           const finalSuccess = Boolean(applyRes.success && i4Verified);
-          appendApplyReceipt(sDir, {
-            target: matchedScope,
-            planHash,
-            appliedAt: writeStartedIso,
-            appliedAtLevel: 'auto-safe',
-            authorizedVia: 'standing-consent',
-            success: finalSuccess,
-            readBackVerified: i4Verified,
-            readBackLevel: applyRes.readBackLevel ?? 'db-only',
-            rolledBack,
-            snapshotOrBackupRef: snapshot.id,
-            removedModels: finalSuccess && !rolledBack ? removedModels : [],
-          }, { allowSyntheticFixture: allowSyntheticNoticeFixture });
           if (finalSuccess && !rolledBack) markRemovalCompleted(removedModels, writeStartedIso);
 
           if (finalSuccess) {
@@ -3935,6 +3961,10 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           }
 
           let rolledBack = false;
+          const preHarnessHistory = readApplyHistory(sDir);
+          const preHarnessReceiptCount = preHarnessHistory.valid
+            ? preHarnessHistory.receipts.length
+            : 0;
           try {
             const explicitTickHome =
               options.homeDir ?? (options.env ?? process.env)['ROUTERSYNC_HOME'];
@@ -3949,28 +3979,36 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               if (!proof) throw new Error('REMOVAL_EVIDENCE_INVALID: Harness plan removal has no validated evidence.');
               return proof;
             });
-            const hRes = await writeAdapter.apply({
-              configPath: cfgFile,
-              homeDir,
-              catalog: harnessCatalog,
-              expectedPlanHash: harnessPlan.planHash,
-            });
-            rolledBack = hRes.rolledBack;
-            appendApplyReceipt(sDir, {
-              target: targetScope,
+            const hTok = issueStandingConsentApprovalToken({
+              stateDir: sDir,
+              targetPaths: [cfgFile, `${cfgFile}.routersync.bak`],
               planHash,
-              appliedAt: writeStartedIso,
-              appliedAtLevel: 'auto-safe',
-              authorizedVia: 'standing-consent',
-              success: hRes.applied && !hRes.rolledBack,
-              readBackVerified: hRes.readBackVerified,
-              readBackLevel: 'file-byte-verified',
-              rolledBack: hRes.rolledBack,
-              snapshotOrBackupRef: hRes.backupPath,
-              preDigest: hRes.preSha256,
-              postDigest: hRes.postSha256,
-              removedModels: hRes.applied && hRes.readBackVerified && !rolledBack ? removedModels : [],
-            }, { allowSyntheticFixture: allowSyntheticNoticeFixture });
+              targets: [targetScope],
+            });
+            const hRes = await writeAdapter.apply(
+              {
+                configPath: cfgFile,
+                homeDir,
+                catalog: harnessCatalog,
+                expectedPlanHash: harnessPlan.planHash,
+              },
+              {
+                operation: 'tick-auto-safe',
+                planHash,
+                source: 'routersync-tick',
+                build: cliBuildIdentifier(),
+                stateDir: sDir,
+                approvalToken: hTok.token,
+                targets: [targetScope],
+                appliedAt: writeStartedIso,
+                appliedAtLevel: 'auto-safe',
+                authorizedVia: 'standing-consent',
+                snapshotOrBackupRef: `${cfgFile}.routersync.bak`,
+                removedModels,
+                allowSyntheticFixture: allowSyntheticNoticeFixture,
+              }
+            );
+            rolledBack = hRes.rolledBack;
             if (hRes.applied && hRes.readBackVerified && !rolledBack) markRemovalCompleted(removedModels, writeStartedIso);
             if (hRes.applied && !hRes.rolledBack) {
               newInboxCandidates.push({
@@ -3998,18 +4036,24 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               break;
             }
           } catch (err) {
-            appendApplyReceipt(sDir, {
-              target: targetScope,
-              planHash,
-              appliedAt: writeStartedIso,
-              appliedAtLevel: 'auto-safe',
-              authorizedVia: 'standing-consent',
-              success: false,
-              readBackVerified: false,
-              readBackLevel: 'file-byte-verified',
-              rolledBack,
-              snapshotOrBackupRef: `${cfgFile}.routersync.bak`,
-            });
+            const afterErrHistory = readApplyHistory(sDir);
+            const afterErrCount = afterErrHistory.valid ? afterErrHistory.receipts.length : 0;
+            if (afterErrCount > preHarnessReceiptCount) {
+              rolledBack = Boolean(afterErrHistory.receipts.at(-1)?.rolledBack);
+            } else {
+              appendApplyReceipt(sDir, {
+                target: targetScope,
+                planHash,
+                appliedAt: writeStartedIso,
+                appliedAtLevel: 'auto-safe',
+                authorizedVia: 'standing-consent',
+                success: false,
+                readBackVerified: false,
+                readBackLevel: 'file-byte-verified',
+                rolledBack,
+                snapshotOrBackupRef: `${cfgFile}.routersync.bak`,
+              });
+            }
             recordAutoSafeRollbackAndTripFreeze(targetScope, `harness-${harnessId}`, err, rolledBack);
             break;
           }

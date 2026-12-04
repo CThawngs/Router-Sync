@@ -18,6 +18,11 @@ import { OmniRouteAdapter } from '../../packages/adapter-omniroute/src/index.js'
 import { NineRouterAdapter } from '../../packages/adapter-9router/src/index.js';
 import { backupAsync, openBetterSqlite3 } from '../../packages/core/src/index.js';
 import type { Plan } from '@routersync/adapter-sdk';
+import {
+  cleanupSandboxAuditDirs,
+  sandboxRouterPlanAudit,
+  sandboxRouterRollbackAudit,
+} from '../harness/sandbox-audit.js';
 
 function assertWriteDirSafe(targetPath: string): void {
   const resolved = path.resolve(targetPath);
@@ -199,12 +204,18 @@ describe('Acceptance Test AT-99: Real DB Copy Contract Test & Zero Live Modifica
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpOmniCopy, routerName: 'omniroute', plan })
+    );
     expect(res.success).toBe(true);
     expect(res.readBackVerified).toBe(true);
 
     // Rollback tmp copy to initial snapshot
-    const rolledBack = await adapter.rollback(snapshot);
+    const rolledBack = await adapter.rollback(
+      snapshot,
+      sandboxRouterRollbackAudit({ dbPath: tmpOmniCopy, routerName: 'omniroute', snapshot })
+    );
     expect(rolledBack).toBe(true);
 
     const afterRollback = await adapter.readCombos();
@@ -243,12 +254,19 @@ describe('Acceptance Test AT-99: Real DB Copy Contract Test & Zero Live Modifica
       reasons: {},
     };
 
-    const res = await adapter.applyPlan(plan);
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpNineCopy, routerName: '9router', plan })
+    );
     expect(res.success).toBe(true);
     expect(res.readBackVerified).toBe(true);
 
     // Rollback tmp copy to initial snapshot
-    const rolledBack = await adapter.rollback(snapshot);
+    const rolledBack = await adapter.rollback(
+      snapshot,
+      sandboxRouterRollbackAudit({ dbPath: tmpNineCopy, routerName: '9router', snapshot })
+    );
+    cleanupSandboxAuditDirs();
     expect(rolledBack).toBe(true);
 
     const afterRollback = await adapter.readCombos();

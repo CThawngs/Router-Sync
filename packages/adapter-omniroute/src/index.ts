@@ -27,13 +27,14 @@ import type {
   ReadBackLevel,
   RouterAdapter,
   Snapshot,
+  WriteAuditContext,
 } from '@routersync/adapter-sdk';
 import { normalizeReadBackLevel } from '@routersync/adapter-sdk';
 import {
-  assertWritePathAllowed,
-  createSnapshotEntity,
-  openBetterSqlite3,
   assertFingerprint,
+  createSnapshotEntity,
+  executeGuardedRouterWrite,
+  openBetterSqlite3,
   resolveRouterKey,
   type OpenSqliteDriver,
   type TableSpec,
@@ -247,150 +248,234 @@ export class OmniRouteAdapter implements RouterAdapter {
   // applyPlan — schema fingerprint → BEGIN IMMEDIATE → write → read-back
   // ------------------------------------------------------------------------
 
-  async applyPlan(plan: Plan): Promise<OmniRouteApplyResult> {
-    const appliedAt = new Date().toISOString();
+  private resolvePlanTargets(plan: Plan, audit: WriteAuditContext | undefined): string[] {
+    if (audit?.targets && audit.targets.length > 0) {
+      return audit.targets;
+    }
+    const routerKey =
+      audit?.routerTargetId ??
+      (plan.target && plan.target !== 'default' ? plan.target : this.name);
+    const items = [
+      ...plan.additions.map((a) => `router:${routerKey}/${a.name}`),
+      ...plan.modifications.map((m) => `router:${routerKey}/${m.name}`),
+      ...plan.deletions.map((id) => `router:${routerKey}/${id}`),
+    ];
+    return items.length > 0 ? [...new Set(items)] : [`router:${routerKey}`];
+  }
 
-    assertWritePathAllowed(this.dbPath);
-    const db = this.openDb(this.dbPath, { busyTimeoutMs: 5000, allowLiveDbWrite: true });
-    try {
-      // AT-97: check schema BEFORE any write
-      assertFingerprint(db, OMNIROUTE_SCHEMA);
+  async applyPlan(plan: Plan, audit: WriteAuditContext): Promise<OmniRouteApplyResult> {
+    const targets = this.resolvePlanTargets(plan, audit);
+    let sqlErr: string | null = null;
+    let finalRes: OmniRouteApplyResult | null = null;
 
-      // T2-11: BEGIN IMMEDIATE is handled inside SqliteDriver.transaction()
-      db.transaction(() => {
-        const insertStmt = db.prepare(
-          'INSERT INTO combos (id, name, data, created_at, updated_at, sort_order, system_message) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?)'
-        );
-        const updateStmt = db.prepare(
-          'UPDATE combos SET name = ?, data = ?, updated_at = ?, sort_order = ?, system_message = ? ' +
-          'WHERE id = ?'
-        );
-        const deleteStmt = db.prepare('DELETE FROM combos WHERE id = ?');
+    const { receiptIds, appliedAt } = await executeGuardedRouterWrite({
+      fnName: 'OmniRouteAdapter.applyPlan',
+      dbPath: this.dbPath,
+      openDriver: this.openDb,
+      audit,
+      targets,
+      mutate: (db, startedIso) => {
+        try {
+          // AT-97: check schema BEFORE any write
+          assertFingerprint(db, OMNIROUTE_SCHEMA);
 
-        for (const add of plan.additions) {
-          const dataPayload = JSON.stringify(this.comboToPayload(add));
-          insertStmt.run(add.id, add.name, dataPayload, appliedAt, appliedAt,
-                         add.sortOrder ?? 0, add.systemMessage ?? null);
+          // T2-11: BEGIN IMMEDIATE is handled inside SqliteDriver.transaction()
+          db.transaction(() => {
+            const insertStmt = db.prepare(
+              'INSERT INTO combos (id, name, data, created_at, updated_at, sort_order, system_message) ' +
+                'VALUES (?, ?, ?, ?, ?, ?, ?)'
+            );
+            const updateStmt = db.prepare(
+              'UPDATE combos SET name = ?, data = ?, updated_at = ?, sort_order = ?, system_message = ? ' +
+                'WHERE id = ?'
+            );
+            const deleteStmt = db.prepare('DELETE FROM combos WHERE id = ?');
+
+            for (const add of plan.additions) {
+              const dataPayload = JSON.stringify(this.comboToPayload(add));
+              insertStmt.run(
+                add.id,
+                add.name,
+                dataPayload,
+                startedIso,
+                startedIso,
+                add.sortOrder ?? 0,
+                add.systemMessage ?? null
+              );
+            }
+            for (const mod of plan.modifications) {
+              const dataPayload = JSON.stringify(this.comboToPayload(mod));
+              updateStmt.run(
+                mod.name,
+                dataPayload,
+                startedIso,
+                mod.sortOrder ?? 0,
+                mod.systemMessage ?? null,
+                mod.id
+              );
+            }
+            for (const delId of plan.deletions) {
+              deleteStmt.run(delId);
+            }
+          });
+        } catch (err) {
+          sqlErr = err instanceof Error ? err.message : String(err);
         }
-        for (const mod of plan.modifications) {
-          const dataPayload = JSON.stringify(this.comboToPayload(mod));
-          updateStmt.run(mod.name, dataPayload, appliedAt,
-                         mod.sortOrder ?? 0, mod.systemMessage ?? null, mod.id);
+      },
+      verifyAfterClose: async (_, startedIso) => {
+        if (sqlErr !== null) {
+          finalRes = {
+            success: false,
+            target: this.name,
+            appliedAt: startedIso,
+            planId: plan.id,
+            readBackVerified: false,
+            staleDetected: false,
+            readBackLevel: 'db-only',
+            canonicalReadBackLevel: normalizeReadBackLevel('db-only'),
+            error: sqlErr,
+          };
+          return {
+            success: false,
+            readBackVerified: false,
+            readBackLevel: 'db-only',
+          };
         }
-        for (const delId of plan.deletions) {
-          deleteStmt.run(delId);
-        }
-      });
+        // AT-98: read-back via serving path
+        finalRes = await this.readBackAfterWrite(plan, startedIso);
+        return {
+          success: finalRes.success,
+          readBackVerified: finalRes.readBackVerified,
+          readBackLevel: finalRes.canonicalReadBackLevel ?? finalRes.readBackLevel ?? 'db-only',
+        };
+      },
+    });
 
-    } catch (err) {
-      db.close();
-      return {
-        success: false, target: this.name, appliedAt, planId: plan.id,
-        readBackVerified: false, staleDetected: false,
+    const out: OmniRouteApplyResult =
+      finalRes ?? {
+        success: false,
+        target: this.name,
+        appliedAt,
+        planId: plan.id,
+        readBackVerified: false,
+        staleDetected: false,
         readBackLevel: 'db-only',
         canonicalReadBackLevel: normalizeReadBackLevel('db-only'),
-        error: err instanceof Error ? err.message : String(err),
+        error: sqlErr ?? 'Unknown OmniRoute apply error',
       };
-    } finally {
-      db.close();
-    }
-
-    // AT-98: read-back via serving path
-    return this.readBackAfterWrite(plan, appliedAt);
+    out.receiptIds = receiptIds;
+    return out;
   }
 
   // ------------------------------------------------------------------------
   // rollback — restore snapshot into DB
   // ------------------------------------------------------------------------
 
-  async rollback(snapshot: Snapshot): Promise<boolean> {
-    assertWritePathAllowed(this.dbPath);
-    const db = this.openDb(this.dbPath, { busyTimeoutMs: 5000, allowLiveDbWrite: true });
-    try {
-      db.transaction(() => {
-        // Read current combos
-        const rawRows = db.prepare(
-          'SELECT id, name, data, created_at, updated_at, sort_order, system_message FROM combos'
-        ).all() as unknown[];
+  async rollback(snapshot: Snapshot, audit: WriteAuditContext): Promise<boolean> {
+    const routerKey =
+      audit?.routerTargetId ??
+      (snapshot.target && snapshot.target !== 'default' ? snapshot.target : this.name);
+    const targets =
+      audit?.targets && audit.targets.length > 0 ? audit.targets : [`router:${routerKey}`];
 
-        const currentCombos = rawRows.flatMap((raw) => {
-          const parsed = OmniRouteComboRowSchema.safeParse(raw);
-          return parsed.success ? [this.rowToCombo(parsed.data)] : [];
-        });
+    let rollbackOk = false;
+    await executeGuardedRouterWrite({
+      fnName: 'OmniRouteAdapter.rollback',
+      dbPath: this.dbPath,
+      openDriver: this.openDb,
+      audit,
+      targets,
+      recordReceipts: false,
+      mutate: (db) => {
+        try {
+          db.transaction(() => {
+            // Read current combos
+            const rawRows = db
+              .prepare(
+                'SELECT id, name, data, created_at, updated_at, sort_order, system_message FROM combos'
+              )
+              .all() as unknown[];
 
-        const currentMap = new Map(currentCombos.map((c) => [c.id, c]));
-        const snapshotMap = new Map(snapshot.combos.map((c) => [c.id, c]));
+            const currentCombos = rawRows.flatMap((raw) => {
+              const parsed = OmniRouteComboRowSchema.safeParse(raw);
+              return parsed.success ? [this.rowToCombo(parsed.data)] : [];
+            });
 
-        const insertStmt = db.prepare(
-          'INSERT INTO combos (id, name, data, created_at, updated_at, sort_order, system_message) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?)'
-        );
-        const updateStmt = db.prepare(
-          'UPDATE combos SET name = ?, data = ?, updated_at = ?, sort_order = ?, system_message = ? WHERE id = ?'
-        );
-        const deleteStmt = db.prepare('DELETE FROM combos WHERE id = ?');
+            const currentMap = new Map(currentCombos.map((c) => [c.id, c]));
+            const snapshotMap = new Map(snapshot.combos.map((c) => [c.id, c]));
 
-        const isTouched = (id: string, isManaged: boolean): boolean => {
-          if (isManaged) return true;
-          const touched = snapshot.metadata?.['touchedComboIds'];
-          return Array.isArray(touched) && touched.includes(id);
-        };
+            const insertStmt = db.prepare(
+              'INSERT INTO combos (id, name, data, created_at, updated_at, sort_order, system_message) ' +
+                'VALUES (?, ?, ?, ?, ?, ?, ?)'
+            );
+            const updateStmt = db.prepare(
+              'UPDATE combos SET name = ?, data = ?, updated_at = ?, sort_order = ?, system_message = ? WHERE id = ?'
+            );
+            const deleteStmt = db.prepare('DELETE FROM combos WHERE id = ?');
 
-        // 1. Delete rows in DB that are managed and were NOT in snapshot (added by RouterSync)
-        for (const current of currentCombos) {
-          if (!snapshotMap.has(current.id) && (current.managed || isTouched(current.id, current.managed))) {
-            deleteStmt.run(current.id);
-          }
-        }
+            const isTouched = (id: string, isManaged: boolean): boolean => {
+              if (isManaged) return true;
+              const touched = snapshot.metadata?.['touchedComboIds'];
+              return Array.isArray(touched) && touched.includes(id);
+            };
 
-        // 2. Restore rows from snapshot that are managed or touched by RouterSync
-        for (const snapCombo of snapshot.combos) {
-          if (snapCombo.managed || isTouched(snapCombo.id, snapCombo.managed)) {
-            const current = currentMap.get(snapCombo.id);
-            if (!current) {
-              const dataPayload = typeof snapCombo.rawData?.['__rawRowData'] === 'string'
-                ? snapCombo.rawData['__rawRowData']
-                : JSON.stringify(this.comboToPayload(snapCombo));
-              insertStmt.run(
-                snapCombo.id,
-                snapCombo.name,
-                dataPayload,
-                snapCombo.updatedAt ?? snapshot.timestamp,
-                snapCombo.updatedAt ?? snapshot.timestamp,
-                snapCombo.sortOrder ?? 0,
-                snapCombo.systemMessage ?? null
-              );
-            } else {
-              // Only update if actually modified by RouterSync
-              const isModified = current.name !== snapCombo.name ||
-                current.sortOrder !== snapCombo.sortOrder ||
-                current.systemMessage !== snapCombo.systemMessage ||
-                current.rawData?.['__rawRowData'] !== snapCombo.rawData?.['__rawRowData'];
-
-              if (isModified) {
-                const dataPayload = typeof snapCombo.rawData?.['__rawRowData'] === 'string'
-                  ? snapCombo.rawData['__rawRowData']
-                  : JSON.stringify(this.comboToPayload(snapCombo));
-                updateStmt.run(
-                  snapCombo.name,
-                  dataPayload,
-                  snapCombo.updatedAt ?? snapshot.timestamp,
-                  snapCombo.sortOrder ?? 0,
-                  snapCombo.systemMessage ?? null,
-                  snapCombo.id
-                );
+            // 1. Delete rows in DB that are managed and were NOT in snapshot (added by RouterSync)
+            for (const current of currentCombos) {
+              if (!snapshotMap.has(current.id) && (current.managed || isTouched(current.id, current.managed))) {
+                deleteStmt.run(current.id);
               }
             }
-          }
+
+            // 2. Restore rows from snapshot that are managed or touched by RouterSync
+            for (const snapCombo of snapshot.combos) {
+              if (snapCombo.managed || isTouched(snapCombo.id, snapCombo.managed)) {
+                const current = currentMap.get(snapCombo.id);
+                if (!current) {
+                  const dataPayload =
+                    typeof snapCombo.rawData?.['__rawRowData'] === 'string'
+                      ? snapCombo.rawData['__rawRowData']
+                      : JSON.stringify(this.comboToPayload(snapCombo));
+                  insertStmt.run(
+                    snapCombo.id,
+                    snapCombo.name,
+                    dataPayload,
+                    snapCombo.updatedAt ?? snapshot.timestamp,
+                    snapCombo.updatedAt ?? snapshot.timestamp,
+                    snapCombo.sortOrder ?? 0,
+                    snapCombo.systemMessage ?? null
+                  );
+                } else {
+                  const isModified =
+                    current.name !== snapCombo.name ||
+                    current.sortOrder !== snapCombo.sortOrder ||
+                    current.systemMessage !== snapCombo.systemMessage ||
+                    current.rawData?.['__rawRowData'] !== snapCombo.rawData?.['__rawRowData'];
+
+                  if (isModified) {
+                    const dataPayload =
+                      typeof snapCombo.rawData?.['__rawRowData'] === 'string'
+                        ? snapCombo.rawData['__rawRowData']
+                        : JSON.stringify(this.comboToPayload(snapCombo));
+                    updateStmt.run(
+                      snapCombo.name,
+                      dataPayload,
+                      snapCombo.updatedAt ?? snapshot.timestamp,
+                      snapCombo.sortOrder ?? 0,
+                      snapCombo.systemMessage ?? null,
+                      snapCombo.id
+                    );
+                  }
+                }
+              }
+            }
+          });
+          rollbackOk = true;
+        } catch {
+          rollbackOk = false;
         }
-      });
-      return true;
-    } catch {
-      return false;
-    } finally {
-      db.close();
-    }
+      },
+    });
+    return rollbackOk;
   }
 
   // ------------------------------------------------------------------------
@@ -431,23 +516,50 @@ export class OmniRouteAdapter implements RouterAdapter {
   }
 
   private comboToPayload(combo: ComboDefinition): Record<string, unknown> {
-    const raw = { ...(combo.rawData ?? {}) };
+    const rawSource = combo.rawData;
+    const raw = { ...(rawSource ?? {}) };
+    const rawModels = Array.isArray(rawSource?.['models']) ? (rawSource['models'] as unknown[]) : [];
+    const stepObjMap = new Map<string, unknown>();
+    for (const item of rawModels) {
+      if (typeof item === 'string') {
+        stepObjMap.set(item, item);
+      } else if (item && typeof item === 'object') {
+        const modelStr = (item as Record<string, unknown>)['model'];
+        if (typeof modelStr === 'string') {
+          stepObjMap.set(modelStr, item);
+        }
+      }
+    }
+    const preservedModels = combo.models.map((m) => stepObjMap.get(m) ?? m);
+
+    const hadManagedKey =
+      rawSource === undefined ||
+      Object.prototype.hasOwnProperty.call(rawSource, 'managed') ||
+      combo.managed === true;
+
     delete (raw as Record<string, unknown>).__rawRowData;
     delete (raw as Record<string, unknown>).models;
     delete (raw as Record<string, unknown>).managed;
     delete (raw as Record<string, unknown>).minSteps;
     delete (raw as Record<string, unknown>).freeOnly;
+
     const payload: Record<string, unknown> = {
       ...raw,
-      name:      combo.name,
-      models:    combo.models,
-      managed:   combo.managed,
-      minSteps:  combo.minSteps,
-      freeOnly:  combo.freeOnly,
+      models: preservedModels,
     };
+    if (hadManagedKey) {
+      payload.managed = Boolean(combo.managed);
+    }
+    if (combo.minSteps !== undefined) {
+      payload.minSteps = combo.minSteps;
+    }
+    if (combo.freeOnly !== undefined) {
+      payload.freeOnly = combo.freeOnly;
+    }
     if (combo.strategy !== undefined) {
       payload.strategy = combo.strategy;
     }
+    payload.name = combo.name;
     return payload;
   }
 

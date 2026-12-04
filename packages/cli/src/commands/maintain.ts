@@ -41,15 +41,18 @@ import {
 import { classifyFree } from '../track/free-classify.js';
 import { loadRouterModelState, findBlockedPlanAdds, type RouterModelStateLoadResult } from '../sync/model-tier.js';
 import {
-  appendApplyReceipt,
   applyPlanSafe,
   assertControlledWriteSandbox,
+  compensateRouterWriteAfterFailure,
+  issueGrantBackedApprovalToken,
+  issueSandboxTestApprovalToken,
   readFreezeState,
   readStandingConsent,
   saveSnapshot,
 } from '@routersync/core';
-import type { Plan, ComboDefinition } from '@routersync/adapter-sdk';
+import type { Plan, ComboDefinition, WriteAuditContext } from '@routersync/adapter-sdk';
 import { normalizeReadBackLevel } from '@routersync/adapter-sdk';
+import { cliBuildIdentifier, mintCliHumanConfirmedToken } from '../sync/write.js';
 
 export interface MaintainPlanOptions {
   configPath?: string | undefined;
@@ -941,28 +944,59 @@ export async function runMaintainCreateCommand(options: MaintainCreateOptions): 
     },
   };
 
-  const applyResult = await applyPlanSafe(adapter, targetPlan, { dryRun: Boolean(options.dryRun) });
+  let createAudit: WriteAuditContext | undefined;
+  if (!options.dryRun) {
+    const createDbPath = resolveRouterDbPath(routerCfg);
+    const createTargets = [`router:${routerCfg.id}/${comboName}`];
+    const createToken = activeGrant
+      ? issueGrantBackedApprovalToken({
+          stateDir: sDir,
+          targetPaths: [createDbPath],
+          planHash: targetPlan.id,
+          targets: createTargets,
+          grantVerified: true,
+        }).token
+      : isTestBypass
+        ? issueSandboxTestApprovalToken({
+            stateDir: sDir,
+            targetPaths: [createDbPath],
+            planHash: targetPlan.id,
+            targets: createTargets,
+            verifiedOrigin: false,
+          }).token
+        : mintCliHumanConfirmedToken({
+            stateDir: sDir,
+            targetPaths: [createDbPath],
+            planHash: targetPlan.id,
+            targets: createTargets,
+            verifiedOrigin: Boolean(isTTY),
+          });
+    createAudit = {
+      operation: 'maintain-create',
+      planHash: targetPlan.id,
+      source: 'routersync-cli',
+      build: cliBuildIdentifier(),
+      stateDir: sDir,
+      approvalToken: createToken,
+      routerTargetId: routerCfg.id,
+      targets: createTargets,
+      appliedAt: targetPlan.timestamp,
+      appliedAtLevel: 'propose',
+      authorizedVia: activeGrant ? 'legacy-grant' : 'interactive-tty',
+      snapshotOrBackupRef: snapshot.id,
+    };
+  }
+
+  const applyResult = await applyPlanSafe(adapter, targetPlan, {
+    dryRun: Boolean(options.dryRun),
+    ...(createAudit ? { audit: createAudit } : {}),
+  });
   if (!applyResult.success && applyResult.staleDetected) {
     console.error(`READBACK stale=yes rollback=${applyResult.rollbackExecuted ? 'yes' : 'no'}`);
     process.exit(1);
   }
   if (!applyResult.success) {
     throw new Error(`maintain create write failed: ${applyResult.error}`);
-  }
-
-  if (!options.dryRun) {
-    appendApplyReceipt(sDir, {
-      target: `router:${routerCfg.id}/${comboName}`,
-      planHash: targetPlan.id,
-      appliedAt: targetPlan.timestamp,
-      appliedAtLevel: 'propose',
-      authorizedVia: activeGrant ? 'legacy-grant' : 'interactive-tty',
-      success: applyResult.success,
-      readBackVerified: Boolean(applyResult.readBackVerified),
-      readBackLevel: applyResult.readBackLevel ?? 'db-only',
-      rolledBack: Boolean(applyResult.rollbackExecuted),
-      snapshotOrBackupRef: snapshot.id,
-    });
   }
 
   const grantId = activeGrant ? activeGrant.id : '0000000000000000';
@@ -1238,39 +1272,75 @@ export async function runMaintainApplyCommand(options: MaintainApplyOptions): Pr
     ),
   };
 
+  const targetDbPath = resolveRouterDbPath(routerCfg);
+  const maintainTargets = targetComboNames.map((comboName) => `router:${routerCfg.id}/${comboName}`);
+  const buildMaintainAudit = (): WriteAuditContext => {
+    const tok = activeGrant
+      ? issueGrantBackedApprovalToken({
+          stateDir: sDir,
+          targetPaths: [targetDbPath],
+          planHash: planResult.planHash,
+          targets: maintainTargets,
+          grantVerified: true,
+        }).token
+      : isTestBypass
+        ? issueSandboxTestApprovalToken({
+            stateDir: sDir,
+            targetPaths: [targetDbPath],
+            planHash: planResult.planHash,
+            targets: maintainTargets,
+            verifiedOrigin: false,
+          }).token
+        : mintCliHumanConfirmedToken({
+            stateDir: sDir,
+            targetPaths: [targetDbPath],
+            planHash: planResult.planHash,
+            targets: maintainTargets,
+            verifiedOrigin: Boolean(isTTY),
+          });
+    return {
+      operation: 'maintain-apply',
+      planHash: planResult.planHash,
+      source: 'routersync-cli',
+      build: cliBuildIdentifier(),
+      stateDir: sDir,
+      approvalToken: tok,
+      routerTargetId: routerCfg.id,
+      targets: maintainTargets,
+      appliedAt: nowIso,
+      appliedAtLevel: 'propose',
+      authorizedVia: activeGrant ? 'legacy-grant' : 'interactive-tty',
+      snapshotOrBackupRef: snapshot.id,
+    };
+  };
+
   // Check for test simulation hook of read-back mismatch
   if (process.env.ROUTERSYNC_FORCE_READBACK_MISMATCH === '1') {
-    await adapter.applyPlan(targetPlan);
-    const rollbackOk = await adapter.rollback(snapshot);
+    const simAudit = buildMaintainAudit();
+    const simRes = await adapter.applyPlan(targetPlan, simAudit);
+    const rollbackOk = await compensateRouterWriteAfterFailure({
+      primaryAudit: simAudit,
+      targets: maintainTargets,
+      dbPath: targetDbPath,
+      receiptIds: simRes.receiptIds ?? [],
+      performRollback: (rbAudit) => adapter.rollback(snapshot, rbAudit),
+    });
     throw new Error(
       `Read-back verification failed (simulated mismatch): rollback executed=${rollbackOk}`
     );
   }
 
-  const applyResult = await applyPlanSafe(adapter, targetPlan, { dryRun: Boolean(options.dryRun) });
+  const maintainAudit = options.dryRun ? undefined : buildMaintainAudit();
+  const applyResult = await applyPlanSafe(adapter, targetPlan, {
+    dryRun: Boolean(options.dryRun),
+    ...(maintainAudit ? { audit: maintainAudit } : {}),
+  });
   if (!applyResult.success && applyResult.staleDetected) {
     console.error(`READBACK stale=yes rollback=${applyResult.rollbackExecuted ? 'yes' : 'no'}`);
     process.exit(1);
   }
   if (!applyResult.success) {
     throw new Error(`maintain apply write failed: ${applyResult.error}`);
-  }
-
-  if (!options.dryRun) {
-    for (const comboName of targetComboNames) {
-      appendApplyReceipt(sDir, {
-        target: `router:${routerCfg.id}/${comboName}`,
-        planHash: planResult.planHash,
-        appliedAt: nowIso,
-        appliedAtLevel: 'propose',
-        authorizedVia: activeGrant ? 'legacy-grant' : 'interactive-tty',
-        success: applyResult.success,
-        readBackVerified: Boolean(applyResult.readBackVerified),
-        readBackLevel: applyResult.readBackLevel ?? 'db-only',
-        rolledBack: Boolean(applyResult.rollbackExecuted),
-        snapshotOrBackupRef: snapshot.id,
-      });
-    }
   }
 
   console.log(

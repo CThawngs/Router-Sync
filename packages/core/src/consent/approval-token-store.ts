@@ -20,8 +20,10 @@ import {
   verifyHmacSha256Hex,
 } from './signing.js';
 import {
+  type ApprovalTokenOrigin,
   type PersistentApprovalTokenEntry,
   type PersistentApprovalTokenStoreFile,
+  type PersistentTokenVerifyDetailedResult,
   type PersistentTokenVerifyResult,
   resolveControlStateDir,
 } from './types.js';
@@ -107,9 +109,16 @@ export interface IssuedPersistentApprovalToken {
   token: string;
   planHash: string;
   allowedTargets?: string[] | undefined;
+  sandboxOnly?: boolean | undefined;
+  issuedVia?: ApprovalTokenOrigin | undefined;
   createdAt: number;
   expiresAt: number;
   consumed: boolean;
+}
+
+export interface IssuePersistentApprovalTokenMeta {
+  issuedVia?: ApprovalTokenOrigin | undefined;
+  sandboxOnly?: boolean | undefined;
 }
 
 export function issuePersistentApprovalToken(
@@ -117,7 +126,8 @@ export function issuePersistentApprovalToken(
   planHash: string,
   ttlMs = 300_000,
   allowedTargets?: string[] | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  meta?: IssuePersistentApprovalTokenMeta | undefined
 ): IssuedPersistentApprovalToken {
   const stateDir = resolveControlStateDir(explicitStateDir);
   const signingKey = ensureConsentSigningKey(stateDir);
@@ -126,7 +136,7 @@ export function issuePersistentApprovalToken(
   const expiresAt = createdAt + ttlMs;
   const normalizedTargets =
     allowedTargets && allowedTargets.length > 0
-      ? [...new Set(allowedTargets.map((t) => t.trim()))].sort()
+      ? [...new Set(allowedTargets.map((t) => t.trim()).filter((t) => t.length > 0))].sort()
       : undefined;
 
   const payload = computePersistentTokenPayload(
@@ -144,6 +154,8 @@ export function issuePersistentApprovalToken(
     sigHex,
     planHash,
     ...(normalizedTargets ? { allowedTargets: normalizedTargets } : {}),
+    ...(meta?.sandboxOnly !== undefined ? { sandboxOnly: meta.sandboxOnly } : {}),
+    ...(meta?.issuedVia !== undefined ? { issuedVia: meta.issuedVia } : {}),
     createdAt,
     expiresAt,
     consumed: false,
@@ -154,6 +166,8 @@ export function issuePersistentApprovalToken(
     token: `${nonceHex}.${sigHex}`,
     planHash,
     ...(normalizedTargets ? { allowedTargets: normalizedTargets } : {}),
+    ...(meta?.sandboxOnly !== undefined ? { sandboxOnly: meta.sandboxOnly } : {}),
+    ...(meta?.issuedVia !== undefined ? { issuedVia: meta.issuedVia } : {}),
     createdAt,
     expiresAt,
     consumed: false,
@@ -167,7 +181,7 @@ function verifyPersistentApprovalTokenInternal(
   requestedTargets: string[] | undefined,
   nowMs: number,
   consume: boolean
-): PersistentTokenVerifyResult {
+): PersistentTokenVerifyDetailedResult {
   if (typeof token !== 'string' || !token.includes('.')) {
     return { valid: false, reason: 'token_not_found' };
   }
@@ -231,22 +245,59 @@ function verifyPersistentApprovalTokenInternal(
     return { valid: false, reason: 'plan_hash_mismatch' };
   }
 
-  if (record.allowedTargets && record.allowedTargets.length > 0 && requestedTargets) {
+  const normalizedReqTargets =
+    requestedTargets && requestedTargets.length > 0
+      ? [...new Set(requestedTargets.map((t) => t.trim()).filter((t) => t.length > 0))]
+      : undefined;
+
+  if (record.allowedTargets && record.allowedTargets.length > 0 && normalizedReqTargets) {
     const allowedSet = new Set(record.allowedTargets);
-    for (const reqTarget of requestedTargets) {
-      if (!allowedSet.has(reqTarget.trim())) {
+    for (const reqTarget of normalizedReqTargets) {
+      if (!allowedSet.has(reqTarget)) {
         return { valid: false, reason: 'target_scope_mismatch' };
       }
     }
   }
 
+  const prevConsumedSet = new Set(record.consumedTargets ?? []);
+  if (normalizedReqTargets) {
+    for (const reqTarget of normalizedReqTargets) {
+      if (prevConsumedSet.has(reqTarget)) {
+        return { valid: false, reason: 'token_already_consumed' };
+      }
+    }
+  }
+
   if (consume) {
+    let nextConsumed = true;
+    let nextConsumedTargets: string[] | undefined = record.consumedTargets;
+    if (
+      record.allowedTargets &&
+      record.allowedTargets.length > 0 &&
+      normalizedReqTargets &&
+      normalizedReqTargets.length > 0
+    ) {
+      const merged = new Set([...prevConsumedSet, ...normalizedReqTargets]);
+      nextConsumedTargets = [...merged].sort();
+      nextConsumed = record.allowedTargets.every((allowed) => merged.has(allowed));
+    }
     const updatedEntries = entries.map((item, i) =>
-      i === idx ? { ...item, consumed: true } : item
+      i === idx
+        ? {
+            ...item,
+            ...(nextConsumedTargets ? { consumedTargets: nextConsumedTargets } : {}),
+            consumed: nextConsumed,
+          }
+        : item
     );
     writeTokenStoreEntries(stateDir, signingKey, updatedEntries, nowMs);
   }
-  return { valid: true };
+  return {
+    valid: true,
+    issuedVia: record.issuedVia,
+    sandboxOnly: Boolean(record.sandboxOnly),
+    allowedTargets: record.allowedTargets,
+  };
 }
 
 export function verifyPersistentApprovalToken(
@@ -256,6 +307,42 @@ export function verifyPersistentApprovalToken(
   requestedTargets?: string[] | undefined,
   nowMs = Date.now()
 ): PersistentTokenVerifyResult {
+  const res = verifyPersistentApprovalTokenInternal(
+    explicitStateDir,
+    token,
+    planHash,
+    requestedTargets,
+    nowMs,
+    false
+  );
+  return res.valid ? { valid: true } : { valid: false, reason: res.reason };
+}
+
+export function verifyAndConsumePersistentApprovalToken(
+  explicitStateDir: string | undefined,
+  token: string,
+  planHash: string,
+  requestedTargets?: string[] | undefined,
+  nowMs = Date.now()
+): PersistentTokenVerifyResult {
+  const res = verifyPersistentApprovalTokenInternal(
+    explicitStateDir,
+    token,
+    planHash,
+    requestedTargets,
+    nowMs,
+    true
+  );
+  return res.valid ? { valid: true } : { valid: false, reason: res.reason };
+}
+
+export function verifyPersistentApprovalTokenDetailed(
+  explicitStateDir: string | undefined,
+  token: string,
+  planHash: string,
+  requestedTargets?: string[] | undefined,
+  nowMs = Date.now()
+): PersistentTokenVerifyDetailedResult {
   return verifyPersistentApprovalTokenInternal(
     explicitStateDir,
     token,
@@ -266,13 +353,13 @@ export function verifyPersistentApprovalToken(
   );
 }
 
-export function verifyAndConsumePersistentApprovalToken(
+export function verifyAndConsumePersistentApprovalTokenDetailed(
   explicitStateDir: string | undefined,
   token: string,
   planHash: string,
   requestedTargets?: string[] | undefined,
   nowMs = Date.now()
-): PersistentTokenVerifyResult {
+): PersistentTokenVerifyDetailedResult {
   return verifyPersistentApprovalTokenInternal(
     explicitStateDir,
     token,

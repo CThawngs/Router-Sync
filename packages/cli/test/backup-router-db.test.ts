@@ -2,7 +2,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { openBetterSqlite3, clearConfiguredRouterDbPaths } from '@routersync/core';
+import {
+  openBetterSqlite3,
+  clearConfiguredRouterDbPaths,
+  issueSandboxTestApprovalToken,
+} from '@routersync/core';
 import { backupRouterDb, applyStepReordering, restoreCombosFromBackup, readCombosWithDetails } from '../src/sync/write.js';
 
 describe('backupRouterDb (pre-write SQLite backup on read-only WAL connection)', () => {
@@ -106,17 +110,42 @@ describe('backupRouterDb (pre-write SQLite backup on read-only WAL connection)',
       const backup = backupRouterDb('omniroute');
       expect(backup.integrity).toBe('ok');
 
+      const stateDir = path.join(tmpDir, 'state');
+      fs.mkdirSync(stateDir, { recursive: true });
+      const reorderTok = issueSandboxTestApprovalToken({
+        stateDir,
+        targetPaths: [dbPath],
+        planHash: 'plan-hash-backup-reorder',
+        targets: ['router:omniroute/OmniCombo'],
+      });
       const reorder = applyStepReordering(
         'omniroute',
         [{ id: 'o1', name: 'OmniCombo', orderedModelIds: ['openrouter/fast:free', 'nvidia/slow'] }],
-        { operation: 'rank-apply', planHash: 'plan-hash-backup-reorder' }
+        {
+          operation: 'rank-apply',
+          planHash: 'plan-hash-backup-reorder',
+          source: 'routersync-cli',
+          build: '@routersync/cli@1.0.0',
+          stateDir,
+          approvalToken: reorderTok.token,
+        }
       );
       expect(reorder.errors).toEqual([]);
       expect(readCombosWithDetails('omniroute').get('OmniCombo')?.models).toEqual(['openrouter/fast:free', 'nvidia/slow']);
 
+      const restoreTok = issueSandboxTestApprovalToken({
+        stateDir,
+        targetPaths: [dbPath],
+        planHash: 'plan-hash-backup-restore',
+        targets: ['router:omniroute/OmniCombo'],
+      });
       const restored = restoreCombosFromBackup('omniroute', backup.path, {
         operation: 'undo-restore',
         planHash: 'plan-hash-backup-restore',
+        source: 'routersync-cli',
+        build: '@routersync/cli@1.0.0',
+        stateDir,
+        approvalToken: restoreTok.token,
         backupPath: backup.path,
       });
       expect(restored.errors).toEqual([]);

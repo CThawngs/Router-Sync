@@ -619,6 +619,7 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
         hasNotice: Boolean(l3Notice),
         noticeType: l3Notice?.noticeType,
         noticeDate: l3Notice?.date,
+        shutdownDate: l3Notice?.shutdownDate ?? null,
         noticeTitle: l3Notice?.title,
         url: l3Notice?.url,
       },

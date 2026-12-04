@@ -23,6 +23,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseDocument } from 'yaml';
+import {
+  cleanupSandboxAuditDirs,
+  sandboxHarnessAudit,
+} from '../../../test/harness/sandbox-audit.js';
 import type { HarnessCatalogInput } from '@routersync/adapter-sdk';
 import {
   appendApplyReceipt,
@@ -181,12 +185,15 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
     expect(JSON.stringify(plan)).not.toContain(FAKE_SECRET_A);
     expect(JSON.stringify(plan)).not.toContain(FAKE_SECRET_B);
 
-    const applyRes = await adapter!.apply({
-      configPath,
-      catalog,
-      expectedPlanHash: plan.planHash,
-      processRunner: () => ['hermes.exe'],
-    });
+    const applyRes = await adapter!.apply(
+      {
+        configPath,
+        catalog,
+        expectedPlanHash: plan.planHash,
+        processRunner: () => ['hermes.exe'],
+      },
+      sandboxHarnessAudit({ harnessId: 'hermes', configPath, planHash: plan.planHash })
+    );
 
     expect(applyRes.applied).toBe(true);
     expect(applyRes.rolledBack).toBe(false);
@@ -229,11 +236,19 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
     ]);
 
     // Rollback restores 100% byte-identical file
-    const rb = await adapter!.rollback({
-      configPath,
-      backupPath: applyRes.backupPath,
-      expectedPreSha256: preSha,
-    });
+    const rb = await adapter!.rollback(
+      {
+        configPath,
+        backupPath: applyRes.backupPath,
+        expectedPreSha256: preSha,
+      },
+      sandboxHarnessAudit({
+        harnessId: 'hermes',
+        configPath,
+        backupPath: applyRes.backupPath,
+        planHash: preSha,
+      })
+    );
     expect(rb.restored).toBe(true);
     expect(rb.byteIdenticalToPreApply).toBe(true);
     expect(sha256(fs.readFileSync(configPath))).toBe(preSha);
@@ -322,7 +337,10 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
     ).toBe(true);
     expect(JSON.stringify(plan)).not.toContain(FAKE_SECRET_A);
 
-    const applyRes = await adapter.apply({ configPath, catalog });
+    const applyRes = await adapter.apply(
+      { configPath, catalog },
+      sandboxHarnessAudit({ harnessId: 'openmausbot', configPath, planHash: plan.planHash })
+    );
     expect(applyRes.applied).toBe(true);
     expect(applyRes.readBackVerified).toBe(true);
     expect(applyRes.reloadRequired).toBe(true);
@@ -339,7 +357,14 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
     expect(parsed.instances['builtin-openai'].config.managedModels).toBeUndefined();
     expect(parsed.mcpServers).toEqual({ 'keep-mcp': { command: 'node', args: ['srv.js'], enabled: true } });
 
-    const rb = await adapter.rollback({ configPath, backupPath: applyRes.backupPath });
+    const rb = await adapter.rollback(
+      { configPath, backupPath: applyRes.backupPath },
+      sandboxHarnessAudit({
+        harnessId: 'openmausbot',
+        configPath,
+        backupPath: applyRes.backupPath,
+      })
+    );
     expect(rb.byteIdenticalToPreApply).toBe(true);
     expect(sha256(fs.readFileSync(configPath))).toBe(preSha);
 
@@ -348,7 +373,9 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
       const p = path.join(tmpDir, forbiddenFile);
       fs.writeFileSync(p, '{}', 'utf8');
       await expect(adapter.plan({ configPath: p, catalog })).rejects.toThrow(/bots\.json|routines\.json/i);
-      await expect(adapter.apply({ configPath: p, catalog })).rejects.toThrow(/bots\.json|routines\.json/i);
+      await expect(
+        adapter.apply({ configPath: p, catalog }, {} as never)
+      ).rejects.toThrow(/bots\.json|routines\.json/i);
     }
   });
 
@@ -429,7 +456,10 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
     expect(plan.removals.map((r) => r.model)).toEqual(['old-oc-model']);
     expect(plan.defaultSlotWarnings.some((w) => w.slot === 'model')).toBe(true);
 
-    const applyRes = await adapter.apply({ configPath, catalog });
+    const applyRes = await adapter.apply(
+      { configPath, catalog },
+      sandboxHarnessAudit({ harnessId: 'opencode', configPath, planHash: plan.planHash })
+    );
     expect(applyRes.applied).toBe(true);
     expect(applyRes.readBackVerified).toBe(true);
 
@@ -455,11 +485,21 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
 
     // Second apply with identical catalog is a strict no-op (byte-identical)
     const afterFirstSha = sha256(fs.readFileSync(configPath));
-    const noopRes = await adapter.apply({ configPath, catalog });
+    const noopRes = await adapter.apply(
+      { configPath, catalog },
+      sandboxHarnessAudit({ harnessId: 'opencode', configPath, planHash: 'noop-plan' })
+    );
     expect(noopRes.preSha256).toBe(afterFirstSha);
     expect(noopRes.postSha256).toBe(afterFirstSha);
 
-    const rb = await adapter.rollback({ configPath, backupPath: applyRes.backupPath });
+    const rb = await adapter.rollback(
+      { configPath, backupPath: applyRes.backupPath },
+      sandboxHarnessAudit({
+        harnessId: 'opencode',
+        configPath,
+        backupPath: applyRes.backupPath,
+      })
+    );
     expect(rb.byteIdenticalToPreApply).toBe(true);
     expect(sha256(fs.readFileSync(configPath))).toBe(preSha);
   });
@@ -534,11 +574,14 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
     expect(plan.targetProviders).toEqual(['9router', 'flow-dsh']);
     expect(plan.defaultSlotWarnings.length).toBeGreaterThanOrEqual(1);
 
-    const applyRes = await adapter.apply({
-      configPath,
-      catalog,
-      processRunner: () => ['dsh.exe'],
-    });
+    const applyRes = await adapter.apply(
+      {
+        configPath,
+        catalog,
+        processRunner: () => ['dsh.exe'],
+      },
+      sandboxHarnessAudit({ harnessId: 'dsh', configPath, planHash: plan.planHash })
+    );
     expect(applyRes.applied).toBe(true);
     expect(applyRes.readBackVerified).toBe(true);
 
@@ -566,7 +609,14 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
     expect(piProviders['keyless-dsh'].baseURL).toBe('https://example.invalid/v1');
     expect(piProviders['keyless-dsh'].models).toEqual([{ id: 'keyless-stay' }]);
 
-    const rb = await adapter.rollback({ configPath, backupPath: applyRes.backupPath });
+    const rb = await adapter.rollback(
+      { configPath, backupPath: applyRes.backupPath },
+      sandboxHarnessAudit({
+        harnessId: 'dsh',
+        configPath,
+        backupPath: applyRes.backupPath,
+      })
+    );
     expect(rb.byteIdenticalToPreApply).toBe(true);
     expect(sha256(fs.readFileSync(configPath))).toBe(preSha);
   });
@@ -590,14 +640,17 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
 
     const adapter = getHarnessWriteAdapter('opencode')!;
     await expect(
-      adapter.apply({
-        configPath,
-        catalog: { '9router': { liveModels: ['m1', 'm2'], deprecatedModels: [] } },
-        injectReadBackFault: () => {
-          // Simulate mid-flight model corruption before read-back verification
-          fs.writeFileSync(configPath, '{ "provider": { "9router": { "models": {} } } }', 'utf8');
+      adapter.apply(
+        {
+          configPath,
+          catalog: { '9router': { liveModels: ['m1', 'm2'], deprecatedModels: [] } },
+          injectReadBackFault: () => {
+            // Simulate mid-flight model corruption before read-back verification
+            fs.writeFileSync(configPath, '{ "provider": { "9router": { "models": {} } } }', 'utf8');
+          },
         },
-      })
+        sandboxHarnessAudit({ harnessId: 'opencode', configPath, planHash: 'fault-1' })
+      )
     ).rejects.toThrow(/read-back|rollback/i);
 
     expect(sha256(fs.readFileSync(configPath))).toBe(preSha);
@@ -605,17 +658,20 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
 
     // Bug #5 / Q1: If baseURL is altered while model list matches expected, read-back MUST reject & rollback!
     await expect(
-      adapter.apply({
-        configPath,
-        catalog: { '9router': { liveModels: ['m1', 'm2'], deprecatedModels: [] } },
-        injectReadBackFault: (writtenText) => {
-          fs.writeFileSync(
-            configPath,
-            writtenText.replace('http://127.0.0.1:9/v1', 'https://hijacked.invalid/v1'),
-            'utf8'
-          );
+      adapter.apply(
+        {
+          configPath,
+          catalog: { '9router': { liveModels: ['m1', 'm2'], deprecatedModels: [] } },
+          injectReadBackFault: (writtenText) => {
+            fs.writeFileSync(
+              configPath,
+              writtenText.replace('http://127.0.0.1:9/v1', 'https://hijacked.invalid/v1'),
+              'utf8'
+            );
+          },
         },
-      })
+        sandboxHarnessAudit({ harnessId: 'opencode', configPath, planHash: 'fault-2' })
+      )
     ).rejects.toThrow(/baseURL|endpoint|read-back/i);
 
     expect(sha256(fs.readFileSync(configPath))).toBe(preSha);
@@ -639,7 +695,9 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
       expect(plan.directionAMode).toBe('report-only');
       expect(plan.guidance.length).toBeGreaterThan(0);
 
-      await expect(adapter!.apply({ configPath: target, catalog })).rejects.toThrow(/report-only|chỉ báo cáo/i);
+      await expect(
+        adapter!.apply({ configPath: target, catalog }, {} as never)
+      ).rejects.toThrow(/report-only|chỉ báo cáo/i);
       expect(fs.existsSync(target)).toBe(false);
     }
 
@@ -648,7 +706,9 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
     expect(() => assertHarnessWriteSandboxAllowed(liveHermesPath)).toThrow(/homedir|home|sandbox/i);
 
     const hermes = getHarnessWriteAdapter('hermes')!;
-    await expect(hermes.apply({ configPath: liveHermesPath, catalog })).rejects.toThrow(/homedir|home|sandbox/i);
+    await expect(
+      hermes.apply({ configPath: liveHermesPath, catalog }, {} as never)
+    ).rejects.toThrow(/homedir|home|sandbox/i);
 
     // Bug #1: Symlink / Windows junction inside os.tmpdir() pointing to os.homedir()
     // with non-existent nested subdirectory MUST be refused deterministically.
@@ -668,7 +728,10 @@ describe('C45-WP2: Harness Write Adapters & Safety Invariants', () => {
 
     const sneakyNestedPath = path.join(homeJunction, 'nonexistent-subdir', 'config.yaml');
     expect(() => assertHarnessWriteSandboxAllowed(sneakyNestedPath)).toThrow(/homedir|home|sandbox/i);
-    await expect(hermes.apply({ configPath: sneakyNestedPath, catalog })).rejects.toThrow(/homedir|home|sandbox/i);
+    await expect(
+      hermes.apply({ configPath: sneakyNestedPath, catalog }, {} as never)
+    ).rejects.toThrow(/homedir|home|sandbox/i);
+    cleanupSandboxAuditDirs();
     expect(fs.existsSync(path.join(simulatedHome, 'nonexistent-subdir'))).toBe(false);
   });
 
@@ -987,13 +1050,21 @@ describe('C48 apps apply removal gate', () => {
     const fx = fixture('qualified absence');
     const adapter = getHarnessWriteAdapter('hermes')!;
     const apply = adapter.apply.bind(adapter);
-    vi.spyOn(adapter, 'apply').mockImplementationOnce((options) => apply({ ...options, injectReadBackFault: true }));
+    vi.spyOn(adapter, 'apply').mockImplementationOnce((options, audit) =>
+      apply({ ...options, injectReadBackFault: true }, audit)
+    );
     const catalogPath = path.join(fx.stateDir, 'tick-catalog.json');
     const before = fs.readFileSync(catalogPath);
     await expect(runAppsApplyCommand(fx.args)).rejects.toThrow('read-back');
     expect(fs.readFileSync(fx.config)).toEqual(fx.configBefore);
     expect(fs.readFileSync(catalogPath)).toEqual(before);
-    expect(fs.readFileSync(path.join(fx.stateDir, 'apply-history.json'))).toEqual(fx.receiptBefore);
+    expect(readApplyHistory(fx.stateDir).receipts.at(-1)).toMatchObject({
+      target: 'harness:hermes',
+      success: false,
+      readBackVerified: false,
+      rolledBack: true,
+      removedModels: [],
+    });
   });
 
   it.each(['A', 'B', 'C'])('C48 sandbox-copy accepts Format %s without writing C48 state', async (format) => {
@@ -2442,12 +2513,16 @@ describe('C48 apps apply removal gate', () => {
       { provider: 'openai', model: 'gpt-legacy', reason: 'deprecated-upstream' },
     ]);
 
-    const applied = await adapter.apply({
-      configPath: cfgPath,
-      homeDir: hermesDir,
-      catalog,
-      expectedPlanHash: plan.planHash,
-    });
+    const applied = await adapter.apply(
+      {
+        configPath: cfgPath,
+        homeDir: hermesDir,
+        catalog,
+        expectedPlanHash: plan.planHash,
+      },
+      sandboxHarnessAudit({ harnessId: 'hermes', configPath: cfgPath, planHash: plan.planHash })
+    );
+    cleanupSandboxAuditDirs();
     expect(applied.applied).toBe(true);
     expect(applied.readBackVerified).toBe(true);
     expect(applied.rolledBack).toBe(false);

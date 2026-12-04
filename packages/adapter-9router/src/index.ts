@@ -33,15 +33,16 @@ import type {
   ReadBackLevel,
   RouterAdapter,
   Snapshot,
+  WriteAuditContext,
 } from '@routersync/adapter-sdk';
 import { normalizeReadBackLevel } from '@routersync/adapter-sdk';
 import {
-  assertWritePathAllowed,
-  createSnapshotEntity,
-  openBetterSqlite3,
   assertFingerprint,
-  recordManagedId,
+  createSnapshotEntity,
+  executeGuardedRouterWrite,
   getManagedIds,
+  openBetterSqlite3,
+  recordManagedId,
   resolveRouterKey,
   type OpenSqliteDriver,
   type SqliteDriver,
@@ -505,79 +506,136 @@ export class NineRouterAdapter implements RouterAdapter {
   // applyPlan — fingerprint → BEGIN IMMEDIATE → write → db-only read-back
   // ------------------------------------------------------------------------
 
-  async applyPlan(plan: Plan): Promise<NineRouterApplyResult> {
-    const appliedAt = new Date().toISOString();
+  private resolvePlanTargets(plan: Plan, audit: WriteAuditContext | undefined): string[] {
+    if (audit?.targets && audit.targets.length > 0) {
+      return audit.targets;
+    }
+    const routerKey =
+      audit?.routerTargetId ??
+      (plan.target && plan.target !== 'default' ? plan.target : this.name);
+    const items = [
+      ...plan.additions.map((a) => `router:${routerKey}/${a.name}`),
+      ...plan.modifications.map((m) => `router:${routerKey}/${m.name}`),
+      ...plan.deletions.map((id) => `router:${routerKey}/${id}`),
+    ];
+    return items.length > 0 ? [...new Set(items)] : [`router:${routerKey}`];
+  }
 
-    assertWritePathAllowed(this.dbPath);
-    const db = this.openDb(this.dbPath, { busyTimeoutMs: 5000, allowLiveDbWrite: true });
-    try {
-      // AT-97: schema check BEFORE any write
-      assertFingerprint(db, NINEROUTER_SCHEMA);
+  async applyPlan(plan: Plan, audit: WriteAuditContext): Promise<NineRouterApplyResult> {
+    const targets = this.resolvePlanTargets(plan, audit);
+    let sqlErr: string | null = null;
+    let finalRes: NineRouterApplyResult | null = null;
 
-      // Load current settings
-      const settingsObj = this.loadSettingsObj(db);
-      const comboStrategies = NineRouterComboStrategiesSchema.parse(
-        settingsObj['comboStrategies'] ?? {}
-      );
+    const { receiptIds, appliedAt } = await executeGuardedRouterWrite({
+      fnName: 'NineRouterAdapter.applyPlan',
+      dbPath: this.dbPath,
+      openDriver: this.openDb,
+      audit,
+      targets,
+      mutate: (db, startedIso) => {
+        try {
+          // AT-97: schema check BEFORE any write
+          assertFingerprint(db, NINEROUTER_SCHEMA);
 
-      // Update strategy map (9Router stores object with fallbackStrategy)
-      for (const add of plan.additions) {
-        comboStrategies[add.name] = { fallbackStrategy: add.strategy };
-      }
-      for (const mod of plan.modifications) {
-        comboStrategies[mod.name] = { fallbackStrategy: mod.strategy };
-      }
-      for (const delId of plan.deletions) {
-        delete comboStrategies[delId];
-      }
+          // Load current settings
+          const settingsObj = this.loadSettingsObj(db);
+          const comboStrategies = NineRouterComboStrategiesSchema.parse(
+            settingsObj['comboStrategies'] ?? {}
+          );
 
-      settingsObj['comboStrategies'] = comboStrategies;
+          // Update strategy map (9Router stores object with fallbackStrategy)
+          for (const add of plan.additions) {
+            comboStrategies[add.name] = { fallbackStrategy: add.strategy };
+          }
+          for (const mod of plan.modifications) {
+            comboStrategies[mod.name] = { fallbackStrategy: mod.strategy };
+          }
+          for (const delId of plan.deletions) {
+            delete comboStrategies[delId];
+          }
 
-      // T2-11: BEGIN IMMEDIATE handled by transaction()
-      db.transaction(() => {
-        // Write settings
-        db.prepare('INSERT OR REPLACE INTO settings (id, data) VALUES (1, ?)')
-          .run(JSON.stringify(settingsObj));
+          settingsObj['comboStrategies'] = comboStrategies;
 
-        // Write combos
-        const insertStmt = db.prepare(
-          'INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)'
-        );
-        const updateStmt = db.prepare(
-          'UPDATE combos SET name = ?, kind = ?, models = ?, updatedAt = ? WHERE id = ?'
-        );
-        const deleteStmt = db.prepare('DELETE FROM combos WHERE id = ?');
+          // T2-11: BEGIN IMMEDIATE handled by transaction()
+          db.transaction(() => {
+            db.prepare('INSERT OR REPLACE INTO settings (id, data) VALUES (1, ?)').run(
+              JSON.stringify(settingsObj)
+            );
 
-        for (const add of plan.additions) {
-          // kind = NULL (Gate L finding, AT-111): 9Router serves only rows
-          // whose `kind || "llm"` is in the allowed-kind list; 'custom' rows
-          // never appear on /v1/models. Managed marker = `routersync-` id
-          // prefix + state-dir ledger + session set (T3-15).
-          insertStmt.run(add.id, add.name, null, JSON.stringify(add.models), appliedAt, appliedAt);
-          this.sessionWrittenIds.add(add.id);
+            const insertStmt = db.prepare(
+              'INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)'
+            );
+            const updateStmt = db.prepare(
+              'UPDATE combos SET name = ?, kind = ?, models = ?, updatedAt = ? WHERE id = ?'
+            );
+            const deleteStmt = db.prepare('DELETE FROM combos WHERE id = ?');
+
+            for (const add of plan.additions) {
+              insertStmt.run(add.id, add.name, null, JSON.stringify(add.models), startedIso, startedIso);
+              this.sessionWrittenIds.add(add.id);
+            }
+            for (const mod of plan.modifications) {
+              updateStmt.run(mod.name, null, JSON.stringify(mod.models), startedIso, mod.id);
+              this.sessionWrittenIds.add(mod.id);
+            }
+            for (const delId of plan.deletions) {
+              deleteStmt.run(delId);
+            }
+          });
+        } catch (err) {
+          sqlErr = err instanceof Error ? err.message : String(err);
         }
-        for (const mod of plan.modifications) {
-          updateStmt.run(mod.name, null, JSON.stringify(mod.models), appliedAt, mod.id);
-          this.sessionWrittenIds.add(mod.id);
+      },
+      verifyAfterClose: async (_, startedIso) => {
+        if (sqlErr !== null) {
+          finalRes = {
+            success: false,
+            target: this.name,
+            appliedAt: startedIso,
+            planId: plan.id,
+            readBackVerified: false,
+            staleDetected: false,
+            readBackLevel: 'db-only',
+            degradedReason: 'no-api-path',
+            canonicalReadBackLevel: normalizeReadBackLevel('db-only'),
+            ttlStatus: NineRouterAdapter.TTL_STATUS,
+            error: sqlErr,
+          };
+          return {
+            success: false,
+            readBackVerified: false,
+            readBackLevel: 'db-only',
+          };
         }
-        for (const delId of plan.deletions) {
-          deleteStmt.run(delId);
-        }
-      });
 
-    } catch (err) {
-      db.close();
-      return {
-        success: false, target: this.name, appliedAt, planId: plan.id,
-        readBackVerified: false, staleDetected: false,
-        readBackLevel: 'db-only', degradedReason: 'no-api-path',
+        finalRes = await this.verifyNineRouterReadBack(plan, startedIso);
+        return {
+          success: finalRes.success,
+          readBackVerified: finalRes.readBackVerified,
+          readBackLevel: finalRes.canonicalReadBackLevel ?? finalRes.readBackLevel ?? 'db-only',
+        };
+      },
+    });
+
+    const out: NineRouterApplyResult =
+      finalRes ?? {
+        success: false,
+        target: this.name,
+        appliedAt,
+        planId: plan.id,
+        readBackVerified: false,
+        staleDetected: false,
+        readBackLevel: 'db-only',
+        degradedReason: 'no-api-path',
         canonicalReadBackLevel: normalizeReadBackLevel('db-only'),
         ttlStatus: NineRouterAdapter.TTL_STATUS,
-        error: err instanceof Error ? err.message : String(err),
+        error: sqlErr ?? 'Unknown 9Router apply error',
       };
-    } finally {
-      db.close();
-    }
+    out.receiptIds = receiptIds;
+    return out;
+  }
+
+  private async verifyNineRouterReadBack(plan: Plan, appliedAt: string): Promise<NineRouterApplyResult> {
 
     // T3-15: persist written ids to the durable managed-id ledger so managed
     // recognition survives across processes. This is real product code (no
@@ -760,130 +818,52 @@ export class NineRouterAdapter implements RouterAdapter {
   // rollback — restore snapshot
   // ------------------------------------------------------------------------
 
-  async rollback(snapshot: Snapshot): Promise<boolean> {
-    assertWritePathAllowed(this.dbPath);
-    const db = this.openDb(this.dbPath, { busyTimeoutMs: 5000, allowLiveDbWrite: true });
-    try {
-      db.transaction(() => {
-        // Read current combos
-        const rawRows = db.prepare(
-          'SELECT id, name, kind, models, createdAt, updatedAt FROM combos'
-        ).all() as unknown[];
+  async rollback(snapshot: Snapshot, audit: WriteAuditContext): Promise<boolean> {
+    const routerKey =
+      audit?.routerTargetId ??
+      (snapshot.target && snapshot.target !== 'default' ? snapshot.target : this.name);
+    const targets =
+      audit?.targets && audit.targets.length > 0 ? audit.targets : [`router:${routerKey}`];
 
-        const currentRows: NineRouterComboRow[] = [];
-        for (const r of rawRows) {
-          const parsed = NineRouterComboRowSchema.safeParse(r);
-          if (parsed.success) currentRows.push(parsed.data);
-        }
+    let rollbackOk = false;
+    await executeGuardedRouterWrite({
+      fnName: 'NineRouterAdapter.rollback',
+      dbPath: this.dbPath,
+      openDriver: this.openDb,
+      audit,
+      targets,
+      recordReceipts: false,
+      mutate: (db) => {
+        try {
+          db.transaction(() => {
+            const rawRows = db
+              .prepare('SELECT id, name, kind, models, createdAt, updatedAt FROM combos')
+              .all() as unknown[];
 
-        const currentMap = new Map(currentRows.map((r) => [r.id, r]));
-        const snapshotMap = new Map(snapshot.combos.map((c) => [c.id, c]));
-
-        const insertStmt = db.prepare(
-          'INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)'
-        );
-        const updateStmt = db.prepare(
-          'UPDATE combos SET name = ?, kind = ?, models = ?, updatedAt = ? WHERE id = ?'
-        );
-        const deleteStmt = db.prepare('DELETE FROM combos WHERE id = ?');
-
-        const isTouched = (id: string, isManaged: boolean): boolean => {
-          if (isManaged) return true;
-          const touched = snapshot.metadata?.['touchedComboIds'];
-          return Array.isArray(touched) && touched.includes(id);
-        };
-
-        // 1. Delete rows in DB that are managed by RouterSync and were NOT in snapshot
-        for (const current of currentRows) {
-          // Managed recognition (T3-15): `routersync-` prefix, ids written by
-          // this session, the state-dir ledger, and LEGACY kind='custom' rows
-          // (recognized only for cleanup/rollback). The `rs-` prefix was
-          // dropped — too easy to collide with user-chosen names.
-          const isManaged =
-            (current.id.startsWith('routersync-') ||
-              current.kind === 'custom' ||
-              this.sessionWrittenIds.has(current.id) ||
-              getManagedIds(this.stateDir).includes(current.id)) &&
-            !current.id.startsWith('manual-');
-          if (!snapshotMap.has(current.id) && (isManaged || isTouched(current.id, isManaged))) {
-            deleteStmt.run(current.id);
-          }
-        }
-
-        // 2. Restore rows from snapshot that are managed or touched by RouterSync
-        for (const snapCombo of snapshot.combos) {
-          if (snapCombo.managed || isTouched(snapCombo.id, snapCombo.managed)) {
-            const current = currentMap.get(snapCombo.id);
-            const rawModels = typeof snapCombo.rawData?.['__rawRowModels'] === 'string'
-              ? snapCombo.rawData['__rawRowModels']
-              : JSON.stringify(snapCombo.models);
-            const rawKind = (snapCombo.rawData && 'kind' in snapCombo.rawData)
-              ? (snapCombo.rawData['kind'] as string | null)
-              : null;
-            const rawUpdatedAt = (snapCombo.rawData?.['__rawRowUpdatedAt'] as string) ?? snapCombo.updatedAt ?? snapshot.timestamp;
-            const rawCreatedAt = (snapCombo.rawData?.['createdAt'] as string) ?? snapCombo.updatedAt ?? snapshot.timestamp;
-
-            if (!current) {
-              insertStmt.run(
-                snapCombo.id,
-                snapCombo.name,
-                rawKind,
-                rawModels,
-                rawCreatedAt,
-                rawUpdatedAt
-              );
-            } else {
-              // Only update if actually modified!
-              const isModified = current.name !== snapCombo.name ||
-                current.kind !== rawKind ||
-                current.models !== rawModels;
-
-              if (isModified) {
-                updateStmt.run(
-                  snapCombo.name,
-                  rawKind,
-                  rawModels,
-                  rawUpdatedAt,
-                  snapCombo.id
-                );
-              }
-            }
-          }
-        }
-
-        // 3. Reconcile settings.comboStrategies inside the same BEGIN IMMEDIATE transaction
-        // Strictly only patch keys touched by RouterSync without clobbering concurrent user changes
-        if (snapshot.metadata && typeof snapshot.metadata['settingsData'] === 'string') {
-          try {
-            const snapSettings = JSON.parse(snapshot.metadata['settingsData']) as Record<string, unknown>;
-            const snapStrategies = (snapSettings['comboStrategies'] ?? {}) as Record<string, unknown>;
-
-            const currentSettings = this.loadSettingsObj(db);
-            const currentStrategies = ((currentSettings['comboStrategies'] as Record<string, unknown>) ?? {});
-
-            let strategyChanged = false;
-
-            // Restore strategies ONLY for combos managed or touched by RouterSync in snapshot
-            for (const snapCombo of snapshot.combos) {
-              if (snapCombo.managed || isTouched(snapCombo.id, snapCombo.managed)) {
-                if (snapStrategies[snapCombo.name] !== undefined) {
-                  if (JSON.stringify(currentStrategies[snapCombo.name]) !== JSON.stringify(snapStrategies[snapCombo.name])) {
-                    currentStrategies[snapCombo.name] = snapStrategies[snapCombo.name];
-                    strategyChanged = true;
-                  }
-                } else if (currentStrategies[snapCombo.name] !== undefined) {
-                  delete currentStrategies[snapCombo.name];
-                  strategyChanged = true;
-                }
-              }
+            const currentRows: NineRouterComboRow[] = [];
+            for (const r of rawRows) {
+              const parsed = NineRouterComboRowSchema.safeParse(r);
+              if (parsed.success) currentRows.push(parsed.data);
             }
 
-            // Remove strategies ONLY for RouterSync-managed combos added during execution
+            const currentMap = new Map(currentRows.map((r) => [r.id, r]));
+            const snapshotMap = new Map(snapshot.combos.map((c) => [c.id, c]));
+
+            const insertStmt = db.prepare(
+              'INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)'
+            );
+            const updateStmt = db.prepare(
+              'UPDATE combos SET name = ?, kind = ?, models = ?, updatedAt = ? WHERE id = ?'
+            );
+            const deleteStmt = db.prepare('DELETE FROM combos WHERE id = ?');
+
+            const isTouched = (id: string, isManaged: boolean): boolean => {
+              if (isManaged) return true;
+              const touched = snapshot.metadata?.['touchedComboIds'];
+              return Array.isArray(touched) && touched.includes(id);
+            };
+
             for (const current of currentRows) {
-              // Managed recognition (T3-15): `routersync-` prefix, ids written by
-              // this session, the state-dir ledger, and LEGACY kind='custom' rows
-              // (recognized only for cleanup/rollback). The `rs-` prefix was
-              // dropped — too easy to collide with user-chosen names.
               const isManaged =
                 (current.id.startsWith('routersync-') ||
                   current.kind === 'custom' ||
@@ -891,29 +871,118 @@ export class NineRouterAdapter implements RouterAdapter {
                   getManagedIds(this.stateDir).includes(current.id)) &&
                 !current.id.startsWith('manual-');
               if (!snapshotMap.has(current.id) && (isManaged || isTouched(current.id, isManaged))) {
-                if (currentStrategies[current.name] !== undefined) {
-                  delete currentStrategies[current.name];
-                  strategyChanged = true;
+                deleteStmt.run(current.id);
+              }
+            }
+
+            for (const snapCombo of snapshot.combos) {
+              if (snapCombo.managed || isTouched(snapCombo.id, snapCombo.managed)) {
+                const current = currentMap.get(snapCombo.id);
+                const rawModels =
+                  typeof snapCombo.rawData?.['__rawRowModels'] === 'string'
+                    ? snapCombo.rawData['__rawRowModels']
+                    : JSON.stringify(snapCombo.models);
+                const rawKind =
+                  snapCombo.rawData && 'kind' in snapCombo.rawData
+                    ? (snapCombo.rawData['kind'] as string | null)
+                    : null;
+                const rawUpdatedAt =
+                  (snapCombo.rawData?.['__rawRowUpdatedAt'] as string) ??
+                  snapCombo.updatedAt ??
+                  snapshot.timestamp;
+                const rawCreatedAt =
+                  (snapCombo.rawData?.['createdAt'] as string) ??
+                  snapCombo.updatedAt ??
+                  snapshot.timestamp;
+
+                if (!current) {
+                  insertStmt.run(
+                    snapCombo.id,
+                    snapCombo.name,
+                    rawKind,
+                    rawModels,
+                    rawCreatedAt,
+                    rawUpdatedAt
+                  );
+                } else {
+                  const isModified =
+                    current.name !== snapCombo.name ||
+                    current.kind !== rawKind ||
+                    current.models !== rawModels;
+
+                  if (isModified) {
+                    updateStmt.run(
+                      snapCombo.name,
+                      rawKind,
+                      rawModels,
+                      rawUpdatedAt,
+                      snapCombo.id
+                    );
+                  }
                 }
               }
             }
 
-            if (strategyChanged) {
-              currentSettings['comboStrategies'] = currentStrategies;
-              db.prepare('INSERT OR REPLACE INTO settings (id, data) VALUES (1, ?)')
-                .run(JSON.stringify(currentSettings));
+            if (snapshot.metadata && typeof snapshot.metadata['settingsData'] === 'string') {
+              try {
+                const snapSettings = JSON.parse(snapshot.metadata['settingsData']) as Record<string, unknown>;
+                const snapStrategies = (snapSettings['comboStrategies'] ?? {}) as Record<string, unknown>;
+
+                const currentSettings = this.loadSettingsObj(db);
+                const currentStrategies = (currentSettings['comboStrategies'] as Record<string, unknown>) ?? {};
+
+                let strategyChanged = false;
+
+                for (const snapCombo of snapshot.combos) {
+                  if (snapCombo.managed || isTouched(snapCombo.id, snapCombo.managed)) {
+                    if (snapStrategies[snapCombo.name] !== undefined) {
+                      if (
+                        JSON.stringify(currentStrategies[snapCombo.name]) !==
+                        JSON.stringify(snapStrategies[snapCombo.name])
+                      ) {
+                        currentStrategies[snapCombo.name] = snapStrategies[snapCombo.name];
+                        strategyChanged = true;
+                      }
+                    } else if (currentStrategies[snapCombo.name] !== undefined) {
+                      delete currentStrategies[snapCombo.name];
+                      strategyChanged = true;
+                    }
+                  }
+                }
+
+                for (const current of currentRows) {
+                  const isManaged =
+                    (current.id.startsWith('routersync-') ||
+                      current.kind === 'custom' ||
+                      this.sessionWrittenIds.has(current.id) ||
+                      getManagedIds(this.stateDir).includes(current.id)) &&
+                    !current.id.startsWith('manual-');
+                  if (!snapshotMap.has(current.id) && (isManaged || isTouched(current.id, isManaged))) {
+                    if (currentStrategies[current.name] !== undefined) {
+                      delete currentStrategies[current.name];
+                      strategyChanged = true;
+                    }
+                  }
+                }
+
+                if (strategyChanged) {
+                  currentSettings['comboStrategies'] = currentStrategies;
+                  db.prepare('INSERT OR REPLACE INTO settings (id, data) VALUES (1, ?)').run(
+                    JSON.stringify(currentSettings)
+                  );
+                }
+              } catch {
+                // fallback if settings malformed
+              }
             }
-          } catch {
-            // fallback if settings malformed
-          }
+          });
+          rollbackOk = true;
+        } catch {
+          rollbackOk = false;
         }
-      });
-      return true;
-    } catch {
-      return false;
-    } finally {
-      db.close();
-    }
+      },
+    });
+    return rollbackOk;
   }
 
   // ------------------------------------------------------------------------

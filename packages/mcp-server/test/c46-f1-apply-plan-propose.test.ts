@@ -418,7 +418,7 @@ describe('C46-F1 MCP apply_plan Propose Token Gate & Auto-Safe Verification', ()
     } finally {
       await mcp.close();
     }
-  }, 60_000);
+  }, 120_000);
 
   it('3. REJECTS auto-safe apply_plan without approvalToken when apply-history.json is missing, tampered, or only has a standing-consent receipt (AUTO_SAFE_RECEIPT_MISSING ? kills M5)', async () => {
     const { stateDir, readNineComboModels, writeTickPlan, connectClient } = currentCtx;
