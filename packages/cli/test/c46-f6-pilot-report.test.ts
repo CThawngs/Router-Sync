@@ -185,6 +185,10 @@ function seedPassingPilotState(
   });
 
   const routerRec = appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
     target: 'router:omniroute/rs-pilot',
     appliedAtLevel: 'propose',
     authorizedVia: 'interactive-tty',
@@ -223,6 +227,10 @@ function seedPassingPilotState(
         }),
   });
   const harnessRec = appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
     target: 'harness:hermes',
     appliedAtLevel: 'propose',
     authorizedVia: 'interactive-tty',
@@ -572,6 +580,10 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       const now = Date.parse('2026-11-25T10:00:00.000Z');
       seedPassingPilotState(stateDir, now, true, { includeSettledRemoval: false });
       appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'router:omniroute/rs-pilot',
         planHash: 'fixture',
         appliedAt: new Date(now + 6000).toISOString(),
@@ -1348,6 +1360,10 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       const stateDir = path.join(makeTmpDir('rs-c46-f6-c1-autosafe-'), 'state');
       seedPassingPilotState(stateDir);
       appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'router:other/unrelated',
         appliedAtLevel: 'auto-safe',
         authorizedVia: 'standing-consent',
@@ -1380,6 +1396,10 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       const stateDir = path.join(makeTmpDir('rs-c46-f6-c2-'), 'state');
       seedPassingPilotState(stateDir);
       appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'harness:hermes',
         appliedAtLevel: 'propose',
         authorizedVia: 'interactive-tty',
@@ -1450,6 +1470,10 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       const stateDir = path.join(makeTmpDir('rs-c46-f6-c2-rolledback-'), 'state');
       seedPassingPilotState(stateDir);
       appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'harness:hermes',
         appliedAtLevel: 'propose',
         authorizedVia: 'interactive-tty',
@@ -2852,6 +2876,10 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
     upsertStandingConsentTarget(stateDir, { target: "harness:hermes", level: "propose", nowMs: scanMs - 5_000 });
     // Receipt 1 (rolledBack + verified) uses E1/K1
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: "harness:hermes",
       planHash: e1PlanHash,
       appliedAt: new Date(scanMs + 1_000).toISOString(),
@@ -2891,6 +2919,10 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
     });
     // Receipt 2 (active) uses E2/K2
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: "harness:hermes",
       planHash: e2PlanHash,
       appliedAt: new Date(scanMs + 20 * 60_000).toISOString(),

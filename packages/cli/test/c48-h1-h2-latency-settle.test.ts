@@ -625,6 +625,10 @@ describe('C48-H1: Detection Latency vs Removal Settlement Separation & Policy Gu
       nowMs: fx.baseMs,
     });
     const rRec = appendApplyReceipt(legacyStateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:nine/rs-pilot',
       appliedAtLevel: 'auto-safe',
       authorizedVia: 'standing-consent',
@@ -651,6 +655,10 @@ describe('C48-H1: Detection Latency vs Removal Settlement Separation & Policy Gu
       ],
     });
     const hRec = appendApplyReceipt(legacyStateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'harness:hermes',
       appliedAtLevel: 'propose',
       authorizedVia: 'interactive-tty',
@@ -774,6 +782,10 @@ describe('C48-H1: Detection Latency vs Removal Settlement Separation & Policy Gu
         nowMs: baseMs,
       });
       const rRec = appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'router:nine/rs-pilot',
         appliedAtLevel: 'auto-safe',
         authorizedVia: 'standing-consent',
@@ -790,6 +802,10 @@ describe('C48-H1: Detection Latency vs Removal Settlement Separation & Policy Gu
         removedModels: [removedModel as never],
       });
       const hRec = appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'harness:hermes',
         appliedAtLevel: 'propose',
         authorizedVia: 'interactive-tty',
@@ -1607,6 +1623,10 @@ describe('C48 Strike-3 lifecycle', () => {
     catalog.providers.openai.pendingEpisodes = { [unused]: unusedRecord.episodeId };
     fs.writeFileSync(catalogFile, JSON.stringify(catalog));
     appendApplyReceipt(fx.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:nine/rs-pilot', planHash: 'fixture-manual-plan',
       appliedAt: new Date(at - day).toISOString(), appliedAtLevel: 'propose',
       authorizedVia: 'interactive-tty', snapshotOrBackupRef: 'fixture-snapshot',
@@ -1816,6 +1836,10 @@ describe('C48-H2: 5-Case Isolated Fixture Rehearsal in os.tmpdir()', () => {
     // Deliberately inject synthetic premature removal receipt (at 23h59m59.999s < 24h)
     const prematureRemovedAtMs = firstAbsentAt + 86_400_000 - 1;
     appendApplyReceipt(fx.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:nine/rs-pilot',
       planHash: 'e'.repeat(64),
       appliedAt: new Date(prematureRemovedAtMs).toISOString(),
@@ -2914,6 +2938,10 @@ describe('C48-H2: 5-Case Isolated Fixture Rehearsal in os.tmpdir()', () => {
     );
     upsertStandingConsentTarget(fx.stateDir, { target: 'harness:hermes', level: 'propose', nowMs: start - 5_000 });
     appendApplyReceipt(fx.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'harness:hermes',
       planHash: 'ac6-forgery-init',
       appliedAt: iso(start - 4_000),
@@ -3142,6 +3170,10 @@ describe('C48-H2: 5-Case Isolated Fixture Rehearsal in os.tmpdir()', () => {
 
     // Target still listing model: even with an unrelated propose receipt on harness:hermes, episode stays open
     appendApplyReceipt(fx.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'harness:hermes',
       planHash: 'unrelated-addition-only-plan',
       appliedAt: new Date(firstAbsentAt + 25 * 60 * 60_000 + 1_000).toISOString(),

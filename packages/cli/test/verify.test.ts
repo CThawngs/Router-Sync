@@ -1055,4 +1055,112 @@ describe('Round C4c1 Verification Engine & Wire-Up', () => {
       }
     });
   });
+
+  describe('C74 PR107-M2 & PR109-M3: runTickCommand log rotation and L3 gateway domain isolation', () => {
+    it('rotates oversized tick.log to tick.log.1 inside runTickCommand and isolates groq/together/fireworks/sambanova L3 notices', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-verify-c74-'));
+      const { MAX_TICK_LOG_BYTES, runTickCommand } = await import('../src/commands/tick.js');
+      const { NINE_ROUTER_EXPECTED_APP_VERSION, clearConfiguredRouterDbPaths, setConfiguredRouterDbPaths } =
+        await import('@routersync/core');
+      try {
+        const stateDir = path.join(tmpDir, 'state');
+        fs.mkdirSync(stateDir, { recursive: true });
+        const tickLogPath = path.join(stateDir, 'tick.log');
+        fs.writeFileSync(tickLogPath, 'Z'.repeat(MAX_TICK_LOG_BYTES + 32), 'utf8');
+
+        const dbPath = path.join(tmpDir, 'nine.sqlite');
+        const db = openBetterSqlite3(dbPath, { restrictToDir: tmpDir });
+        db.exec('CREATE TABLE _meta (key TEXT PRIMARY KEY, value TEXT)');
+        db.prepare('INSERT INTO _meta (key, value) VALUES (?, ?)').run(
+          'appVersion',
+          NINE_ROUTER_EXPECTED_APP_VERSION
+        );
+        db.exec('CREATE TABLE keyValue (namespace TEXT, key TEXT, value TEXT)');
+        db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
+        db.exec(
+          'CREATE TABLE providerConnections (id TEXT PRIMARY KEY, provider TEXT, name TEXT, authType TEXT, isActive INTEGER, apiKey TEXT, providerSpecificData TEXT, data TEXT)'
+        );
+        db.exec('CREATE TABLE providerNodes (id TEXT PRIMARY KEY, data TEXT)');
+        db.exec(
+          'CREATE TABLE combos (id TEXT PRIMARY KEY, name TEXT, models TEXT, data TEXT, kind TEXT, sortOrder INTEGER, createdAt TEXT, updatedAt TEXT)'
+        );
+        db.close();
+
+        setConfiguredRouterDbPaths({
+          '9router': dbPath,
+          omniroute: path.join(tmpDir, 'omni.sqlite'),
+        });
+        const cfgPath = path.join(tmpDir, 'config.yaml');
+        fs.writeFileSync(
+          cfgPath,
+          `version: 1\nrouters:\n  - id: nine\n    adapter: 9router\n    isolated: true\n    db:\n      path: "${dbPath.replace(/\\/g, '/')}"\npolicy:\n  mode: manual\n`,
+          'utf8'
+        );
+
+        const nowMs = Date.parse('2026-12-04T12:00:00.000Z');
+        const nowIso = new Date(nowMs).toISOString();
+        fs.writeFileSync(
+          path.join(stateDir, 'l2-cache.json'),
+          JSON.stringify({ version: 1, updatedAt: nowIso, models: {} }),
+          'utf8'
+        );
+        fs.writeFileSync(
+          path.join(stateDir, 'l3-cache.json'),
+          JSON.stringify({
+            version: 1,
+            updatedAt: nowIso,
+            sourceHashes: {},
+            notices: [
+              {
+                sourceId: 'groq-dep',
+                url: 'https://console.groq.com/docs/deprecations',
+                title: 'llama-3.3-70b-versatile | Shutdown date 2026-11-01',
+                noticeType: 'deprecated',
+                date: '2026-11-01',
+                modelMatches: ['llama-3.3-70b-versatile'],
+                shutdownDate: '2026-11-01',
+              },
+            ],
+          }),
+          'utf8'
+        );
+
+        const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+          await runTickCommand({
+            configPath: cfgPath,
+            stateDir,
+            homeDir: path.join(tmpDir, 'home'),
+            mode: 'observe',
+            nowMs,
+            fetchFn: (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch,
+          });
+        } finally {
+          spy.mockRestore();
+        }
+
+        expect(fs.existsSync(`${tickLogPath}.1`)).toBe(true);
+        expect(fs.statSync(`${tickLogPath}.1`).size).toBeGreaterThanOrEqual(MAX_TICK_LOG_BYTES);
+
+        const vRes = await runVerifyPhase({
+          stateDir,
+          nowMs,
+          silent: true,
+          models: [
+            { prefix: 'groq', id: 'llama-3.3-70b-versatile', l1Status: 200, l1Exists: true },
+            { prefix: 'openrouter', id: 'llama-3.3-70b-versatile', l1Status: 200, l1Exists: true },
+          ],
+        });
+        expect(
+          vRes.records.find((r) => r.fullStep === 'groq/llama-3.3-70b-versatile')?.l3.hasNotice
+        ).toBe(true);
+        expect(
+          vRes.records.find((r) => r.fullStep === 'openrouter/llama-3.3-70b-versatile')?.l3.hasNotice
+        ).toBe(false);
+      } finally {
+        clearConfiguredRouterDbPaths();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  });
 });

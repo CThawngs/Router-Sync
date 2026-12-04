@@ -269,7 +269,7 @@ function writeExclusiveLockFile(lockPath: string, payload: TickLockPayload): boo
   }
 }
 
-function readLockPayloadWithInitGrace(
+export function readLockPayloadWithInitGrace(
   filePath: string,
   graceMs: number
 ): { payload: TickLockPayload | null; initializing: boolean } {

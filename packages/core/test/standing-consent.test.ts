@@ -198,6 +198,10 @@ describe('C45-WP4 Standing Consent, Promotion Gate, Freeze & Persistent Approval
 
       // 2. Denied when receipt rolledBack === true or readBackVerified === false
       appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target,
         planHash: 'hash-rolled-back-01',
         appliedAt: '2026-11-24T01:00:00.000Z',
@@ -214,6 +218,10 @@ describe('C45-WP4 Standing Consent, Promotion Gate, Freeze & Persistent Approval
 
       // 3. Append a verified propose receipt -> promotion succeeds and binds receiptId
       const okReceipt = appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target,
         planHash: 'hash-verified-02',
         appliedAt: '2026-11-24T02:00:00.000Z',

@@ -11,8 +11,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  ConsentValidationError,
   appendApplyReceipt,
+  canonicalJsonStringify,
   clearConfiguredRouterDbPaths,
+  computeHmacSha256Hex,
+  ensureConsentSigningKey,
   issueSandboxTestApprovalToken,
   liveRouterDirs,
   openBetterSqlite3,
@@ -103,6 +107,25 @@ describe('P0-1 & C73 §2.1 unified write gate table', () => {
     expect(gateSrc).toContain('verifyAndConsumePersistentApprovalTokenDetailed(');
     expect(gateSrc).toContain('appendApplyReceipt(');
     expect(gateSrc).toContain('completeApplyReceipt(');
+
+    for (const adapterFile of [
+      'packages/adapter-9router/src/index.ts',
+      'packages/adapter-omniroute/src/index.ts',
+    ]) {
+      const adapterSrc = fs.readFileSync(path.join(ROOT, adapterFile), 'utf8');
+      for (const methodName of ['applyPlan', 'rollback']) {
+        const idx = adapterSrc.indexOf(`async ${methodName}(`);
+        expect(idx, `${methodName} missing in ${adapterFile}`).toBeGreaterThan(-1);
+        const nextAsync = adapterSrc.indexOf('\n  async ', idx + 10);
+        const nextPrivate = adapterSrc.indexOf('\n  private ', idx + 10);
+        const bounds = [nextAsync, nextPrivate].filter((n) => n > -1);
+        const end = bounds.length > 0 ? Math.min(...bounds) : adapterSrc.length;
+        expect(
+          adapterSrc.slice(idx, end),
+          `${adapterFile}#${methodName} must delegate through executeGuardedRouterWrite`
+        ).toContain('executeGuardedRouterWrite(');
+      }
+    }
   });
 });
 
@@ -462,11 +485,25 @@ describe('P0-1 apply-history schema: optional provenance, strict when present', 
       readBackLevel: 'file',
       rolledBack: false,
       snapshotOrBackupRef: '',
+      build: '@routersync/cli@1.0.0',
+      operation: 'test-op',
+      source: 'routersync-cli',
+      sourceOrigin: 'verified',
     };
   }
 
-  it('accepts a legacy receipt that omits build/operation/source/sourceOrigin and stores no undefined keys', () => {
-    const receipt = appendApplyReceipt(stateDir, baseReceipt());
+  it('accepts a legacy receipt via explicit allowLegacyOmitProvenance and stores no undefined keys while requiring all 4 provenance fields by default', () => {
+    const legacyInput = { ...baseReceipt() };
+    delete (legacyInput as Record<string, unknown>)['build'];
+    delete (legacyInput as Record<string, unknown>)['operation'];
+    delete (legacyInput as Record<string, unknown>)['source'];
+    delete (legacyInput as Record<string, unknown>)['sourceOrigin'];
+
+    expect(() => appendApplyReceipt(stateDir, legacyInput)).toThrow(ConsentValidationError);
+
+    const receipt = appendApplyReceipt(stateDir, legacyInput, {
+      allowLegacyOmitProvenance: true,
+    });
     for (const key of ['build', 'operation', 'source', 'sourceOrigin']) {
       expect(Object.prototype.hasOwnProperty.call(receipt, key), `${key} must be omitted`).toBe(false);
     }
@@ -488,10 +525,94 @@ describe('P0-1 apply-history schema: optional provenance, strict when present', 
     ['empty source', { source: '' }],
     ['unknown sourceOrigin', { sourceOrigin: 'trusted-by-default' }],
     ['non-string build', { build: 42 }],
-  ])('rejects a receipt with malformed provenance (%s) as CONSENT_SCHEMA_INVALID', (_label, patch) => {
-    appendApplyReceipt(stateDir, { ...baseReceipt(), ...(patch as object) } as never);
+  ])('rejects a receipt with malformed provenance (%s) with ConsentValidationError and CONSENT_SCHEMA_INVALID on disk', (_label, patch) => {
+    expect(() =>
+      appendApplyReceipt(stateDir, { ...baseReceipt(), ...(patch as object) } as never)
+    ).toThrow(ConsentValidationError);
+
+    // Also verify readApplyHistory flags malformed provenance if written onto disk
+    const signingKey = ensureConsentSigningKey(stateDir);
+    const badReceipt = {
+      receiptId: 'bad-prov-receipt-1',
+      ...baseReceipt(),
+      ...(patch as object),
+    };
+    const updatedAt = new Date().toISOString();
+    const hmacSha256 = computeHmacSha256Hex(
+      signingKey,
+      canonicalJsonStringify({ version: 1, updatedAt, receipts: [badReceipt] })
+    );
+    fs.writeFileSync(
+      path.join(stateDir, 'apply-history.json'),
+      JSON.stringify({ version: 1, updatedAt, receipts: [badReceipt], hmacSha256 }, null, 2),
+      'utf8'
+    );
     const ledger = readApplyHistory(stateDir);
     expect(ledger.valid).toBe(false);
     expect(ledger.errorCode).toBe('CONSENT_SCHEMA_INVALID');
+  });
+});
+
+describe('C74 PR107-M3: applyStepRemovals preserves/backfills data.name on OmniRoute', () => {
+  it('sets data.name = change.name when OmniRoute combos.data initially lacks name', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-p01-m3-'));
+    const dbPath = path.join(tmp, 'omni-m3.sqlite');
+    const stDir = path.join(tmp, 'state');
+    fs.mkdirSync(stDir, { recursive: true });
+    const prevEnv = process.env['ROUTERSYNC_OMNIROUTE_DB'];
+
+    try {
+      const db = openBetterSqlite3(dbPath, { restrictToDir: tmp });
+      db.exec(
+        'CREATE TABLE combos (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, system_message TEXT DEFAULT NULL)'
+      );
+      db.prepare(
+        'INSERT INTO combos (id, name, data, created_at, updated_at, sort_order, system_message) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        'c-no-name',
+        'BackfillCombo',
+        JSON.stringify({ models: ['openai/gpt-4.1', 'openai/dead-model'] }),
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-01T00:00:00.000Z',
+        0,
+        null
+      );
+      db.close();
+      process.env['ROUTERSYNC_OMNIROUTE_DB'] = dbPath;
+
+      const tok = issueSandboxTestApprovalToken({
+        stateDir: stDir,
+        targetPaths: [dbPath],
+        planHash: 'hash-m3',
+        targets: ['router:omniroute/BackfillCombo'],
+      });
+      const res = applyStepRemovals(
+        'omniroute',
+        [{ id: 'c-no-name', name: 'BackfillCombo', remove: ['openai/dead-model'] }],
+        {
+          operation: 'sync-removal',
+          planHash: 'hash-m3',
+          source: 'routersync-cli',
+          build: '@routersync/cli@1.0.0',
+          stateDir: stDir,
+          approvalToken: tok.token,
+        }
+      );
+      expect(res.errors).toEqual([]);
+
+      const ro = openBetterSqlite3(dbPath, { readOnly: true });
+      const row = ro.prepare('SELECT data FROM combos WHERE id = ?').get('c-no-name') as {
+        data: string;
+      };
+      ro.close();
+      const parsed = JSON.parse(row.data) as Record<string, unknown>;
+      expect(parsed['name']).toBe('BackfillCombo');
+      expect(parsed['models']).toEqual(['openai/gpt-4.1']);
+    } finally {
+      if (prevEnv === undefined) delete process.env['ROUTERSYNC_OMNIROUTE_DB'];
+      else process.env['ROUTERSYNC_OMNIROUTE_DB'] = prevEnv;
+      clearConfiguredRouterDbPaths();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

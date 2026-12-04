@@ -139,6 +139,10 @@ describe('C50-K1 & K3: 28 Secrets × 4 Free-Text Sources Rehearsal in os.tmpdir(
 
     // Valid apply receipt to verify negative hashes survive intact
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:omni/rs-main',
       planHash: safePlanHash,
       appliedAt: '2026-11-28T00:08:00.000Z',

@@ -87,6 +87,8 @@ Only claims that the test suite proves are listed here.
 | Zero inference tokens | `tick` and the scanners call `GET /models` only. They never call a chat or completion endpoint. |
 | Secrets stay local | API keys are read into memory, never printed, never written to a plan or a log (see [`SECURITY.md`](SECURITY.md)). |
 
+> **Honest Threat Model Boundary (Same-OS-User Scope).** RouterSync's unified write gate (`WriteAuditContext` + single-use HMAC `ApprovalToken` + two-phase `apply-history.json` receipts) **blocks** accidental writes, inherited `ROUTERSYNC_ALLOW_LIVE_*` environment flags, direct `adapter.apply()` / `applyPlan()` bypasses, token replay, and cross-`planHash`/`target` reuse. It **does not block** a deliberate process running under the **same OS user** that reads `<STATE_DIR>/consent-signing.key` from disk to self-sign a token, mutates user-owned SQLite/config files directly, or spawns a pseudo-terminal (`PTY` / Windows `ConPTY` where `isTTY === true`) to feed confirmation input. Hardware/OS-level mitigations (OS keystore with user-presence gate, separate OS account ACLs for agents, and out-of-band native OS / WebAuthn confirmation) are documented as future design in [`docs/adr/ADR-C73-UNIFIED-WRITE-GATE.md`](docs/adr/ADR-C73-UNIFIED-WRITE-GATE.md) and are **not implemented yet**.
+
 #### Install & Read-Only Quickstart
 
 Requirements on every platform: **Node.js >= 22.12.0** and **pnpm >= 10.0.0**
@@ -362,6 +364,8 @@ Chỉ nêu những điều mà bộ kiểm thử chứng minh được.
 | Hoàn tác có giới hạn | `undo` khôi phục danh sách bước của bản sao lưu sync mới nhất. |
 | 0 token suy luận | `tick` và các bộ quét chỉ gọi `GET /models`, không gọi endpoint chat hay completion. |
 | Khóa ở lại máy bạn | Khóa API được đọc vào bộ nhớ, không in ra, không ghi vào kế hoạch hay nhật ký (xem [`SECURITY.md`](SECURITY.md)). |
+
+> **Ranh giới mô hình đe dọa trung thực (cùng người dùng hệ điều hành).** Cổng ghi hợp nhất của RouterSync (`WriteAuditContext` + `ApprovalToken` HMAC đơn dụng + biên nhận 2 pha `apply-history.json`) **chặn được** ghi vô tình, kế thừa biến môi trường `ROUTERSYNC_ALLOW_LIVE_*`, gọi vòng qua `adapter.apply()` / `applyPlan()`, phát lại token hoặc dùng chéo `planHash`/`target`. Cổng này **không chặn được** tiến trình cố ý chạy dưới **cùng tài khoản hệ điều hành (same OS user)** có quyền đọc `<STATE_DIR>/consent-signing.key` để tự ký HMAC token, ghi thẳng tệp SQLite/cấu hình của người dùng, hoặc mở thiết bị đầu cuối giả lập (`PTY` / `ConPTY` khiến `isTTY === true`) để tự truyền chuỗi xác nhận. Các biện pháp giảm thiểu cấp hệ điều hành (kho khóa OS có xác thực hiện diện người dùng, tách tài khoản OS riêng kèm ACL cho tác tử, và xác nhận ngoài băng tần qua hộp thoại gốc OS / WebAuthn) mới ở mức **thiết kế định hướng, chưa triển khai mã nguồn** (xem [`docs/adr/ADR-C73-UNIFIED-WRITE-GATE.md`](docs/adr/ADR-C73-UNIFIED-WRITE-GATE.md)).
 
 #### Cài đặt & Dùng thử chỉ đọc (Quickstart)
 

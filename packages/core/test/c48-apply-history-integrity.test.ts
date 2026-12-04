@@ -39,6 +39,10 @@ function writeSignedHistory(stateDir: string, receipts: unknown[]): void {
 
 function appendBasicReceipt(stateDir: string, receiptId = 'receipt-id-0001'): void {
   appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
     receiptId,
     target: 'router:nine/rs-pilot',
     planHash: 'plan-hash-0001',
@@ -61,6 +65,10 @@ function appendOrderedReceipt(
   rolledBack = false
 ): void {
   appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
     receiptId,
     target,
     planHash: `plan-hash-${receiptId}`,
@@ -84,6 +92,10 @@ function appendRemovalReceipt(
 ): void {
   const removalSettleMs = Date.parse(appliedAt) - Date.parse(firstObservedAbsentAt);
   appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
     receiptId,
     target,
     planHash: `plan-hash-${receiptId}`,
@@ -141,6 +153,10 @@ function appendFailureReceipt(
   const removal = options.removal === true;
   const firstObservedAbsentAt = '2026-11-25T10:00:00.000Z';
   appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
     receiptId,
     target,
     planHash: `plan-hash-${receiptId}`,
@@ -230,6 +246,10 @@ describe('C48 apply-history ledger integrity', () => {
 
     expect(() =>
       appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'router:nine/rs-pilot',
         planHash: 'plan-hash-0001',
         appliedAt: 'not-a-timestamp',

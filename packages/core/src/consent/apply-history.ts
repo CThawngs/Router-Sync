@@ -425,11 +425,50 @@ export type AppendApplyReceiptInput = Omit<ApplyHistoryReceipt, 'receiptId'> & {
 export function appendApplyReceipt(
   explicitStateDir: string | undefined,
   input: AppendApplyReceiptInput,
-  options: { allowSyntheticFixture?: boolean | undefined } = {}
+  options: {
+    allowSyntheticFixture?: boolean | undefined;
+    allowLegacyOmitProvenance?: boolean | undefined;
+  } = {}
 ): ApplyHistoryReceipt {
   const stateDir = resolveControlStateDir(explicitStateDir);
-  const allowSyntheticFixture = options.allowSyntheticFixture === true &&
-    isPathInsideDir(resolveDeepCanonicalPath(stateDir), resolveDeepCanonicalPath(os.tmpdir()));
+  const inTmpDir = isPathInsideDir(
+    resolveDeepCanonicalPath(stateDir),
+    resolveDeepCanonicalPath(os.tmpdir())
+  );
+  const allowSyntheticFixture = options.allowSyntheticFixture === true && inTmpDir;
+  const allowLegacyOmitProvenance = options.allowLegacyOmitProvenance === true && inTmpDir;
+
+  if (!allowLegacyOmitProvenance) {
+    if (
+      typeof input.build !== 'string' ||
+      input.build.trim().length === 0 ||
+      typeof input.operation !== 'string' ||
+      input.operation.trim().length === 0 ||
+      typeof input.source !== 'string' ||
+      input.source.trim().length === 0 ||
+      (input.sourceOrigin !== 'verified' && input.sourceOrigin !== 'unverified')
+    ) {
+      throw new ConsentValidationError(
+        'CONSENT_SCHEMA_INVALID',
+        'New apply receipt requires non-empty provenance fields (build, operation, source) and valid sourceOrigin (verified | unverified).'
+      );
+    }
+  } else {
+    if (
+      (input.build !== undefined && (typeof input.build !== 'string' || input.build.length === 0)) ||
+      (input.operation !== undefined &&
+        (typeof input.operation !== 'string' || input.operation.length === 0)) ||
+      (input.source !== undefined && (typeof input.source !== 'string' || input.source.length === 0)) ||
+      (input.sourceOrigin !== undefined &&
+        input.sourceOrigin !== 'verified' &&
+        input.sourceOrigin !== 'unverified')
+    ) {
+      throw new ConsentValidationError(
+        'CONSENT_SCHEMA_INVALID',
+        'Apply receipt provenance fields must be well-formed when provided.'
+      );
+    }
+  }
   if (parseRemovalEvidenceTimestamp(input.appliedAt) === null) {
     throw new ConsentValidationError(
       'CONSENT_SCHEMA_INVALID',

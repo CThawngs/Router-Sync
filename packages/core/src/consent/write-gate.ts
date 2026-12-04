@@ -1,7 +1,12 @@
 /**
  * packages/core/src/consent/write-gate.ts
  *
- * C73 §2.1 Single Choke-Point Write Gate & Unforgeable ApprovalToken Enforcement.
+ * C73 §2.1 & C74 §4.1 Single Choke-Point Write Gate & Scoped HMAC ApprovalToken Enforcement.
+ *
+ * Threat-model note (C74 §4.1): Blocks accidental writes, `ROUTERSYNC_ALLOW_LIVE_*` env
+ * inheritance, direct adapter bypasses, token replay, and cross-`planHash`/`target` reuse.
+ * Does NOT defend against a deliberate same-OS-user process reading `<stateDir>/consent-signing.key`
+ * or allocating a PTY/ConPTY (`isTTY === true`); see `docs/adr/ADR-C73-UNIFIED-WRITE-GATE.md` §3.
  *
  * Invariants:
  *  1. Every router and harness write/rollback MUST carry a complete `WriteAuditContext`

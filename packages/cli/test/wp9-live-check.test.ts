@@ -452,6 +452,10 @@ describe('C45-WP9: routersync live-check zero-mutation pre-flight & failure mode
     expect(step1.pilotPhase).toBe('READY_FOR_PROPOSE_STEP');
 
     appendApplyReceipt(fx.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'router:omniroute/coding-main',
       planHash: 'plan-router-1',
       appliedAt: new Date(fx.nowMs).toISOString(),
@@ -464,6 +468,10 @@ describe('C45-WP9: routersync live-check zero-mutation pre-flight & failure mode
       snapshotOrBackupRef: 'snap-1',
     });
     appendApplyReceipt(fx.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'harness:hermes',
       planHash: 'plan-harness-1',
       appliedAt: new Date(fx.nowMs).toISOString(),

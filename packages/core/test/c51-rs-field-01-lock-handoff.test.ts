@@ -15,6 +15,7 @@ import {
   STALE_LOCK_MAX_AGE_MS,
   generateTickLockHandoffNonce,
   parseTickLockPayload,
+  readLockPayloadWithInitGrace,
   releaseTickLock,
   tryAcquireTickLock,
   updateTickLockOwner,
@@ -349,4 +350,21 @@ describe('C51 RS-FIELD-01 & P2-1: tryAcquireTickLock nonce + CAS + lineage hando
     expect(onDisk?.handoffNonce).toBeUndefined();
     expect(fs.existsSync(path.join(tmpDir, 'tick.lock.cas'))).toBe(false);
   }, 15_000);
+
+  it('7. C74 PR108-M3: readLockPayloadWithInitGrace and tryAcquireTickLock preserve newly created 0-byte lock files inside graceMs (initializing: true)', () => {
+    const casZero = path.join(tmpDir, 'tick.lock.cas');
+    fs.writeFileSync(casZero, '', 'utf8');
+    expect(readLockPayloadWithInitGrace(casZero, 5_000)).toEqual({
+      payload: null,
+      initializing: true,
+    });
+
+    const lockZero = path.join(tmpDir, 'tick.lock');
+    fs.writeFileSync(lockZero, '', 'utf8');
+    const res = tryAcquireTickLock(tmpDir, process.pid + 54321);
+    expect(res.acquired).toBe(false);
+    expect(res.staleRecovered).toBe(false);
+    expect(fs.existsSync(lockZero)).toBe(true);
+    expect(fs.statSync(lockZero).size).toBe(0);
+  });
 });

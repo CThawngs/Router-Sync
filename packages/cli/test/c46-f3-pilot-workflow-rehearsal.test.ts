@@ -301,6 +301,10 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
 
     // 5. Auto-safe without verified propose receipt at runtime -> AUTO_SAFE_RECEIPT_MISSING
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'harness:hermes',
       planHash: 'seed-propose-hash-0001',
       appliedAt: '2026-11-25T08:00:00.000Z',
@@ -349,6 +353,10 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
     // 7. Valid standing-consent.json at propose + tampered/corrupt apply-history.json -> fail closed (kills Q4)
     upsertStandingConsentTarget(stateDir, { target: 'harness:hermes', level: 'propose' });
     appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
       target: 'harness:hermes',
       planHash: 'seed-propose-hash-q4',
       appliedAt: '2026-11-25T08:05:00.000Z',
@@ -905,6 +913,10 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
       const hermesBakRef = path.join(s3.stateDir, 'hermes.routersync.bak');
       const opencodeBakRef = path.join(s3.stateDir, 'opencode.routersync.bak');
       appendApplyReceipt(s3.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'harness:hermes',
         planHash: dummyPlanHash,
         appliedAt: siblingIso,
@@ -917,6 +929,10 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
         snapshotOrBackupRef: hermesBakRef,
       });
       appendApplyReceipt(s3.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'harness:opencode',
         planHash: dummyPlanHash,
         appliedAt: siblingIso,
@@ -929,6 +945,10 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
         snapshotOrBackupRef: opencodeBakRef,
       });
       appendApplyReceipt(s3.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'router:omni/coding-main',
         planHash: dummyPlanHash,
         appliedAt: siblingIso,
@@ -983,6 +1003,10 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
       const sharedRef = path.join(s3.stateDir, 'shared-name.bak');
       const keptClaudeRef = path.join(s3.stateDir, 'claude-first.bak');
       appendApplyReceipt(s3.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'harness:hermes',
         planHash: dummyPlanHash,
         appliedAt: siblingIso,
@@ -995,6 +1019,10 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
         snapshotOrBackupRef: sharedRef,
       });
       appendApplyReceipt(s3.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'harness:claude-code',
         planHash: dummyPlanHash,
         appliedAt: siblingIso,
@@ -1007,6 +1035,10 @@ describe('C46-F3: apps apply --write Security Gates, Catalog Formats & Receipt L
         snapshotOrBackupRef: keptClaudeRef,
       });
       appendApplyReceipt(s3.stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
         target: 'harness:claude-code',
         planHash: dummyPlanHash,
         appliedAt: siblingIso,

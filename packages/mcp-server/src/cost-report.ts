@@ -18,7 +18,11 @@ import {
   listRecentUtcIsoWeeks,
   readCostLedgerReadOnly,
   resolveMaxWeeklyResearchSessions,
+  summarizeUsageHistoryCost,
   type CostLedgerFile,
+  type UsageCostLookupOptions,
+  type UsageHistoryCostSummary,
+  type UsageHistoryRowInput,
 } from '@routersync/core';
 import { sanitizeObject } from './sanitize.js';
 import { resolveStatePaths } from './state.js';
@@ -47,6 +51,7 @@ export interface CostReportSummary {
   maxWeeklyResearchSessions: number;
   currentWeek: WeeklyCostSummary;
   weeklyHistory: WeeklyCostSummary[];
+  usageHistoryCost?: UsageHistoryCostSummary | undefined;
 }
 
 export interface CostReportToolOptions {
@@ -152,6 +157,8 @@ export function computeCostReportPayload(options: {
   nowMs?: number | undefined;
   isoWeek?: string | undefined;
   weeksBack?: number | undefined;
+  usageRows?: readonly UsageHistoryRowInput[] | undefined;
+  usageLookupOptions?: UsageCostLookupOptions | undefined;
 }): CostReportSummary {
   const nowMs = options.nowMs ?? Date.now();
   const maxWeeklyResearchSessions = readConfiguredMaxWeeklySessionsReadOnly(options.configPath);
@@ -178,6 +185,9 @@ export function computeCostReportPayload(options: {
     maxWeeklyResearchSessions,
     currentWeek,
     weeklyHistory,
+    ...(options.usageRows
+      ? { usageHistoryCost: summarizeUsageHistoryCost(options.usageRows, options.usageLookupOptions) }
+      : {}),
   };
 }
 

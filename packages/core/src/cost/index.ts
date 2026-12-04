@@ -6,3 +6,4 @@
 
 export * from './cost-ledger.js';
 export * from './outbound-guard.js';
+export * from './usage-cost.js';

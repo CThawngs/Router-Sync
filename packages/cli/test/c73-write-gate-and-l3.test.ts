@@ -37,7 +37,7 @@ function sha256File(filePath: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
-describe('C73 §2.1 — Unified Write Gate & Single Unforgeable ApprovalToken', () => {
+describe('C73 §2.1 — Unified Write Gate & Scoped Single-Use ApprovalToken', () => {
   const ENV_KEYS = [
     'ROUTERSYNC_ALLOW_LIVE_HOME_WRITE',
     'ROUTERSYNC_ALLOW_LIVE_ROUTER_WRITE',
