@@ -21,7 +21,7 @@ export const LOCK_HANDOFF_NONCE_ENV = 'ROUTERSYNC_LOCK_HANDOFF_NONCE';
 
 const HANDOFF_NONCE_PATTERN = /^[0-9a-f]{32,128}$/;
 const CAS_LOCK_STALE_MS = 5_000;
-const CAS_LOCK_ACQUIRE_TIMEOUT_MS = 1_500;
+const CAS_LOCK_ACQUIRE_TIMEOUT_MS = 3_000;
 const CAS_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
 export type TickFreshnessReason = 'missing_status' | 'stale_status' | 'fresh';
@@ -215,10 +215,42 @@ export function evaluateTickFreshness(
 }
 
 function writeExclusiveLockFile(lockPath: string, payload: TickLockPayload): boolean {
+  const serialized = JSON.stringify(payload) + '\n';
+  const tmpPath = `${lockPath}.init.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
+
+  try {
+    fs.writeFileSync(tmpPath, serialized, 'utf8');
+    try {
+      fs.linkSync(tmpPath, lockPath);
+      return true;
+    } catch (linkErr) {
+      const code = (linkErr as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'EEXIST') {
+        return false;
+      }
+      if (
+        code !== 'EPERM' &&
+        code !== 'ENOSYS' &&
+        code !== 'EXDEV' &&
+        code !== 'EACCES' &&
+        code !== 'EINVAL' &&
+        code !== 'ENOTSUP'
+      ) {
+        throw linkErr;
+      }
+    }
+  } finally {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore temp cleanup error
+    }
+  }
+
   let fd: number | null = null;
   try {
     fd = fs.openSync(lockPath, 'wx');
-    fs.writeFileSync(fd, JSON.stringify(payload) + '\n', 'utf8');
+    fs.writeFileSync(fd, serialized, 'utf8');
     return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
@@ -237,42 +269,51 @@ function writeExclusiveLockFile(lockPath: string, payload: TickLockPayload): boo
   }
 }
 
+function readLockPayloadWithInitGrace(
+  filePath: string,
+  graceMs: number
+): { payload: TickLockPayload | null; initializing: boolean } {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = parseTickLockPayload(raw);
+    if (parsed) {
+      return { payload: parsed, initializing: false };
+    }
+    if (raw.trim().length > 0) {
+      return { payload: null, initializing: false };
+    }
+    const st = fs.statSync(filePath);
+    if (Math.max(0, Date.now() - st.mtimeMs) >= graceMs) {
+      return { payload: null, initializing: false };
+    }
+    sleepSyncMs(2);
+  }
+  return { payload: null, initializing: true };
+}
+
 function withTickLockCasGuard<T>(stateDir: string, fn: () => T, fallback: T): T {
   const casPath = path.join(stateDir, 'tick.lock.cas');
   const deadline = Date.now() + CAS_LOCK_ACQUIRE_TIMEOUT_MS;
 
   while (Date.now() < deadline) {
-    let fd: number | null = null;
-    try {
-      fd = fs.openSync(casPath, 'wx');
-      fs.writeFileSync(
-        fd,
-        JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + '\n',
-        'utf8'
-      );
-      fs.closeSync(fd);
-      fd = null;
-    } catch (err) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore close error
-        }
-      }
-      const code = (err as NodeJS.ErrnoException | undefined)?.code;
-      if (code !== 'EEXIST') {
-        throw err;
-      }
+    const acquiredCas = writeExclusiveLockFile(casPath, {
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+    });
+    if (!acquiredCas) {
       try {
-        const rawCas = fs.readFileSync(casPath, 'utf8');
-        const parsedCas = parseTickLockPayload(rawCas);
-        const casStartedMs = parsedCas ? Date.parse(parsedCas.startedAt) : Number.NaN;
-        const casAged =
-          !Number.isFinite(casStartedMs) || Date.now() - casStartedMs > CAS_LOCK_STALE_MS;
-        if (!parsedCas || !isProcessAlive(parsedCas.pid) || casAged) {
-          fs.unlinkSync(casPath);
-          continue;
+        const { payload: parsedCas, initializing } = readLockPayloadWithInitGrace(
+          casPath,
+          CAS_LOCK_STALE_MS
+        );
+        if (!initializing) {
+          const casStartedMs = parsedCas ? Date.parse(parsedCas.startedAt) : Number.NaN;
+          const casAged =
+            !Number.isFinite(casStartedMs) || Date.now() - casStartedMs > CAS_LOCK_STALE_MS;
+          if (!parsedCas || !isProcessAlive(parsedCas.pid) || casAged) {
+            fs.unlinkSync(casPath);
+            continue;
+          }
         }
       } catch {
         // Contender already released or replaced casPath
@@ -443,10 +484,21 @@ export function tryAcquireTickLock(
   }
 
   let existing: TickLockPayload | null = null;
+  let lockInitializing = false;
   try {
-    existing = parseTickLockPayload(fs.readFileSync(lockPath, 'utf8'));
+    const res = readLockPayloadWithInitGrace(lockPath, 2_000);
+    existing = res.payload;
+    lockInitializing = res.initializing;
   } catch {
     existing = null;
+  }
+  if (lockInitializing) {
+    return {
+      acquired: false,
+      staleRecovered: false,
+      holderPid: 0,
+      lockPath,
+    };
   }
 
   if (existing) {
