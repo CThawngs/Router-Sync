@@ -14,9 +14,12 @@
  * STRICTLY PURE: no I/O, no mutation of inputs, deterministic output.
  */
 
-/** Routing/quantisation variants that are not part of the model identity. */
+/**
+ * Request-time routing modifiers that are not part of the model identity.
+ * OpenRouter `:free` is a distinct catalog entry with independent lifecycle
+ * and pricing (rule C59 / C82 §3.3), so `:free` is intentionally preserved.
+ */
 const VARIANT_SUFFIXES = [
-  ':free',
   ':nitro',
   ':extended',
   ':thinking',
