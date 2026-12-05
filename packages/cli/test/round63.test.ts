@@ -38,9 +38,10 @@ describe('normalize id live (ROUND 63)', () => {
     expect(step.key).toBe('hf/deepseek-ai/deepseek-v4.1-flash');
   });
 
-  it('OpenRouter :free variant is normalized away', () => {
+  it('OpenRouter :free variant stays distinct from paid base model', () => {
     const step = parseComboStep('openrouter/google/gemma-4-31b-it:free');
-    expect(step.key).toBe('openrouter/google/gemma-4-31b-it');
+    expect(step.key).toBe('openrouter/google/gemma-4-31b-it:free');
+    expect(step.key).not.toBe(parseComboStep('openrouter/google/gemma-4-31b-it').key);
   });
 
   it('node-a and node-b IDs are normalized to lower case', () => {
@@ -56,13 +57,14 @@ describe('normalize id live (ROUND 63)', () => {
     const live = new Set([
       liveKey('gemini', 'gemini-2.5-pro'),
       liveKey('hf', 'deepseek-ai/deepseek-v4.1-flash'),
-      liveKey('openrouter', 'google/gemma-4-31b-it'),
+      liveKey('openrouter', 'google/gemma-4-31b-it:free'),
       liveKey('node-a', 'deepseek-v4.1-flash-free'),
       liveKey('node-b', 'google/gemini-3.8-flash'),
     ]);
     expect(stepExistsIn(parseComboStep('gemini/models/gemini-2.5-pro'), live)).toBe(true);
     expect(stepExistsIn(parseComboStep('hf/deepseek-ai/DeepSeek-V4.1-Flash'), live)).toBe(true);
     expect(stepExistsIn(parseComboStep('openrouter/google/gemma-4-31b-it:free'), live)).toBe(true);
+    expect(stepExistsIn(parseComboStep('openrouter/google/gemma-4-31b-it'), live)).toBe(false);
     expect(stepExistsIn(parseComboStep('node-a/deepseek-v4.1-flash-free'), live)).toBe(true);
     expect(stepExistsIn(parseComboStep('node-b/google/gemini-3.8-flash'), live)).toBe(true);
   });

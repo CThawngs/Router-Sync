@@ -48,13 +48,17 @@ describe('normalizeModelName', () => {
     expect(normalizeModelName('zai-org/glm-5.2')).toBe('zai-org/glm-5.2');
   });
 
-  it('drops OpenRouter routing variants', () => {
-    expect(normalizeModelName('nvidia/nemotron-3-ultra-550b-a55b:free')).toBe(
+  it('drops OpenRouter routing modifiers while keeping :free distinct', () => {
+    expect(normalizeModelName('nvidia/nemotron-3-ultra-550b-a55b:nitro')).toBe(
       'nvidia/nemotron-3-ultra-550b-a55b'
+    );
+    expect(normalizeModelName('nvidia/nemotron-3-ultra-550b-a55b:free')).toBe(
+      'nvidia/nemotron-3-ultra-550b-a55b:free'
     );
   });
 
   it('does not reduce a bare variant token to an empty string', () => {
+    expect(normalizeModelName(':nitro')).toBe(':nitro');
     expect(normalizeModelName(':free')).toBe(':free');
   });
 });
