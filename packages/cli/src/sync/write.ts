@@ -18,6 +18,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { NINEROUTER_SCHEMA } from '@routersync/adapter-9router';
 import { OMNIROUTE_SCHEMA, OmniRouteAdapter } from '@routersync/adapter-omniroute';
 import type { ComboDefinition, Plan, Snapshot, WriteAuditContext } from '@routersync/adapter-sdk';
@@ -52,12 +53,119 @@ export {
   revokeLiveWriteToken,
 };
 
-/** Build identifier taken from the CLI package manifest so it never drifts. */
-export function cliBuildIdentifier(): string {
+export interface CliBuildIdentifierOptions {
+  manifestPath?: string | undefined;
+  gitSearchFrom?: string | undefined;
+  gitStopAt?: string | undefined;
+}
+
+function resolveGitShortSha(startDir: string, stopAt?: string): string | undefined {
   try {
-    const manifest = new URL('../../../package.json', import.meta.url);
-    const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8')) as { version?: string };
-    return `@routersync/cli@${parsed.version ?? '0.0.0'}`;
+    let current = path.resolve(startDir);
+    const boundary = stopAt ? path.resolve(stopAt) : undefined;
+    const isSamePath = (a: string, b: string): boolean =>
+      process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+
+    for (let depth = 0; depth < 32; depth++) {
+      const dotGit = path.join(current, '.git');
+      if (fs.existsSync(dotGit)) {
+        const stat = fs.statSync(dotGit);
+        let gitDir: string | undefined;
+        if (stat.isDirectory()) {
+          gitDir = dotGit;
+        } else if (stat.isFile()) {
+          const ptr = fs.readFileSync(dotGit, 'utf8');
+          const m = /^gitdir:\s*(.+)$/m.exec(ptr);
+          if (m?.[1]) {
+            gitDir = path.resolve(current, m[1].trim());
+          }
+        }
+        if (gitDir) {
+          let commonDir = gitDir;
+          const commonDirFile = path.join(gitDir, 'commondir');
+          if (fs.existsSync(commonDirFile)) {
+            const relCommon = fs.readFileSync(commonDirFile, 'utf8').trim();
+            if (relCommon) {
+              commonDir = path.resolve(gitDir, relCommon);
+            }
+          }
+
+          const headFile = path.join(gitDir, 'HEAD');
+          if (!fs.existsSync(headFile)) return undefined;
+          let target = fs.readFileSync(headFile, 'utf8').trim();
+
+          for (let symDepth = 0; symDepth < 4; symDepth++) {
+            if (/^[0-9a-f]{7,64}$/i.test(target)) {
+              return target.slice(0, 7).toLowerCase();
+            }
+            const refMatch = /^ref:\s*(\S+)$/.exec(target);
+            if (!refMatch?.[1]) return undefined;
+            const refPath = refMatch[1];
+
+            let nextTarget: string | undefined;
+            for (const candidateBase of [gitDir, commonDir]) {
+              const looseRef = path.join(candidateBase, ...refPath.split('/'));
+              if (fs.existsSync(looseRef) && fs.statSync(looseRef).isFile()) {
+                nextTarget = fs.readFileSync(looseRef, 'utf8').trim();
+                break;
+              }
+            }
+            if (nextTarget !== undefined) {
+              target = nextTarget;
+              continue;
+            }
+
+            const packedRefsFile = path.join(commonDir, 'packed-refs');
+            if (fs.existsSync(packedRefsFile)) {
+              const lines = fs.readFileSync(packedRefsFile, 'utf8').split(/\r?\n/);
+              for (const line of lines) {
+                if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+                const spaceIdx = line.indexOf(' ');
+                if (spaceIdx <= 0) continue;
+                const sha = line.slice(0, spaceIdx).trim();
+                const ref = line.slice(spaceIdx + 1).trim();
+                if (ref === refPath && /^[0-9a-f]{7,64}$/i.test(sha)) {
+                  return sha.slice(0, 7).toLowerCase();
+                }
+              }
+            }
+            return undefined;
+          }
+          return undefined;
+        }
+      }
+
+      if (boundary && isSamePath(current, boundary)) break;
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Build identifier taken from the CLI package manifest (+ git short SHA when available). */
+export function cliBuildIdentifier(options?: CliBuildIdentifierOptions): string {
+  try {
+    const manifestPath =
+      options?.manifestPath ?? fileURLToPath(new URL('../../package.json', import.meta.url));
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+      name?: string;
+      version?: string;
+    };
+    const name =
+      typeof parsed.name === 'string' && parsed.name.trim().length > 0
+        ? parsed.name.trim()
+        : '@routersync/cli';
+    const version =
+      typeof parsed.version === 'string' && parsed.version.trim().length > 0
+        ? parsed.version.trim()
+        : '0.0.0';
+    const searchFrom = options?.gitSearchFrom ?? path.dirname(manifestPath);
+    const shortSha = resolveGitShortSha(searchFrom, options?.gitStopAt);
+    return shortSha ? `${name}@${version}+${shortSha}` : `${name}@${version}`;
   } catch {
     return '@routersync/cli@0.0.0';
   }
