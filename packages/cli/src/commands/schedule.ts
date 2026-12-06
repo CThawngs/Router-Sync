@@ -31,6 +31,7 @@ export type LinuxSchedulerMode = 'auto' | 'systemd' | 'cron';
 
 export interface ScheduleArtifacts {
   windowsXml: string;
+  windowsHeadlessVbs: string;
   systemdUnit: string;
   systemdTimer: string;
   launchdPlist: string;
@@ -52,6 +53,9 @@ export interface ScheduleOptions {
   invocation?: TickInvocation | undefined;
   /** Directory for launchd / cron stdout/stderr logs. Default: the state dir. */
   logDir?: string | undefined;
+  /** Optional path to `run-tick-headless.vbs` so Windows Task Scheduler invokes `wscript.exe //B //NoLogo` windowlessly with real exit-code propagation. */
+  windowsHeadlessWrapperPath?: string | undefined;
+  watchdogMs?: number | undefined;
 }
 
 export interface HarnessNativeScheduleArtifact {
@@ -90,6 +94,8 @@ export type ScheduleSpawnFn = (
 ) => ScheduleSpawnResult;
 
 export const DEFAULT_INTERVAL_MINUTES = 15;
+export const DEFAULT_WINDOWS_WATCHDOG_MS = 240_000;
+export const WINDOWS_HEADLESS_VBS_NAME = 'run-tick-headless.vbs';
 export const WINDOWS_TASK_NAME = 'RouterSync';
 export const LINUX_CRON_MARKER = '# routersync-tick';
 
@@ -210,6 +216,47 @@ export function encodeWindowsTaskXml(xml: string): Buffer {
   return Buffer.from('\uFEFF' + xml, 'utf16le');
 }
 
+function escapeVbScriptString(value: string): string {
+  return value.replace(/"/g, '""');
+}
+
+/**
+ * Builds the windowless VBScript wrapper (`run-tick-headless.vbs`) for Windows Task Scheduler.
+ * Sets `ROUTERSYNC_WATCHDOG_MS` (default `240000`) when unset, runs `node.exe` hidden (`0`),
+ * waits for completion (`True`), and propagates the real exit code via `WScript.Quit`.
+ */
+export function buildWindowsHeadlessVbs(options: {
+  invocation?: TickInvocation | undefined;
+  commandArgs?: string[] | undefined;
+  watchdogMs?: number | undefined;
+} = {}): string {
+  const inv = options.invocation ?? resolveTickInvocation();
+  const node = assertSafeValue('node path', inv.node);
+  const script = assertSafeValue('script path', inv.script);
+  const cmdArgs = (options.commandArgs ?? ['tick', '--mode', 'propose']).map((a) =>
+    assertSafeValue('argument', a)
+  );
+  const watchdogMs = Math.max(
+    0,
+    Math.floor(options.watchdogMs ?? DEFAULT_WINDOWS_WATCHDOG_MS)
+  );
+  const cliTokens = [node, script, ...cmdArgs].map((tok) => `"""${escapeVbScriptString(tok)}"""`);
+  const cmdLiteral = cliTokens.join(' & " " & ');
+
+  return [
+    'Option Explicit',
+    'Dim sh, env, cmd',
+    'Set sh = CreateObject("WScript.Shell")',
+    'Set env = sh.Environment("PROCESS")',
+    'If env("ROUTERSYNC_WATCHDOG_MS") = "" Then',
+    `  env("ROUTERSYNC_WATCHDOG_MS") = "${watchdogMs}"`,
+    'End If',
+    `cmd = ${cmdLiteral}`,
+    'WScript.Quit sh.Run(cmd, 0, True)',
+    '',
+  ].join('\r\n');
+}
+
 export function buildScheduleArtifacts(options: ScheduleOptions = {}): ScheduleArtifacts {
   const minutes = Math.max(1, Math.floor(options.intervalMinutes ?? DEFAULT_INTERVAL_MINUTES));
   const autonomy = assertSafeValue('autonomy', options.autonomy ?? 'observe');
@@ -220,8 +267,17 @@ export function buildScheduleArtifacts(options: ScheduleOptions = {}): ScheduleA
   const node = assertSafeValue('node path', inv.node);
   const script = assertSafeValue('script path', inv.script);
   const logDir = assertSafeValue('log dir', options.logDir ?? resolveStateDir());
+  const wrapperPath = options.windowsHeadlessWrapperPath
+    ? assertSafeValue('windows wrapper path', options.windowsHeadlessWrapperPath)
+    : undefined;
   const argStr = cmdArgs.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
-  const winArgs = `"${script}" ${argStr}`;
+  const winCommand = wrapperPath ? 'wscript.exe' : node;
+  const winArgs = wrapperPath ? `//B //NoLogo "${wrapperPath}"` : `"${script}" ${argStr}`;
+  const windowsHeadlessVbs = buildWindowsHeadlessVbs({
+    invocation: inv,
+    commandArgs: cmdArgs,
+    watchdogMs: options.watchdogMs,
+  });
 
   // LogonTrigger + TimeTrigger. No task is created by this function, on any OS.
   const windowsXml = [
@@ -232,8 +288,8 @@ export function buildScheduleArtifacts(options: ScheduleOptions = {}): ScheduleA
     '    <LogonTrigger><Enabled>true</Enabled><Delay>PT1M</Delay></LogonTrigger>',
     `    <TimeTrigger><Enabled>true</Enabled><Repetition><Interval>${isoDuration}</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2026-01-01T00:00:00</StartBoundary></TimeTrigger>`,
     '  </Triggers>',
-    '  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><StartWhenAvailable>true</StartWhenAvailable><DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>true</StopIfGoingOnBatteries><ExecutionTimeLimit>PT30M</ExecutionTimeLimit><Priority>7</Priority></Settings>',
-    `  <Actions><Exec><Command>${escapeXml(node)}</Command><Arguments>${escapeXml(winArgs)}</Arguments></Exec></Actions>`,
+    '  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><StartWhenAvailable>true</StartWhenAvailable><DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>true</StopIfGoingOnBatteries><ExecutionTimeLimit>PT30M</ExecutionTimeLimit><Priority>7</Priority><Hidden>true</Hidden></Settings>',
+    `  <Actions><Exec><Command>${escapeXml(winCommand)}</Command><Arguments>${escapeXml(winArgs)}</Arguments></Exec></Actions>`,
     '</Task>',
   ].join('\n');
 
@@ -300,7 +356,15 @@ export function buildScheduleArtifacts(options: ScheduleOptions = {}): ScheduleA
     'launchctl unload ~/Library/LaunchAgents/com.routersync.daemon.plist; rm ~/Library/LaunchAgents/com.routersync.daemon.plist',
   ];
 
-  return { windowsXml, systemdUnit, systemdTimer, launchdPlist, linuxCron, uninstallCommands };
+  return {
+    windowsXml,
+    windowsHeadlessVbs,
+    systemdUnit,
+    systemdTimer,
+    launchdPlist,
+    linuxCron,
+    uninstallCommands,
+  };
 }
 
 export function validateIntervalMinutes(value: unknown): number {
@@ -320,6 +384,8 @@ export function buildTickScheduleArtifacts(
     logDir?: string | undefined;
     configPath?: string | undefined;
     stateDir?: string | undefined;
+    windowsHeadlessWrapperPath?: string | undefined;
+    watchdogMs?: number | undefined;
   } = {}
 ): ScheduleArtifacts {
   const mode = resolveAutonomyMode(options.mode);
@@ -336,6 +402,8 @@ export function buildTickScheduleArtifacts(
     commandArgs: args,
     invocation: options.invocation,
     logDir: options.logDir ?? (options.stateDir ? path.resolve(options.stateDir) : undefined),
+    windowsHeadlessWrapperPath: options.windowsHeadlessWrapperPath,
+    watchdogMs: options.watchdogMs,
   });
 }
 
@@ -703,8 +771,17 @@ export async function runScheduleCommand(options: RunScheduleCommandOptions = {}
     }
 
     if (targetPlatform === 'win32') {
+      const vbsFile = path.join(resolvedState, WINDOWS_HEADLESS_VBS_NAME);
+      const winInstallArtifacts = buildTickScheduleArtifacts({
+        intervalMinutes: interval,
+        mode,
+        configPath: resolvedConfig,
+        stateDir: resolvedState,
+        windowsHeadlessWrapperPath: vbsFile,
+      });
+      fs.writeFileSync(vbsFile, winInstallArtifacts.windowsHeadlessVbs, 'utf8');
       const xmlFile = path.join(resolvedState, 'routersync-task.xml');
-      fs.writeFileSync(xmlFile, encodeWindowsTaskXml(artifacts.windowsXml));
+      fs.writeFileSync(xmlFile, encodeWindowsTaskXml(winInstallArtifacts.windowsXml));
       const res = run('schtasks', ['/create', '/tn', WINDOWS_TASK_NAME, '/xml', xmlFile, '/f'], { encoding: 'utf8' });
       if (res.status !== 0) {
         console.error(`[routersync schedule] schtasks install failed: ${res.stderr || res.stdout}`);
@@ -761,6 +838,10 @@ export async function runScheduleCommand(options: RunScheduleCommandOptions = {}
   if (action === 'uninstall') {
     if (targetPlatform === 'win32') {
       run('schtasks', ['/delete', '/tn', WINDOWS_TASK_NAME, '/f'], { encoding: 'utf8' });
+      for (const fname of [WINDOWS_HEADLESS_VBS_NAME, 'routersync-task.xml']) {
+        const fpath = path.join(resolvedState, fname);
+        if (fs.existsSync(fpath)) fs.unlinkSync(fpath);
+      }
       console.log(`SCHEDULE-UNINSTALLED os=windows task=${WINDOWS_TASK_NAME}`);
       return;
     }

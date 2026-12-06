@@ -18,7 +18,9 @@
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "!dist/**/*.map"
+    "!dist/**/*.map",
+    "LICENSE",
+    "README.md"
   ],
   "exports": {
     ".": {

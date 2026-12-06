@@ -240,6 +240,21 @@ describe('C45-WP0: docs/RELEASE-CANDIDATE.md, CHANGELOG.md & tools/release/prepa
         expect(updated.version).toBe('1.0.0-rc.1');
       }
 
+      const v110Res = spawnSync(
+        process.execPath,
+        [scriptPath, '--target', '1.1.0', '--write', '--root', tmpDir, '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true }
+      );
+      expect(v110Res.status, `1.1.0 write on tmpDir failed: ${v110Res.stderr}`).toBe(0);
+      const v110Report = JSON.parse(v110Res.stdout) as {
+        target: string;
+        distTag: string;
+        explicitTagPushCommand: string;
+      };
+      expect(v110Report.target).toBe('1.1.0');
+      expect(v110Report.distTag).toBe('latest');
+      expect(v110Report.explicitTagPushCommand).toBe('git push origin v1.1.0');
+
       const badRes = spawnSync(
         process.execPath,
         [scriptPath, '--target', '0.2.0', '--dry-run', '--root', tmpDir],

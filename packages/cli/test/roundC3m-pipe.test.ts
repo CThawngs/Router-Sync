@@ -98,6 +98,7 @@ describe('C3m M1 conclusion + step-exists', () => {
         'routers:',
         '  - id: 9router',
         '    adapter: 9router',
+        '    baseUrl: http://127.0.0.1:9',
         'combos:',
         '  - id: demo-combo',
         '    name: Demo Combo',

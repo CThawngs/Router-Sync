@@ -136,10 +136,12 @@ export function classifyCommand(argv: string[]): CommandClass {
   return best;
 }
 
+export const DEFAULT_WATCHDOG_MS = 240_000;
+
 /** Override from the environment. 0 disables the watchdog entirely. */
 export function watchdogDelayMs(): number {
   const raw = process.env['ROUTERSYNC_WATCHDOG_MS'];
-  if (raw === undefined) return 120_000;
+  if (raw === undefined) return DEFAULT_WATCHDOG_MS;
   const value = Number(raw);
-  return Number.isFinite(value) && value >= 0 ? value : 120_000;
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_WATCHDOG_MS;
 }

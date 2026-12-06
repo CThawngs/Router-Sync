@@ -48,10 +48,3 @@ luận sai từ 2–3 điểm.
 Khi có nghi ngờ "máy chậm thì router chậm": chạy 30–60 phút trong lúc làm việc
 thật, rồi xem độ trễ `/v1/models` có tăng ở khoảng RAM thấp hay không. Nếu tương
 quan gần 0 và phân vị các khoảng giống nhau, RAM không phải nút thắt.
-
-## Thí nghiệm có kiểm soát
-
-`tools/agent/load-sim.mjs` (không nằm trong CLI) chạy bốn pha: đối chứng A →
-tải RAM → tải CPU → đối chứng B, cùng một combo. Nó tự dừng nếu RAM trống xuống
-dưới 500 MB và luôn nhả bộ nhớ trong `finally`. Chỉ chạy khi RAM trống lúc bắt
-đầu ≥ 1500 MB; dưới ngưỡng đó thì ghi `CHUA LAM`.

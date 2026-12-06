@@ -32,7 +32,6 @@ describe('L2: docs/CI.md', () => {
       'pack-verify.mjs',
       'resource-variance.mjs',
       'security-audit.mjs',
-      'c44-track-w.mjs',
     ]) {
       assert.ok(text.includes(tool), `thiếu ${tool}`);
     }

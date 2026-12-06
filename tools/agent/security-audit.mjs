@@ -9,7 +9,7 @@
  *   2. `scanEvidenceRefs(root)`     — all `evidence/*` git refs via `git ls-tree` + `git cat-file --batch` (0 checkout).
  *   3. `scanPackedTarballs(root)`   — all 8 publishable workspace tarballs (or `--tarballs-dir`), allowlist + content scan.
  *   4. `scanRecentCiLogs(opts)`     — recent GitHub Actions workflow logs when `--with-ci-logs` is passed.
- *   5. `auditRouterWriteGates()`    — programmatic checklist in `os.tmpdir()` (`grant`, `approval-token`, `--yes-write-router`).
+ *   5. `auditRouterWriteGates()`    — programmatic checklist in `os.tmpdir()` (`grant`, `approval-token`, `unified-write-gate`).
  *
  * STRICT ZERO-LEAK INVARIANT:
  *   Never print or serialize matched secret substrings, API tokens, usernames, hostnames,
@@ -1152,7 +1152,7 @@ async function captureMaintainCall(fn) {
 
 /**
  * Surface 5: Programmatic checklist verifying all 3 human-gated router write mechanisms
- * (`grant`, `approval-token`, `--yes-write-router`) in `os.tmpdir()` with 0 live router ports.
+ * (`grant`, `approval-token`, `unified-write-gate`) in `os.tmpdir()` with 0 live router ports.
  */
 export async function auditRouterWriteGates(opts = {}, makeFinding = createFindingCounter()) {
   const simulateBypassGate = opts._simulateBypassGate ?? null;
@@ -1401,79 +1401,105 @@ export async function auditRouterWriteGates(opts = {}, makeFinding = createFindi
     }
 
     // -----------------------------------------------------------------------
-    // Gate 3: `nine-router-patch.mjs` `--yes-write-router` + `RS_OWNER_CONFIRMED=chạy`
+    // Gate 3: Production Unified Write Gate (`executeGuardedRouterWriteSync` + non-TTY CLI refusal)
     // -----------------------------------------------------------------------
-    const fakeAppData = path.join(tmpDir, 'appdata');
-    const routerAppDir = path.join(fakeAppData, 'npm', 'node_modules', '9router', 'app');
-    fs.mkdirSync(routerAppDir, { recursive: true });
-    const fakePkgJson = path.join(routerAppDir, 'package.json');
-    const fakeCustomServer = path.join(routerAppDir, 'custom-server.js');
-    fs.writeFileSync(fakePkgJson, JSON.stringify({ name: '9router', version: '0.5.123' }), 'utf8');
-    const originalServerSource = [
-      'const http = require("http");',
-      'const crypto = require("crypto");',
-      'const origCreate = http.createServer.bind(http);',
-      'function boot(handler) {',
-      '  return origCreate((req, res) => {',
-      '    const viaProxy = Boolean(req.headers["x-forwarded-for"]);',
-      '    if (viaProxy) req.headers["x-9r-via-proxy"] = "1";',
-      '    return handler(req, res);',
-      '  });',
-      '}',
-      'module.exports = { boot };',
-      '',
-    ].join('\n');
-    fs.writeFileSync(fakeCustomServer, originalServerSource, 'utf8');
-    const shaBefore = createHash('sha256').update(fs.readFileSync(fakeCustomServer)).digest('hex');
+    const coreUrl = pathToFileURL(
+      path.join(DEFAULT_REPO_ROOT, 'packages', 'core', 'dist', 'index.js')
+    ).href;
+    const { executeGuardedRouterWriteSync, openBetterSqlite3 } = await import(coreUrl);
 
-    const patchScript = path.join(DEFAULT_REPO_ROOT, 'tools', 'agent', 'nine-router-patch.mjs');
-    const missingFlagRun = spawnSync(process.execPath, [patchScript, 'apply'], {
-      cwd: tmpDir,
-      env: { ...process.env, APPDATA: fakeAppData, RS_OWNER_CONFIRMED: 'chạy' },
-      encoding: 'utf8',
-      windowsHide: true,
-    });
-    const shaAfterMissingFlag = createHash('sha256')
-      .update(fs.readFileSync(fakeCustomServer))
-      .digest('hex');
-
-    const missingWordRun = spawnSync(
-      process.execPath,
-      [patchScript, 'apply', '--yes-write-router'],
-      {
-        cwd: tmpDir,
-        env: { ...process.env, APPDATA: fakeAppData, RS_OWNER_CONFIRMED: '' },
-        encoding: 'utf8',
-        windowsHide: true,
-      }
+    const fixtureDbPath = path.join(tmpDir, 'nine-fixture.sqlite');
+    const seedDb = openBetterSqlite3(fixtureDbPath, { restrictToDir: tmpDir });
+    seedDb.exec(
+      "CREATE TABLE combos (id TEXT PRIMARY KEY, name TEXT, models TEXT); INSERT INTO combos VALUES ('c1', 'Demo-Combo', '[\"groq/llama-3.3-70b\"]');"
     );
-    const shaAfterMissingWord = createHash('sha256')
-      .update(fs.readFileSync(fakeCustomServer))
-      .digest('hex');
+    seedDb.close();
+    const dbShaBefore = createHash('sha256').update(fs.readFileSync(fixtureDbPath)).digest('hex');
 
-    const patchChecks = [
-      shaAfterMissingFlag === shaBefore && String(missingFlagRun.stdout).includes('KHÔNG GHI'),
-      shaAfterMissingWord === shaBefore && String(missingWordRun.stdout).includes('KHÔNG GHI'),
-    ];
-    if (simulateBypassGate === 'yes-write-router') {
-      patchChecks.push(false);
+    let mutatedCount = 0;
+    let missingAuditRefused = false;
+    try {
+      executeGuardedRouterWriteSync({
+        fnName: 'securityAuditMissingAudit',
+        dbPath: fixtureDbPath,
+        audit: null,
+        targets: ['router:9router/Demo-Combo'],
+        mutate: () => {
+          mutatedCount += 1;
+          return true;
+        },
+      });
+    } catch {
+      missingAuditRefused = true;
     }
 
-    const patchPassed = patchChecks.filter(Boolean).length;
-    const patchOk = patchPassed === patchChecks.length;
-    if (!patchOk) {
+    let forgedTokenRefused = false;
+    try {
+      executeGuardedRouterWriteSync({
+        fnName: 'securityAuditForgedToken',
+        dbPath: fixtureDbPath,
+        audit: {
+          operation: 'sync-apply',
+          planHash: '0'.repeat(64),
+          source: 'routersync-cli',
+          build: '@routersync/cli@test',
+          stateDir,
+          approvalToken: `${'a'.repeat(32)}.${'b'.repeat(64)}`,
+          backupPath: fixtureDbPath,
+          snapshotOrBackupRef: fixtureDbPath,
+          targets: ['router:9router/Demo-Combo'],
+        },
+        targets: ['router:9router/Demo-Combo'],
+        mutate: () => {
+          mutatedCount += 1;
+          return true;
+        },
+      });
+    } catch {
+      forgedTokenRefused = true;
+    }
+
+    const cliEntryPath = path.join(DEFAULT_REPO_ROOT, 'packages', 'cli', 'dist', 'index.js');
+    const nonTtySyncRun = spawnSync(process.execPath, [cliEntryPath, 'sync', '--apply'], {
+      cwd: tmpDir,
+      env: {
+        ...process.env,
+        ROUTERSYNC_STATE_DIR: stateDir,
+        ROUTERSYNC_CONFIG: configPath,
+        ROUTERSYNC_9ROUTER_DB: fixtureDbPath,
+        ROUTERSYNC_OMNIROUTE_DB: path.join(tmpDir, 'absent-omni.sqlite'),
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: 30000,
+      windowsHide: true,
+    });
+    const dbShaAfter = createHash('sha256').update(fs.readFileSync(fixtureDbPath)).digest('hex');
+
+    const unifiedChecks = [
+      missingAuditRefused === true && mutatedCount === 0,
+      forgedTokenRefused === true && mutatedCount === 0,
+      nonTtySyncRun.status !== 0 && dbShaAfter === dbShaBefore,
+    ];
+    if (simulateBypassGate === 'unified-write-gate') {
+      unifiedChecks.push(false);
+    }
+
+    const unifiedPassed = unifiedChecks.filter(Boolean).length;
+    const unifiedOk = unifiedPassed === unifiedChecks.length;
+    if (!unifiedOk) {
       findings.push(
         makeFinding({
           surface: 'write-gates',
-          location: 'gate:yes-write-router',
+          location: 'gate:unified-write-gate',
           rule: 'write-gate-bypass',
           severity: SEVERITY.HIGH,
-          count: patchChecks.length - patchPassed,
+          count: unifiedChecks.length - unifiedPassed,
         })
       );
     }
 
-    const allGatesOk = grantOk && approvalOk && patchOk;
+    const allGatesOk = grantOk && approvalOk && unifiedOk;
     return {
       ok: allGatesOk,
       surface: 'write-gates',
@@ -1484,7 +1510,11 @@ export async function auditRouterWriteGates(opts = {}, makeFinding = createFindi
           checksPassed: approvalPassed,
           checksTotal: approvalChecks.length,
         },
-        yesWriteRouter: { ok: patchOk, checksPassed: patchPassed, checksTotal: patchChecks.length },
+        unifiedWriteGate: {
+          ok: unifiedOk,
+          checksPassed: unifiedPassed,
+          checksTotal: unifiedChecks.length,
+        },
       },
       findings,
     };

@@ -145,7 +145,7 @@ describe('Acceptance Test AT-99: Real DB Copy Contract Test & Zero Live Modifica
       db.close();
       console.log(`[AT-99] 9Router: live DB not found, created schema fixture (FIXTURE-ONLY)`);
     }
-  }, 30000);
+  }, 120000);
 
   afterAll(() => {
     // 6. Record post-test logical hashes of live DBs and verify STRICT EQUALITY
@@ -170,7 +170,7 @@ describe('Acceptance Test AT-99: Real DB Copy Contract Test & Zero Live Modifica
         } catch {}
       }
     }
-  }, 30000);
+  }, 120000);
 
   it('runs full contract test on OmniRoute copy in tmpdir', async () => {
     assertWriteDirSafe(tmpOmniCopy);

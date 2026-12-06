@@ -12,7 +12,7 @@
  *   3. CLI flags `--repo-root` and `--tarballs-dir` exit with code `1` on injected
  *      `sk-...` / `.env` artifacts while leaking `0` secret characters.
  *   4. Programmatic router write-gate checklist (`auditRouterWriteGates`) passes 100%
- *      in `os.tmpdir()` (`grant`, `approval-token`, `--yes-write-router`, 0 live ports)
+ *      in `os.tmpdir()` (`grant`, `approval-token`, `unified-write-gate`, 0 live ports)
  *      and fails closed (`HIGH` finding) when any gate check reports a bypass.
  *   5. Real repo `scanRepoFiles(REPO_ROOT)` + `scanEvidenceRefs(REPO_ROOT)` have `0` `HIGH` findings.
  *   6. C46-F4: `--with-ci-logs` defaults to 10 completed `main` runs, fails closed on offline/fetch
@@ -214,7 +214,7 @@ describe('M4-02 (P7): tools/agent/security-audit.mjs multi-surface auditor & wri
     assert.equal(outStr.includes('canaryperson99'), false);
   });
 
-  test('auditRouterWriteGates passes all 3 gates (grant, approval-token, --yes-write-router) in os.tmpdir() and fails closed on gate bypass', async () => {
+  test('auditRouterWriteGates passes all 3 gates (grant, approval-token, unified-write-gate) in os.tmpdir() and fails closed on gate bypass', async () => {
     const gateRes = await auditRouterWriteGates();
     assert.equal(gateRes.ok, true, `Write gates failed: ${JSON.stringify(gateRes)}`);
     assert.equal(gateRes.findings.length, 0);
@@ -222,11 +222,11 @@ describe('M4-02 (P7): tools/agent/security-audit.mjs multi-surface auditor & wri
     assert.ok(gateRes.gates.grant.checksPassed >= 5);
     assert.equal(gateRes.gates.approvalToken.ok, true);
     assert.ok(gateRes.gates.approvalToken.checksPassed >= 5);
-    assert.equal(gateRes.gates.yesWriteRouter.ok, true);
-    assert.ok(gateRes.gates.yesWriteRouter.checksPassed >= 2);
+    assert.equal(gateRes.gates.unifiedWriteGate.ok, true);
+    assert.ok(gateRes.gates.unifiedWriteGate.checksPassed >= 3);
 
     // Simulated bypass in any of the 3 gates must yield HIGH finding and ok: false
-    for (const gateName of ['grant', 'approval-token', 'yes-write-router']) {
+    for (const gateName of ['grant', 'approval-token', 'unified-write-gate']) {
       const bypassed = await auditRouterWriteGates({ _simulateBypassGate: gateName });
       assert.equal(bypassed.ok, false, `Expected bypass of ${gateName} to fail audit`);
       assert.ok(

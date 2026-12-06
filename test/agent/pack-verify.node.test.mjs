@@ -76,9 +76,27 @@ describe('M3-01 (P4): pack-verify allowlist, dry-run guard, registry check, and 
     }
 
     const missingManifest = auditTarballEntries('@routersync/adapter-sdk', [
+      'package/LICENSE',
+      'package/README.md',
       'package/dist/index.js',
     ]);
     assert.equal(missingManifest.ok, false);
+
+    const missingLicense = auditTarballEntries('@routersync/adapter-sdk', [
+      'package/package.json',
+      'package/README.md',
+      'package/dist/index.js',
+    ]);
+    assert.equal(missingLicense.ok, false);
+    assert.ok(missingLicense.violations.some((v) => v.includes('package/LICENSE')));
+
+    const missingReadme = auditTarballEntries('@routersync/adapter-sdk', [
+      'package/package.json',
+      'package/LICENSE',
+      'package/dist/index.js',
+    ]);
+    assert.equal(missingReadme.ok, false);
+    assert.ok(missingReadme.violations.some((v) => v.includes('package/README.md')));
   });
 
   test('buildPublishDryRunArgs always enforces --dry-run and rejects dry-run negation', () => {
@@ -142,6 +160,8 @@ describe('M3-01 (P4): pack-verify allowlist, dry-run guard, registry check, and 
 
       for (const pkg of report.packages) {
         assert.equal(pkg.audit.ok, true, `${pkg.name} failed tarball audit: ${pkg.audit.violations.join('; ')}`);
+        assert.ok(pkg.entries.includes('package/LICENSE'), `${pkg.name} missing package/LICENSE`);
+        assert.ok(pkg.entries.includes('package/README.md'), `${pkg.name} missing package/README.md`);
         assert.equal(pkg.secretViolations, 0, `${pkg.name} had secret violations`);
         assert.equal(pkg.personalPathViolations, 0, `${pkg.name} had personal path violations`);
         assert.ok(

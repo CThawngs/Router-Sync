@@ -22,7 +22,9 @@
   "files": [
     "dist",
     "!dist/**/*.map",
-    "dist/registry/*.yaml"
+    "dist/registry/*.yaml",
+    "LICENSE",
+    "README.md"
   ],
   "scripts": {
     "build": "tsc && node scripts/copy-registry.mjs",

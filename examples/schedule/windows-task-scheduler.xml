@@ -11,6 +11,12 @@
 # > Action "Start a program" -> node.exe, arguments:
 #   "C:\path\to\routersync\dist\index.js" tick --mode observe
 #
+# Cách chạy ẩn hoàn toàn không chớp cửa sổ console (do `routersync schedule install` tự sinh):
+#   Command  : wscript.exe
+#   Arguments: //B //NoLogo "C:\path\to\state\run-tick-headless.vbs"
+#   Trong đó `run-tick-headless.vbs` đặt `ROUTERSYNC_WATCHDOG_MS = "240000"` và gọi
+#   `WScript.Quit sh.Run(cmd, 0, True)` để ẩn cửa sổ và trả đúng mã thoát về Task Scheduler.
+#
 # Bản XML để nhập trực tiếp: Task Scheduler > Import Task.
 
 <?xml version="1.0" encoding="UTF-16"?>
