@@ -21,6 +21,10 @@
  *    0 writes, 0 backups; `"765"` + `"chay"` succeeds `962 -> 197`) (kills PRA-M17)
  *  - T-EOL-410 (1/2/3/4): C93 §2.2 strict `EOL-410` enum + `{ httpStatus: 410, eolDate }` evidence
  *    and distinct `EOL-410` preview/JSON table rendering (kills PRA-M16)
+ *  - T2d (1/2): C94 §2.2 cross-router rollback restoring router 1 to exact `preComboSha256` and raw JSON
+ *    when router 2 fails during `BEGIN IMMEDIATE` write or post-write read-back (kills PRA-M18)
+ *  - T-NONCHAT (1/2/3): C94 §3.2 & §3.3 strict `NON-CHAT` modality evidence, `provenance` hash-lock,
+ *    `781`-step `R5` integer gate (`"780"` / `"782"` rejected), and 6-column preview/JSON breakdown (kills PRA-M19)
  *  - T-INV-1/2/3: read-only preview zero-mutation, `MIN_STEPS = 2`, and `/^test-\d+$/i` exclusion
  */
 
@@ -55,8 +59,10 @@ import {
 import {
   openWalSafeReadOnlySqlite,
   validateAndVerifyStaticPlan,
+  type NonChatEvidence,
   type StaticPlanCombo,
   type StaticPlanFile,
+  type StaticPlanProvenance,
   type StaticPlanRemovalItem,
 } from '../src/sync/static-plan.js';
 import { runApplyPlanCommand } from '../src/commands/sync/apply-plan-cli.js';
@@ -294,12 +300,21 @@ function assertZeroMutations(fx: PraSandboxFixture): void {
   expect(history.receipts).toEqual([]);
 }
 
+type TestPlanRemovalItem =
+  | StaticPlanRemovalItem
+  | {
+      indexBefore: number;
+      modelId: string;
+      reason: 'NON-CHAT';
+      evidence: NonChatEvidence;
+    };
+
 function buildPlanCombo(params: {
   router: '9router' | 'omniroute';
   comboId: string;
   comboName: string;
   stepsBefore: string[];
-  removals: StaticPlanRemovalItem[];
+  removals: TestPlanRemovalItem[];
 }): StaticPlanCombo {
   const removedIdx = new Set(params.removals.map((r) => r.indexBefore));
   const stepsAfter = params.stepsBefore.filter((_, idx) => !removedIdx.has(idx));
@@ -319,21 +334,26 @@ function buildPlanCombo(params: {
     }),
     stepsBefore: params.stepsBefore,
     stepsAfter,
-    removals: params.removals,
+    removals: params.removals as StaticPlanRemovalItem[],
   };
 }
 
-function finalizeStaticPlan(combos: StaticPlanCombo[]): StaticPlanFile {
+function finalizeStaticPlan(
+  combos: StaticPlanCombo[],
+  provenance?: StaticPlanProvenance
+): StaticPlanFile & { provenance?: StaticPlanProvenance } {
   const bodyWithoutHash = {
     schemaVersion: 1 as const,
+    ...(provenance ? { provenance } : {}),
     combos,
   };
   const planHash = sha256Hex(canonicalJsonStringify(bodyWithoutHash));
   return {
     schemaVersion: 1,
     planHash,
+    ...(provenance ? { provenance } : {}),
     combos,
-  };
+  } as StaticPlanFile & { provenance?: StaticPlanProvenance };
 }
 
 function writePlanJson(filePath: string, plan: unknown): string {
@@ -794,6 +814,252 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
           }
         )
       ).toThrow(/MISSING_TARGET_STEP/);
+    });
+
+    it('T2d: rolls back already-committed router 1 to exact preComboSha256 and raw JSON when router 2 fails during write (T2d-1) or post-write verify (T2d-2) (C94 §2.2, kills PRA-M18)', async () => {
+      const fixedNow = '2026-12-06T19:00:00.000Z';
+      const nineSteps = [
+        'groq/llama-3.3-70b',
+        'openrouter/free-alpha',
+        'openai/paid-gpt4',
+        'nvidia/nemotron-3-ultra',
+        'groq/mixtral-8x7b',
+        'mistral/codestral-free',
+      ];
+      const omniWeightedModels = [
+        { model: 'groq/llama-3.3-70b', weight: 1 },
+        { model: 'openrouter/free-beta', weight: 0.9 },
+        { model: 'openai/paid-gpt4o', weight: 1 },
+        { model: 'nvidia/nemotron-3-super', weight: 1 },
+        { model: 'groq/gemma2-9b', weight: 0.75 },
+      ];
+      const preApplyRawModels = JSON.stringify(nineSteps, null, 2);
+      const preApplyRawData = JSON.stringify(
+        {
+          name: 'OmniRoute-Dev',
+          strategy: 'round-robin',
+          managed: false,
+          models: omniWeightedModels,
+        },
+        null,
+        2
+      );
+
+      const plan = finalizeStaticPlan([
+        buildPlanCombo({
+          router: '9router',
+          comboId: '9r-t2d',
+          comboName: '9Router-Dev',
+          stepsBefore: nineSteps,
+          removals: [{ indexBefore: 2, modelId: 'openai/paid-gpt4', reason: 'PAID' }],
+        }),
+        buildPlanCombo({
+          router: 'omniroute',
+          comboId: 'or-t2d',
+          comboName: 'OmniRoute-Dev',
+          stepsBefore: omniWeightedModels.map((m) => m.model),
+          removals: [{ indexBefore: 2, modelId: 'openai/paid-gpt4o', reason: 'PAID' }],
+        }),
+      ]);
+      writePlanJson(fx.planFilePath, plan);
+
+      const seedBothRoutersClean = (): void => {
+        initNineRouterDb(fx.nineDbPath, [
+          {
+            id: '9r-t2d',
+            name: '9Router-Dev',
+            modelsJson: preApplyRawModels,
+            createdAt: fixedNow,
+            updatedAt: fixedNow,
+          },
+        ]);
+        initOmniRouteDb(fx.omniDbPath, [
+          {
+            id: 'or-t2d',
+            name: 'OmniRoute-Dev',
+            dataJson: preApplyRawData,
+            createdAt: fixedNow,
+            updatedAt: fixedNow,
+          },
+        ]);
+      };
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(fixedNow));
+      try {
+        // -------------------------------------------------------------------
+        // Subcase T2d-1: Router 1 commits -> Router 2 throws inside BEGIN IMMEDIATE
+        // -------------------------------------------------------------------
+        seedBothRoutersClean();
+        const fence9BeforeT2d1 = tableFenceDetail('9router');
+
+        await expect(
+          runApplyPlanCommand({
+            filePath: fx.planFilePath,
+            expectedPlanHash: plan.planHash,
+            apply: true,
+            stateDir: fx.stateDir,
+            promptLine: makePromptFeeder(['chay']).promptLine,
+            beforeRouterWriteHook: (router, dbPath) => {
+              if (router === 'omniroute') {
+                const mutator = openRawBetterSqliteWrite(dbPath);
+                try {
+                  const driftedModels = omniWeightedModels.map((m, idx) =>
+                    idx === 0 ? { model: 'groq/drifted-after-router1-commit', weight: m.weight } : m
+                  );
+                  mutator
+                    .prepare('UPDATE combos SET data = ? WHERE id = ?')
+                    .run(
+                      JSON.stringify({
+                        name: 'OmniRoute-Dev',
+                        strategy: 'round-robin',
+                        managed: false,
+                        models: driftedModels,
+                      }),
+                      'or-t2d'
+                    );
+                } finally {
+                  mutator.close();
+                }
+              }
+            },
+          })
+        ).rejects.toThrow(/COMBO_CONTENT_DRIFT_TOCTOU/);
+
+        const ro9AfterT2d1 = openWalSafeReadOnlySqlite(fx.nineDbPath);
+        try {
+          const row9 = ro9AfterT2d1
+            .prepare('SELECT models FROM combos WHERE id = ?')
+            .get('9r-t2d') as { models: string };
+          expect(row9.models).toBe(preApplyRawModels);
+          expect(
+            computeComboContentHash({
+              router: '9router',
+              name: '9Router-Dev',
+              models: row9.models,
+            })
+          ).toBe(plan.combos[0]!.preComboSha256);
+        } finally {
+          ro9AfterT2d1.close();
+        }
+
+        const diff9T2d1 = diffFenceTables(fence9BeforeT2d1, tableFenceDetail('9router'));
+        expect(diff9T2d1.verdict).toBe('PASS');
+        expect(diff9T2d1.unexpectedDiff).toBe(0);
+        const combosRow9T2d1 = diff9T2d1.rows.find((r) => r.table === 'combos');
+        expect(combosRow9T2d1?.status).toBe('SAME');
+        expect(combosRow9T2d1?.hashAfter).toBe(combosRow9T2d1?.hashBefore);
+
+        const histT2d1 = readApplyHistory(fx.stateDir);
+        expect(histT2d1.valid).toBe(true);
+        const r1ReceiptT2d1 = histT2d1.receipts.find(
+          (r) => r.target === 'router:9router/9Router-Dev' && r.operation === 'apply-plan'
+        );
+        expect(r1ReceiptT2d1).toBeDefined();
+        expect(r1ReceiptT2d1?.rolledBack).toBe(true);
+        expect(r1ReceiptT2d1?.success).toBe(false);
+        expect(r1ReceiptT2d1?.readBackVerified).toBe(false);
+        expect(fs.existsSync(path.join(fx.syncStateDir, 'last-sync.json'))).toBe(false);
+        expect(fs.existsSync(path.join(fx.syncStateDir, 'sync-last.json'))).toBe(false);
+        expect(fs.existsSync(path.join(fx.syncStateDir, 'last-applied.json'))).toBe(false);
+
+        // -------------------------------------------------------------------
+        // Subcase T2d-2: Router 1 commits -> Router 2 commits -> Router 2 fails post-write verify
+        // -------------------------------------------------------------------
+        fs.rmSync(fx.stateDir, { recursive: true, force: true });
+        fs.mkdirSync(fx.stateDir, { recursive: true });
+        seedBothRoutersClean();
+        const fence9BeforeT2d2 = tableFenceDetail('9router');
+        const fenceOmniBeforeT2d2 = tableFenceDetail('omniroute');
+
+        await expect(
+          runApplyPlanCommand({
+            filePath: fx.planFilePath,
+            expectedPlanHash: plan.planHash,
+            apply: true,
+            stateDir: fx.stateDir,
+            promptLine: makePromptFeeder(['chay']).promptLine,
+            afterRouterWriteBeforeVerifyHook: (router, dbPath) => {
+              if (router === 'omniroute') {
+                const corruptor = openRawBetterSqliteWrite(dbPath);
+                try {
+                  const row = corruptor
+                    .prepare('SELECT data FROM combos WHERE id = ?')
+                    .get('or-t2d') as { data: string };
+                  const parsed = JSON.parse(row.data) as {
+                    name: string;
+                    strategy: string;
+                    managed: boolean;
+                    models: Array<{ model: string; weight: number }>;
+                  };
+                  parsed.models[0] = {
+                    model: 'groq/corrupted-same-len',
+                    weight: parsed.models[0]!.weight,
+                  };
+                  corruptor
+                    .prepare('UPDATE combos SET data = ? WHERE id = ?')
+                    .run(JSON.stringify(parsed), 'or-t2d');
+                } finally {
+                  corruptor.close();
+                }
+              }
+            },
+          })
+        ).rejects.toThrow(/APPLY_PLAN_READ_BACK_FAILED/);
+
+        const ro9AfterT2d2 = openWalSafeReadOnlySqlite(fx.nineDbPath);
+        const roOmniAfterT2d2 = openWalSafeReadOnlySqlite(fx.omniDbPath);
+        try {
+          const post9 = ro9AfterT2d2
+            .prepare('SELECT models FROM combos WHERE id = ?')
+            .get('9r-t2d') as { models: string };
+          const postOmni = roOmniAfterT2d2
+            .prepare('SELECT data FROM combos WHERE id = ?')
+            .get('or-t2d') as { data: string };
+
+          expect(post9.models).toBe(preApplyRawModels);
+          expect(postOmni.data).toBe(preApplyRawData);
+          expect(
+            computeComboContentHash({
+              router: '9router',
+              name: '9Router-Dev',
+              models: post9.models,
+            })
+          ).toBe(plan.combos[0]!.preComboSha256);
+          expect(
+            computeComboContentHash({
+              router: 'omniroute',
+              name: 'OmniRoute-Dev',
+              models: postOmni.data,
+            })
+          ).toBe(plan.combos[1]!.preComboSha256);
+        } finally {
+          ro9AfterT2d2.close();
+          roOmniAfterT2d2.close();
+        }
+
+        const diff9T2d2 = diffFenceTables(fence9BeforeT2d2, tableFenceDetail('9router'));
+        const diffOmniT2d2 = diffFenceTables(fenceOmniBeforeT2d2, tableFenceDetail('omniroute'));
+        expect(diff9T2d2.verdict).toBe('PASS');
+        expect(diff9T2d2.unexpectedDiff).toBe(0);
+        expect(diff9T2d2.rows.find((r) => r.table === 'combos')?.status).toBe('SAME');
+        expect(diffOmniT2d2.verdict).toBe('PASS');
+        expect(diffOmniT2d2.unexpectedDiff).toBe(0);
+        expect(diffOmniT2d2.rows.find((r) => r.table === 'combos')?.status).toBe('SAME');
+
+        const histT2d2 = readApplyHistory(fx.stateDir);
+        expect(histT2d2.valid).toBe(true);
+        const applyPlanReceipts = histT2d2.receipts.filter((r) => r.operation === 'apply-plan');
+        expect(applyPlanReceipts).toHaveLength(2);
+        expect(applyPlanReceipts.every((r) => r.rolledBack === true && r.success === false)).toBe(
+          true
+        );
+        expect(fs.existsSync(path.join(fx.syncStateDir, 'last-sync.json'))).toBe(false);
+        expect(fs.existsSync(path.join(fx.syncStateDir, 'sync-last.json'))).toBe(false);
+        expect(fs.existsSync(path.join(fx.syncStateDir, 'last-applied.json'))).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -2202,6 +2468,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         ABS: 32,
         DUP: 10,
         'EOL-410': 72,
+        'NON-CHAT': 0,
       });
       assertZeroMutations(fx);
 
@@ -2527,6 +2794,713 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
           validateAndVerifyStaticPlan(JSON.stringify(testComboPlan), testComboPlan.planHash)
         ).toThrow(/EXCLUDED_TEST_COMBO/);
       }
+      assertZeroMutations(fx);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // T-NONCHAT-1..3: C94 §3.2 & §3.3 NON-CHAT Modality Evidence & Plan Provenance
+  // ---------------------------------------------------------------------------
+  describe('T-NONCHAT-1..3: strict NON-CHAT modality evidence, provenance hash-locking, and 781-step R5 gate', () => {
+    it('T-NONCHAT-1: validates NON-CHAT modality evidence, provenance hash-locking, and R5 exact integer gate', async () => {
+      const detectorEvidence: NonChatEvidence = {
+        modality: 'detector',
+        source: 'c94-dataai-modality-audit',
+        note: 'Synthetic video detector NIM endpoint; non-chat modality',
+      };
+      const speechEvidence: NonChatEvidence = {
+        modality: 'speech',
+        source: 'c94-dataai-modality-audit',
+        note: 'Audio/voice streaming or TTS endpoint; incompatible with chat completions',
+      };
+      const translationEvidence: NonChatEvidence = {
+        modality: 'translation',
+        source: 'c94-dataai-modality-audit',
+        note: 'Dedicated single-task machine translation specialist; out-of-scope for chat/agent combos',
+      };
+
+      const makeC94Combo = (params: {
+        router: '9router' | 'omniroute';
+        id: string;
+        name: string;
+        total: number;
+        pu: number;
+        paid: number;
+        abs: number;
+        dup: number;
+        eol: number;
+        nonChatItems: Array<{ modelId: string; evidence: NonChatEvidence }>;
+      }): { stepsBefore: string[]; combo: StaticPlanCombo } => {
+        const dropTotal =
+          params.pu +
+          params.paid +
+          params.abs +
+          params.dup +
+          params.eol +
+          params.nonChatItems.length;
+        const keepTotal = params.total - dropTotal;
+        const steps: string[] = [];
+        const removals: TestPlanRemovalItem[] = [];
+
+        for (let i = 0; i < keepTotal; i += 1) {
+          if (i < params.dup) {
+            steps.push(`groq/dup-c94-${i}`);
+          } else {
+            steps.push(`groq/keep-${params.id}-${i}`);
+          }
+        }
+
+        let idx = keepTotal;
+        for (let i = 0; i < params.pu; i += 1, idx += 1) {
+          const m = `openrouter/pu-${params.id}-${i}`;
+          steps.push(m);
+          removals.push({ indexBefore: idx, modelId: m, reason: 'PU' });
+        }
+        for (let i = 0; i < params.paid; i += 1, idx += 1) {
+          const m = `openai/paid-${params.id}-${i}`;
+          steps.push(m);
+          removals.push({ indexBefore: idx, modelId: m, reason: 'PAID' });
+        }
+        for (let i = 0; i < params.abs; i += 1, idx += 1) {
+          const m = `mistral/abs-${params.id}-${i}`;
+          steps.push(m);
+          removals.push({ indexBefore: idx, modelId: m, reason: 'ABS' });
+        }
+        for (let i = 0; i < params.dup; i += 1, idx += 1) {
+          const m = `groq/dup-c94-${i}`;
+          steps.push(m);
+          removals.push({ indexBefore: idx, modelId: m, reason: 'DUP' });
+        }
+        for (let i = 0; i < params.eol; i += 1, idx += 1) {
+          const m = `nvidia/eol-410-c94-${i}`;
+          steps.push(m);
+          removals.push({
+            indexBefore: idx,
+            modelId: m,
+            reason: 'EOL-410',
+            evidence: { httpStatus: 410, eolDate: '2026-11-24' },
+          });
+        }
+        for (const nc of params.nonChatItems) {
+          steps.push(nc.modelId);
+          removals.push({
+            indexBefore: idx,
+            modelId: nc.modelId,
+            reason: 'NON-CHAT',
+            evidence: nc.evidence,
+          });
+          idx += 1;
+        }
+
+        return {
+          stepsBefore: steps,
+          combo: buildPlanCombo({
+            router: params.router,
+            comboId: params.id,
+            comboName: params.name,
+            stepsBefore: steps,
+            removals,
+          }),
+        };
+      };
+
+      const omniNonChat7: Array<{ modelId: string; evidence: NonChatEvidence }> = [
+        { modelId: 'gemini/models/gemini-3.8-live', evidence: speechEvidence },
+        { modelId: 'gemini/models/gemini-3.8-live-extended-thinking', evidence: speechEvidence },
+        { modelId: 'groq/canopylabs/orpheus-arabic-saudi', evidence: speechEvidence },
+        { modelId: 'groq/canopylabs/orpheus-v1-english', evidence: speechEvidence },
+        { modelId: 'cohere/command-a-translate-08-2025', evidence: translationEvidence },
+        { modelId: 'nvidia/nvidia/ai-synthetic-video-detector', evidence: detectorEvidence },
+        { modelId: 'nvidia/nvidia/riva-translate-4b-instruct-v2', evidence: translationEvidence },
+      ];
+      const nineNonChat1: Array<{ modelId: string; evidence: NonChatEvidence }> = [
+        { modelId: 'cohere/command-a-translate-08-2025', evidence: translationEvidence },
+      ];
+
+      // Exact C94 topology: 962 -> 181 (-781: 525 PU + 126 PAID + 32 ABS + 10 DUP + 72 EOL-410 + 16 NON-CHAT)
+      const orDev = makeC94Combo({
+        router: 'omniroute',
+        id: 'or-dev-781',
+        name: 'OmniRoute-Dev',
+        total: 251,
+        pu: 106,
+        paid: 59,
+        abs: 8,
+        dup: 5,
+        eol: 20,
+        nonChatItems: omniNonChat7,
+      });
+      const orAg = makeC94Combo({
+        router: 'omniroute',
+        id: 'or-ag-781',
+        name: 'OmniRoute-Agent',
+        total: 251,
+        pu: 106,
+        paid: 59,
+        abs: 8,
+        dup: 5,
+        eol: 20,
+        nonChatItems: omniNonChat7,
+      });
+      const nrAg = makeC94Combo({
+        router: '9router',
+        id: '9r-ag-781',
+        name: '9Router-Agent',
+        total: 230,
+        pu: 156,
+        paid: 4,
+        abs: 8,
+        dup: 0,
+        eol: 16,
+        nonChatItems: nineNonChat1,
+      });
+      const nrDev = makeC94Combo({
+        router: '9router',
+        id: '9r-dev-781',
+        name: '9Router-Dev',
+        total: 230,
+        pu: 157,
+        paid: 4,
+        abs: 8,
+        dup: 0,
+        eol: 16,
+        nonChatItems: nineNonChat1,
+      });
+
+      const provenance: StaticPlanProvenance = {
+        generatedAt: '2026-12-06T19:15:00.000Z',
+        generatorCommand: 'node <C94_GEN>/build-plan.mjs',
+        expiryRule: 'invalidate-on-any-preComboSha256-drift',
+        baselineRefs: [
+          'v2b:79c6f4ac2da6b7cfb6bfaa54993af6b7f8489b4ab090243c00c8bf7bab6f9620',
+          'nvidia-eol-410:c93-s5-72-steps',
+          'non-chat:c94-dataai-s3.2',
+        ],
+      };
+
+      const plan781 = finalizeStaticPlan(
+        [orDev.combo, orAg.combo, nrAg.combo, nrDev.combo],
+        provenance
+      );
+      const rawPlan781Text = writePlanJson(fx.planFilePath, plan781);
+
+      const validated = validateAndVerifyStaticPlan(rawPlan781Text, plan781.planHash);
+      expect(validated.totalBefore).toBe(962);
+      expect(validated.totalAfter).toBe(181);
+      expect(validated.totalRemovals).toBe(781);
+      expect(validated.reasonCounts).toEqual({
+        PU: 525,
+        PAID: 126,
+        ABS: 32,
+        DUP: 10,
+        'EOL-410': 72,
+        'NON-CHAT': 16,
+      });
+
+      // Tampering NON-CHAT evidence.note without updating expectedPlanHash -> PLAN_HASH_MISMATCH
+      const tamperedNote = JSON.parse(rawPlan781Text) as Record<string, unknown>;
+      const combosArr = tamperedNote['combos'] as Array<{
+        removals: Array<Record<string, unknown>>;
+      }>;
+      for (const c of combosArr) {
+        for (const r of c.removals) {
+          if (r['modelId'] === 'nvidia/nvidia/ai-synthetic-video-detector') {
+            (r['evidence'] as Record<string, unknown>)['note'] =
+              'Tampered note without recomputing planHash';
+          }
+        }
+      }
+      expect(() =>
+        validateAndVerifyStaticPlan(JSON.stringify(tamperedNote), plan781.planHash)
+      ).toThrow(/PLAN_HASH_MISMATCH/);
+
+      // Tampering provenance.generatedAt without updating expectedPlanHash -> PLAN_HASH_MISMATCH
+      const tamperedProvenance = JSON.parse(rawPlan781Text) as Record<string, unknown>;
+      (tamperedProvenance['provenance'] as Record<string, unknown>)['generatedAt'] =
+        '2026-12-06T20:00:00.000Z';
+      expect(() =>
+        validateAndVerifyStaticPlan(JSON.stringify(tamperedProvenance), plan781.planHash)
+      ).toThrow(/PLAN_HASH_MISMATCH/);
+
+      // Seed both DBs with the 962-step topology and verify R5 exact integer gate for "781"
+      fs.rmSync(fx.nineDbPath, { force: true });
+      fs.rmSync(fx.omniDbPath, { force: true });
+      initNineRouterDb(fx.nineDbPath, [
+        { id: '9r-ag-781', name: '9Router-Agent', modelsJson: JSON.stringify(nrAg.stepsBefore) },
+        { id: '9r-dev-781', name: '9Router-Dev', modelsJson: JSON.stringify(nrDev.stepsBefore) },
+      ]);
+      initOmniRouteDb(fx.omniDbPath, [
+        {
+          id: 'or-dev-781',
+          name: 'OmniRoute-Dev',
+          dataJson: JSON.stringify({ name: 'OmniRoute-Dev', models: orDev.stepsBefore }),
+        },
+        {
+          id: 'or-ag-781',
+          name: 'OmniRoute-Agent',
+          dataJson: JSON.stringify({ name: 'OmniRoute-Agent', models: orAg.stepsBefore }),
+        },
+      ]);
+      refreshFixtureBaselineHashes(fx);
+
+      // R5 off-by-one rejections: "780" and "782" MUST exit 2 with 0 DB writes and 0 backups
+      for (const offByOne of ['780', '782']) {
+        process.exitCode = 0;
+        const feeder = makePromptFeeder([offByOne, 'chay']);
+        await runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan781.planHash,
+          apply: true,
+          stateDir: fx.stateDir,
+          promptLine: feeder.promptLine,
+        });
+        expect(process.exitCode).toBe(2);
+        expect(feeder.promptsSeen).toHaveLength(1);
+        assertZeroMutations(fx);
+      }
+
+      // Exact "781" + "chay" succeeds (962 -> 181: 46, 46, 45, 44)
+      process.exitCode = 0;
+      const okFeeder = makePromptFeeder(['781', 'chay']);
+      await runApplyPlanCommand({
+        filePath: fx.planFilePath,
+        expectedPlanHash: plan781.planHash,
+        apply: true,
+        stateDir: fx.stateDir,
+        promptLine: okFeeder.promptLine,
+      });
+      expect(process.exitCode).toBe(0);
+      expect(okFeeder.promptsSeen).toHaveLength(2);
+
+      const ro9 = openWalSafeReadOnlySqlite(fx.nineDbPath);
+      const roOr = openWalSafeReadOnlySqlite(fx.omniDbPath);
+      try {
+        const rOrDv = roOr.prepare('SELECT data FROM combos WHERE id = ?').get('or-dev-781') as {
+          data: string;
+        };
+        const rOrAg = roOr.prepare('SELECT data FROM combos WHERE id = ?').get('or-ag-781') as {
+          data: string;
+        };
+        const r9Ag = ro9.prepare('SELECT models FROM combos WHERE id = ?').get('9r-ag-781') as {
+          models: string;
+        };
+        const r9Dv = ro9.prepare('SELECT models FROM combos WHERE id = ?').get('9r-dev-781') as {
+          models: string;
+        };
+
+        expect(extractOrderedComboSteps(rOrDv.data)).toEqual(orDev.combo.stepsAfter);
+        expect(extractOrderedComboSteps(rOrDv.data)).toHaveLength(46);
+        expect(extractOrderedComboSteps(rOrAg.data)).toEqual(orAg.combo.stepsAfter);
+        expect(extractOrderedComboSteps(rOrAg.data)).toHaveLength(46);
+        expect(extractOrderedComboSteps(r9Ag.models)).toEqual(nrAg.combo.stepsAfter);
+        expect(extractOrderedComboSteps(r9Ag.models)).toHaveLength(45);
+        expect(extractOrderedComboSteps(r9Dv.models)).toEqual(nrDev.combo.stepsAfter);
+        expect(extractOrderedComboSteps(r9Dv.models)).toHaveLength(44);
+      } finally {
+        ro9.close();
+        roOr.close();
+      }
+    });
+
+    it('T-NONCHAT-2: rejects missing, empty, non-strict, cross-combo conflicting, or misplaced NON-CHAT evidence (NON_CHAT_EVIDENCE_INVALID, kills PRA-M19)', () => {
+      const steps = ['groq/a', 'groq/b', 'nvidia/nvidia/ai-synthetic-video-detector'];
+      const pre9 = computeComboContentHash({
+        router: '9router',
+        name: '9Router-Dev',
+        models: steps,
+      });
+      const post9 = computeComboContentHash({
+        router: '9router',
+        name: '9Router-Dev',
+        models: ['groq/a', 'groq/b'],
+      });
+
+      const invalidNonChatVariants: Array<Record<string, unknown>> = [
+        // (a) missing evidence
+        {
+          indexBefore: 2,
+          modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+          reason: 'NON-CHAT',
+        },
+        // (b) EOL-410 evidence shape instead of modality evidence
+        {
+          indexBefore: 2,
+          modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+          reason: 'NON-CHAT',
+          evidence: { httpStatus: 410, eolDate: '2026-11-15' },
+        },
+        // (c) invalid modality ('chat' or '')
+        {
+          indexBefore: 2,
+          modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+          reason: 'NON-CHAT',
+          evidence: { modality: 'chat', source: 'audit', note: 'invalid modality' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+          reason: 'NON-CHAT',
+          evidence: { modality: '', source: 'audit', note: 'empty modality' },
+        },
+        // (d) empty/whitespace source or note
+        {
+          indexBefore: 2,
+          modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+          reason: 'NON-CHAT',
+          evidence: { modality: 'detector', source: '', note: 'valid note' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+          reason: 'NON-CHAT',
+          evidence: { modality: 'detector', source: '   ', note: 'valid note' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+          reason: 'NON-CHAT',
+          evidence: { modality: 'detector', source: 'audit', note: '' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+          reason: 'NON-CHAT',
+          evidence: { modality: 'detector', source: 'audit', note: '   ' },
+        },
+        // (e) extra key inside evidence or on NON-CHAT item
+        {
+          indexBefore: 2,
+          modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+          reason: 'NON-CHAT',
+          evidence: {
+            modality: 'detector',
+            source: 'audit',
+            note: 'valid note',
+            unexpectedKey: true,
+          },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+          reason: 'NON-CHAT',
+          evidence: { modality: 'detector', source: 'audit', note: 'valid note' },
+          extraField: 'forbidden',
+        },
+      ];
+
+      for (const badRemoval of invalidNonChatVariants) {
+        const body = {
+          schemaVersion: 1,
+          combos: [
+            {
+              router: '9router',
+              comboId: '9r-nc-bad',
+              comboName: '9Router-Dev',
+              preComboSha256: pre9,
+              postComboSha256: post9,
+              stepsBefore: steps,
+              stepsAfter: ['groq/a', 'groq/b'],
+              removals: [badRemoval],
+            },
+          ],
+        };
+        const h = sha256Hex(canonicalJsonStringify(body));
+        expect(() =>
+          validateAndVerifyStaticPlan(JSON.stringify({ ...body, planHash: h }), h)
+        ).toThrow(/NON_CHAT_EVIDENCE_INVALID/);
+      }
+
+      // (f) Conflicting modality / source / note for the same modelId across two combos
+      const conflictPairs: Array<[NonChatEvidence, NonChatEvidence]> = [
+        [
+          { modality: 'detector', source: 's1', note: 'n1' },
+          { modality: 'video', source: 's1', note: 'n1' },
+        ],
+        [
+          { modality: 'detector', source: 's1', note: 'n1' },
+          { modality: 'detector', source: 's2', note: 'n1' },
+        ],
+        [
+          { modality: 'detector', source: 's1', note: 'n1' },
+          { modality: 'detector', source: 's1', note: 'n2' },
+        ],
+      ];
+
+      for (const [ev1, ev2] of conflictPairs) {
+        const conflictingPlan = finalizeStaticPlan([
+          buildPlanCombo({
+            router: '9router',
+            comboId: '9r-c1',
+            comboName: '9Router-Dev',
+            stepsBefore: steps,
+            removals: [
+              {
+                indexBefore: 2,
+                modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+                reason: 'NON-CHAT',
+                evidence: ev1,
+              },
+            ],
+          }),
+          buildPlanCombo({
+            router: 'omniroute',
+            comboId: 'or-c2',
+            comboName: 'OmniRoute-Dev',
+            stepsBefore: steps,
+            removals: [
+              {
+                indexBefore: 2,
+                modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+                reason: 'NON-CHAT',
+                evidence: ev2,
+              },
+            ],
+          }),
+        ]);
+        expect(() =>
+          validateAndVerifyStaticPlan(JSON.stringify(conflictingPlan), conflictingPlan.planHash)
+        ).toThrow(/NON_CHAT_EVIDENCE_INVALID/);
+      }
+
+      // (g) Same modelId marked EOL-410 in combo 1 and NON-CHAT in combo 2 (and vice versa)
+      const crossReasonPlanA = finalizeStaticPlan([
+        buildPlanCombo({
+          router: '9router',
+          comboId: '9r-eol-nc',
+          comboName: '9Router-Dev',
+          stepsBefore: steps,
+          removals: [
+            {
+              indexBefore: 2,
+              modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+              reason: 'EOL-410',
+              evidence: { httpStatus: 410, eolDate: '2026-11-24' },
+            },
+          ],
+        }),
+        buildPlanCombo({
+          router: 'omniroute',
+          comboId: 'or-eol-nc',
+          comboName: 'OmniRoute-Dev',
+          stepsBefore: steps,
+          removals: [
+            {
+              indexBefore: 2,
+              modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+              reason: 'NON-CHAT',
+              evidence: { modality: 'detector', source: 's1', note: 'n1' },
+            },
+          ],
+        }),
+      ]);
+      expect(() =>
+        validateAndVerifyStaticPlan(JSON.stringify(crossReasonPlanA), crossReasonPlanA.planHash)
+      ).toThrow(/NON_CHAT_EVIDENCE_INVALID/);
+
+      const crossReasonPlanB = finalizeStaticPlan([
+        buildPlanCombo({
+          router: '9router',
+          comboId: '9r-nc-eol',
+          comboName: '9Router-Dev',
+          stepsBefore: steps,
+          removals: [
+            {
+              indexBefore: 2,
+              modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+              reason: 'NON-CHAT',
+              evidence: { modality: 'detector', source: 's1', note: 'n1' },
+            },
+          ],
+        }),
+        buildPlanCombo({
+          router: 'omniroute',
+          comboId: 'or-nc-eol',
+          comboName: 'OmniRoute-Dev',
+          stepsBefore: steps,
+          removals: [
+            {
+              indexBefore: 2,
+              modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+              reason: 'EOL-410',
+              evidence: { httpStatus: 410, eolDate: '2026-11-24' },
+            },
+          ],
+        }),
+      ]);
+      expect(() =>
+        validateAndVerifyStaticPlan(JSON.stringify(crossReasonPlanB), crossReasonPlanB.planHash)
+      ).toThrow(/NON_CHAT_EVIDENCE_INVALID/);
+
+      // Attaching NON-CHAT evidence to PU, PAID, ABS, or DUP -> STATIC_PLAN_SCHEMA_INVALID
+      for (const nonEvidenceReason of ['PU', 'PAID', 'ABS', 'DUP']) {
+        const body = {
+          schemaVersion: 1,
+          combos: [
+            {
+              router: '9router',
+              comboId: '9r-misplaced',
+              comboName: '9Router-Dev',
+              preComboSha256: pre9,
+              postComboSha256: post9,
+              stepsBefore: steps,
+              stepsAfter: ['groq/a', 'groq/b'],
+              removals: [
+                {
+                  indexBefore: 2,
+                  modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+                  reason: nonEvidenceReason,
+                  evidence: { modality: 'detector', source: 's', note: 'n' },
+                },
+              ],
+            },
+          ],
+        };
+        const h = sha256Hex(canonicalJsonStringify(body));
+        expect(() =>
+          validateAndVerifyStaticPlan(JSON.stringify({ ...body, planHash: h }), h)
+        ).toThrow(/STATIC_PLAN_SCHEMA_INVALID/);
+      }
+
+      assertZeroMutations(fx);
+    });
+
+    it('T-NONCHAT-3: renders NON-CHAT as a separate column/key in preview text and --json alongside provenance without mutating DBs (kills PRA-M19)', async () => {
+      const omniSteps = [
+        'groq/keep-chat-1',
+        'groq/keep-chat-2',
+        'openrouter/drop-pu',
+        'openai/drop-paid',
+        'mistral/drop-abs',
+        'groq/keep-chat-1',
+        'nvidia/drop-eol-410',
+        'nvidia/nvidia/ai-synthetic-video-detector',
+        'groq/canopylabs/orpheus-v1-english',
+      ];
+      initOmniRouteDb(fx.omniDbPath, [
+        {
+          id: 'or-preview-nc',
+          name: 'OmniRoute-Dev',
+          dataJson: JSON.stringify({ name: 'OmniRoute-Dev', models: omniSteps }),
+        },
+      ]);
+      refreshFixtureBaselineHashes(fx);
+
+      const provenance: StaticPlanProvenance = {
+        generatedAt: '2026-12-06T19:28:00.000Z',
+        generatorCommand: 'node c94-handoffs/generate-c94-static-plan.mjs --mode c94-781',
+        expiryRule: 'invalidate-on-any-preComboSha256-drift',
+        baselineRefs: ['c94-preview-fixture'],
+      };
+
+      const plan = finalizeStaticPlan(
+        [
+          buildPlanCombo({
+            router: 'omniroute',
+            comboId: 'or-preview-nc',
+            comboName: 'OmniRoute-Dev',
+            stepsBefore: omniSteps,
+            removals: [
+              { indexBefore: 2, modelId: 'openrouter/drop-pu', reason: 'PU' },
+              { indexBefore: 3, modelId: 'openai/drop-paid', reason: 'PAID' },
+              { indexBefore: 4, modelId: 'mistral/drop-abs', reason: 'ABS' },
+              { indexBefore: 5, modelId: 'groq/keep-chat-1', reason: 'DUP' },
+              {
+                indexBefore: 6,
+                modelId: 'nvidia/drop-eol-410',
+                reason: 'EOL-410',
+                evidence: { httpStatus: 410, eolDate: '2026-11-24' },
+              },
+              {
+                indexBefore: 7,
+                modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+                reason: 'NON-CHAT',
+                evidence: {
+                  modality: 'detector',
+                  source: 'c94-dataai-modality-audit',
+                  note: 'Synthetic video detector NIM endpoint',
+                },
+              },
+              {
+                indexBefore: 8,
+                modelId: 'groq/canopylabs/orpheus-v1-english',
+                reason: 'NON-CHAT',
+                evidence: {
+                  modality: 'speech',
+                  source: 'c94-dataai-modality-audit',
+                  note: 'Audio-only TTS endpoint',
+                },
+              },
+            ],
+          }),
+        ],
+        provenance
+      );
+      writePlanJson(fx.planFilePath, plan);
+
+      const textLines: string[] = [];
+      const textSpy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => {
+        textLines.push(a.map(String).join(' '));
+      });
+      try {
+        await runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan.planHash,
+          apply: false,
+          stateDir: fx.stateDir,
+        });
+      } finally {
+        textSpy.mockRestore();
+      }
+      const textOut = textLines.join('\n');
+      expect(textOut).toContain('Plan Provenance:');
+      expect(textOut).toContain('expiryRule=invalidate-on-any-preComboSha256-drift');
+      expect(textOut).toContain('Reason Breakdown (EOL-410 & NON-CHAT separated):');
+      expect(textOut).toContain('PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | TOTAL');
+      expect(textOut).toContain('1 | 1 | 1 | 1 | 1 | 2 | 7');
+      expect(textOut).toContain(
+        'router/comboName | before -> after | removed | shrinkPct (%) | PU | PAID | ABS | DUP | EOL-410 | NON-CHAT'
+      );
+
+      const jsonLines: string[] = [];
+      const jsonSpy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => {
+        jsonLines.push(a.map(String).join(' '));
+      });
+      try {
+        await runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan.planHash,
+          apply: false,
+          json: true,
+          stateDir: fx.stateDir,
+        });
+      } finally {
+        jsonSpy.mockRestore();
+      }
+      const parsedJson = JSON.parse(jsonLines.join('\n')) as {
+        totalRemovals: number;
+        provenance?: StaticPlanProvenance;
+        reasonCounts: Record<string, number>;
+        combos: Array<{ reasonCounts: Record<string, number> }>;
+      };
+      expect(parsedJson.totalRemovals).toBe(7);
+      expect(parsedJson.provenance).toEqual(provenance);
+      expect(parsedJson.reasonCounts).toEqual({
+        PU: 1,
+        PAID: 1,
+        ABS: 1,
+        DUP: 1,
+        'EOL-410': 1,
+        'NON-CHAT': 2,
+      });
+      expect(parsedJson.combos[0]?.reasonCounts).toEqual({
+        PU: 1,
+        PAID: 1,
+        ABS: 1,
+        DUP: 1,
+        'EOL-410': 1,
+        'NON-CHAT': 2,
+      });
+
       assertZeroMutations(fx);
     });
   });

@@ -137,6 +137,27 @@ export const StaticPlanFileSchema = z
   .strict();
 
 export type Eol410Evidence = z.infer<typeof Eol410EvidenceSchema>;
+export type NonChatModality =
+  | 'embedding'
+  | 'rerank'
+  | 'safety'
+  | 'detector'
+  | 'speech'
+  | 'translation'
+  | 'image'
+  | 'video'
+  | 'other-non-chat';
+export interface NonChatEvidence {
+  modality: NonChatModality;
+  source: string;
+  note: string;
+}
+export interface StaticPlanProvenance {
+  generatedAt: string;
+  generatorCommand: string;
+  expiryRule: 'invalidate-on-any-preComboSha256-drift';
+  baselineRefs?: string[] | undefined;
+}
 export type StaticPlanRemovalItem = z.infer<typeof StaticPlanRemovalItemSchema>;
 export type StaticPlanCombo = z.infer<typeof StaticPlanComboSchema>;
 export type StaticPlanFile = z.infer<typeof StaticPlanFileSchema>;
