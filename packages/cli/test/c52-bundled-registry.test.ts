@@ -43,6 +43,8 @@ describe('C52-R1: bundled runtime registry', () => {
   it('accepts a CLI tarball that carries every bundled registry file', () => {
     const entries = [
       'package/package.json',
+      'package/LICENSE',
+      'package/README.md',
       'package/dist/index.js',
       ...BUNDLED_REGISTRY_FILES.map((name) => `package/dist/registry/${name}`),
     ];

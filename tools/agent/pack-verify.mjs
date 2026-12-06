@@ -93,8 +93,10 @@ export function auditTarballEntries(pkgName, fileEntries) {
     return raw.replace(/\\/g, '/').trim();
   });
 
-  if (!normalizedEntries.includes('package/package.json')) {
-    violations.push(`${pkgName}: missing required entry package/package.json`);
+  for (const requiredEntry of ['package/package.json', 'package/LICENSE', 'package/README.md']) {
+    if (!normalizedEntries.includes(requiredEntry)) {
+      violations.push(`${pkgName}: missing required entry ${requiredEntry}`);
+    }
   }
 
   for (const entry of normalizedEntries) {

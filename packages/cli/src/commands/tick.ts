@@ -120,15 +120,50 @@ import { providerHasSingleModelGet } from '../verify/gateways.js';
 import { AGENT_APP_ADAPTERS } from '../apps/inspect.js';
 
 export const MAX_TICK_LOG_BYTES = 5 * 1024 * 1024; // 5 MiB per active tick.log
+export const MAX_TICK_LOG_ARCHIVES = 5; // tick.log.1 .. tick.log.5 (~25 MiB archive cap, >80h coverage)
 
 export function rotateTickLogIfNeeded(
   tickLogPath: string,
-  maxBytes: number = MAX_TICK_LOG_BYTES
+  maxBytes: number = MAX_TICK_LOG_BYTES,
+  maxArchives: number = MAX_TICK_LOG_ARCHIVES
 ): boolean {
   try {
     if (!fs.existsSync(tickLogPath)) return false;
     const stat = fs.statSync(tickLogPath);
     if (stat.size < maxBytes) return false;
+    const archiveCap = Math.max(1, Math.floor(maxArchives));
+
+    const moveArchive = (src: string, dst: string): void => {
+      try {
+        if (fs.existsSync(dst)) fs.unlinkSync(dst);
+        fs.renameSync(src, dst);
+      } catch {
+        fs.copyFileSync(src, dst);
+        try {
+          fs.unlinkSync(src);
+        } catch {
+          fs.truncateSync(src, 0);
+        }
+      }
+    };
+
+    const oldestArchive = `${tickLogPath}.${archiveCap}`;
+    if (fs.existsSync(oldestArchive)) {
+      try {
+        fs.unlinkSync(oldestArchive);
+      } catch {
+        // best-effort before shifting
+      }
+    }
+
+    for (let idx = archiveCap - 1; idx >= 1; idx -= 1) {
+      const older = `${tickLogPath}.${idx}`;
+      const next = `${tickLogPath}.${idx + 1}`;
+      if (fs.existsSync(older)) {
+        moveArchive(older, next);
+      }
+    }
+
     const rotatedPath = `${tickLogPath}.1`;
     try {
       if (fs.existsSync(rotatedPath)) fs.unlinkSync(rotatedPath);

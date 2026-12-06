@@ -37,6 +37,7 @@ import {
   liveRouterDirs,
   locateRouterDb,
   openBetterSqlite3,
+  readApplyHistory,
   revokeLiveWriteToken,
   type SqliteDriver,
 } from '@routersync/core';
@@ -181,13 +182,318 @@ function stamp(now: Date = new Date()): string {
   return now.toISOString().replace(/[:.]/g, '-');
 }
 
+export const DEFAULT_MAX_BACKUPS_PER_ROUTER = 5;
+export const ZERO_BYTE_ORPHAN_MIN_AGE_MS = 60 * 60 * 1000; // 60 minutes
+export const WAL_SHM_ORPHAN_MIN_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+export interface PruneRouterBackupsOptions {
+  backupsDir: string;
+  routerPrefix: string;
+  maxKeepPerRouter?: number | undefined;
+  stateDir?: string | undefined;
+  newlyCreatedBackup?: RouterBackup | undefined;
+  nowMs?: number | undefined;
+}
+
+export interface PruneRouterBackupsResult {
+  kept: string[];
+  pruned: string[];
+  pinned: string[];
+  prunedSidecars: string[];
+  skippedReason?: string | undefined;
+}
+
+function normalizePathForPinComparison(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function normalizeBaseForPinComparison(name: string): string {
+  return process.platform === 'win32' ? name.toLowerCase() : name;
+}
+
+function collectPinnedBackupRefs(explicitStateDir?: string | undefined): {
+  fullPaths: Set<string>;
+  basenames: Set<string>;
+} {
+  const fullPaths = new Set<string>();
+  const basenames = new Set<string>();
+  const resolvedState = path.resolve(
+    explicitStateDir ?? process.env['ROUTERSYNC_STATE_DIR'] ?? path.join(os.homedir(), '.routersync')
+  );
+
+  const addRef = (rawRef: unknown): void => {
+    if (typeof rawRef !== 'string') return;
+    const trimmed = rawRef.trim();
+    if (!trimmed) return;
+    basenames.add(normalizeBaseForPinComparison(path.basename(trimmed)));
+    if (path.isAbsolute(trimmed) || trimmed.includes('/') || trimmed.includes('\\')) {
+      fullPaths.add(normalizePathForPinComparison(trimmed));
+    }
+  };
+
+  try {
+    const parsed = readApplyHistory(resolvedState);
+    for (const r of parsed.receipts) {
+      addRef(r.snapshotOrBackupRef);
+    }
+  } catch {
+    // Fall back to raw JSON scan below as well
+  }
+
+  // Fail-safe raw JSON inspection so even unverified/legacy receipt entries keep their backups pinned
+  try {
+    const historyFile = path.join(resolvedState, 'apply-history.json');
+    if (fs.existsSync(historyFile)) {
+      const rawJson = JSON.parse(fs.readFileSync(historyFile, 'utf8')) as {
+        receipts?: Array<{ snapshotOrBackupRef?: unknown }>;
+      };
+      if (Array.isArray(rawJson?.receipts)) {
+        for (const item of rawJson.receipts) {
+          addRef(item?.snapshotOrBackupRef);
+        }
+      }
+    }
+  } catch {
+    // ignore unreadable JSON
+  }
+
+  return { fullPaths, basenames };
+}
+
+function verifySqliteBackupIntegrityReadOnly(filePath: string): boolean {
+  let check: SqliteDriver | undefined;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size <= 0) return false;
+    check = openBetterSqlite3(filePath, { readOnly: true });
+    const row = check.prepare('PRAGMA integrity_check').get();
+    const integrity =
+      row && typeof row === 'object' ? String(Object.values(row)[0]) : String(row);
+    return integrity === 'ok';
+  } catch {
+    return false;
+  } finally {
+    try {
+      check?.close();
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
+/**
+ * Fail-safe per-router SQLite backup retention (`K = 5` verified `PRAGMA integrity_check = ok`
+ * backups per router prefix, minimum floor `>= 2`):
+ *  - Gate 1 (Verify-Before-Prune): aborts with 0 deletions if `newlyCreatedBackup` is invalid/empty.
+ *  - Gate 2 (Receipt Pinning): NEVER deletes any backup referenced by `snapshotOrBackupRef` in `apply-history.json`.
+ *  - Gate 3 (Orphan & Zero-Byte Hygiene): removes unpinned `0`-byte `.sqlite` files older than 60m
+ *    and orphan `.sqlite-wal` / `.sqlite-shm` sidecars older than 24h without touching other routers' backups.
+ */
+export function pruneRouterBackupsSafely(
+  options: PruneRouterBackupsOptions
+): PruneRouterBackupsResult {
+  const {
+    backupsDir: targetDir,
+    routerPrefix,
+    newlyCreatedBackup,
+    stateDir,
+    nowMs = Date.now(),
+  } = options;
+  const keepLimit = Math.max(2, Math.floor(options.maxKeepPerRouter ?? DEFAULT_MAX_BACKUPS_PER_ROUTER));
+
+  if (newlyCreatedBackup) {
+    if (
+      newlyCreatedBackup.integrity !== 'ok' ||
+      newlyCreatedBackup.bytes <= 0 ||
+      !fs.existsSync(newlyCreatedBackup.path)
+    ) {
+      return {
+        kept: [],
+        pruned: [],
+        pinned: [],
+        prunedSidecars: [],
+        skippedReason: 'new-backup-unverified',
+      };
+    }
+  }
+
+  if (!fs.existsSync(targetDir)) {
+    return { kept: [], pruned: [], pinned: [], prunedSidecars: [] };
+  }
+
+  const pinSet = collectPinnedBackupRefs(stateDir);
+  const isPinnedFile = (absFile: string): boolean => {
+    const normFull = normalizePathForPinComparison(absFile);
+    const normBase = normalizeBaseForPinComparison(path.basename(absFile));
+    return pinSet.fullPaths.has(normFull) || pinSet.basenames.has(normBase);
+  };
+
+  const prefixTag = `${routerPrefix}-`;
+  const dirEntries = fs.readdirSync(targetDir, { withFileTypes: true });
+
+  interface CandidateEntry {
+    name: string;
+    absPath: string;
+    size: number;
+    mtimeMs: number;
+    pinned: boolean;
+    isNewestJustCreated: boolean;
+  }
+
+  const newAbsNorm = newlyCreatedBackup
+    ? normalizePathForPinComparison(newlyCreatedBackup.path)
+    : null;
+
+  const candidates: CandidateEntry[] = [];
+  for (const d of dirEntries) {
+    if (!d.isFile()) continue;
+    if (!d.name.startsWith(prefixTag) || !d.name.endsWith('.sqlite')) continue;
+    const absPath = path.join(targetDir, d.name);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(absPath);
+    } catch {
+      continue;
+    }
+    candidates.push({
+      name: d.name,
+      absPath,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      pinned: isPinnedFile(absPath),
+      isNewestJustCreated:
+        newAbsNorm !== null && normalizePathForPinComparison(absPath) === newAbsNorm,
+    });
+  }
+
+  // Sort newest-first: newly created backup first, then descending filename timestamp / mtimeMs
+  candidates.sort((a, b) => {
+    if (a.isNewestJustCreated !== b.isNewestJustCreated) {
+      return a.isNewestJustCreated ? -1 : 1;
+    }
+    const nameCmp = b.name.localeCompare(a.name);
+    if (nameCmp !== 0) return nameCmp;
+    return b.mtimeMs - a.mtimeMs;
+  });
+
+  const kept: string[] = [];
+  const pruned: string[] = [];
+  const pinned: string[] = [];
+  const prunedSidecars: string[] = [];
+
+  const removeBackupAndSidecars = (sqliteAbsPath: string): boolean => {
+    try {
+      fs.unlinkSync(sqliteAbsPath);
+    } catch {
+      return false;
+    }
+    for (const suffix of ['-wal', '-shm']) {
+      const sidecar = `${sqliteAbsPath}${suffix}`;
+      if (fs.existsSync(sidecar)) {
+        try {
+          fs.unlinkSync(sidecar);
+          prunedSidecars.push(sidecar);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return true;
+  };
+
+  let validKeptCount = 0;
+  for (const cand of candidates) {
+    if (cand.pinned) {
+      pinned.push(cand.absPath);
+      kept.push(cand.absPath);
+      if (
+        cand.size > 0 &&
+        (cand.isNewestJustCreated || verifySqliteBackupIntegrityReadOnly(cand.absPath))
+      ) {
+        validKeptCount += 1;
+      }
+      continue;
+    }
+
+    if (cand.size === 0) {
+      if (nowMs - cand.mtimeMs >= ZERO_BYTE_ORPHAN_MIN_AGE_MS) {
+        if (removeBackupAndSidecars(cand.absPath)) {
+          pruned.push(cand.absPath);
+        }
+      } else {
+        kept.push(cand.absPath);
+      }
+      continue;
+    }
+
+    const isValid =
+      cand.isNewestJustCreated || verifySqliteBackupIntegrityReadOnly(cand.absPath);
+
+    if (!isValid) {
+      // Corrupted backup never counts toward K=5 valid quota to evict healthy older backups;
+      // keep it untouched unless we already have >= 2 healthy backups and it is stale (>60m).
+      if (validKeptCount >= 2 && nowMs - cand.mtimeMs >= ZERO_BYTE_ORPHAN_MIN_AGE_MS) {
+        if (removeBackupAndSidecars(cand.absPath)) {
+          pruned.push(cand.absPath);
+        }
+      } else {
+        kept.push(cand.absPath);
+      }
+      continue;
+    }
+
+    if (validKeptCount < keepLimit) {
+      validKeptCount += 1;
+      kept.push(cand.absPath);
+      continue;
+    }
+
+    // Beyond K=5 verified backups and not pinned -> safe to prune
+    if (removeBackupAndSidecars(cand.absPath)) {
+      pruned.push(cand.absPath);
+    } else {
+      kept.push(cand.absPath);
+    }
+  }
+
+  // Gate 3: Clean stale `.sqlite-wal` / `.sqlite-shm` sidecars (> 24h old) for this router prefix
+  for (const d of fs.readdirSync(targetDir, { withFileTypes: true })) {
+    if (!d.isFile()) continue;
+    if (!d.name.startsWith(prefixTag)) continue;
+    if (!d.name.endsWith('.sqlite-wal') && !d.name.endsWith('.sqlite-shm')) continue;
+    const sidecarPath = path.join(targetDir, d.name);
+    const baseSqliteName = d.name.replace(/-(?:wal|shm)$/, '');
+    const baseSqlitePath = path.join(targetDir, baseSqliteName);
+    if (isPinnedFile(baseSqlitePath)) continue;
+    try {
+      const st = fs.statSync(sidecarPath);
+      if (nowMs - st.mtimeMs >= WAL_SHM_ORPHAN_MIN_AGE_MS) {
+        fs.unlinkSync(sidecarPath);
+        prunedSidecars.push(sidecarPath);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return { kept, pruned, pinned, prunedSidecars };
+}
+
 export function backupSqliteDbAtPath(
   sourcePath: string,
   targetDir: string,
-  prefix: string
+  prefix: string,
+  options?: { stateDir?: string | undefined; maxKeepPerRouter?: number | undefined }
 ): RouterBackup {
   fs.mkdirSync(targetDir, { recursive: true });
-  const dest = path.join(targetDir, `${prefix}-${stamp()}.sqlite`);
+  const baseStem = `${prefix}-${stamp()}`;
+  let dest = path.join(targetDir, `${baseStem}.sqlite`);
+  let seq = 1;
+  while (fs.existsSync(dest)) {
+    dest = path.join(targetDir, `${baseStem}-${String(seq).padStart(2, '0')}.sqlite`);
+    seq += 1;
+  }
 
   const db = openBetterSqlite3(sourcePath, { readOnly: true, busyTimeoutMs: 5000 });
   try {
@@ -205,7 +511,17 @@ export function backupSqliteDbAtPath(
     check.close();
   }
 
-  return { path: dest, integrity, bytes: fs.statSync(dest).size };
+  const backup: RouterBackup = { path: dest, integrity, bytes: fs.statSync(dest).size };
+  if (backup.integrity === 'ok' && backup.bytes > 0) {
+    pruneRouterBackupsSafely({
+      backupsDir: targetDir,
+      routerPrefix: prefix,
+      maxKeepPerRouter: options?.maxKeepPerRouter,
+      stateDir: options?.stateDir,
+      newlyCreatedBackup: backup,
+    });
+  }
+  return backup;
 }
 
 /** Online SQLite backup + integrity check, outside the router directory. */
@@ -996,7 +1312,9 @@ export async function runOmniRouteNameBackfill(
   );
   const effectiveBackupsDir = path.resolve(options.backupsDir ?? backupsDir());
 
-  const backup = backupSqliteDbAtPath(dbPath, effectiveBackupsDir, 'omniroute');
+  const backup = backupSqliteDbAtPath(dbPath, effectiveBackupsDir, 'omniroute', {
+    stateDir: effectiveStateDir,
+  });
   if (backup.integrity !== 'ok') {
     throw new Error(`Refusing OmniRoute backfill: backup integrity_check returned '${backup.integrity}'.`);
   }

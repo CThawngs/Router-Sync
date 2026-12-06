@@ -1,7 +1,7 @@
 {
   "name": "@routersync/mcp-server",
   "version": "1.0.0",
-  "description": "Read-only MCP server for RouterSync inspection and querying",
+  "description": "MCP server for RouterSync diagnostics, zero-token verification, official-domain research, and ApprovalToken-gated plan execution (29 tools)",
   "license": "MIT",
   "author": "CThawngs",
   "repository": {
@@ -18,7 +18,9 @@
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "!dist/**/*.map"
+    "!dist/**/*.map",
+    "LICENSE",
+    "README.md"
   ],
   "bin": {
     "routersync-mcp": "./dist/index.js"

@@ -34,8 +34,8 @@ When forced off, `lowResourceReason` is `null`.
 
 ## CLI watchdog
 
-Every CLI command exits with code **124** after **120 s**, except `daemon` (long-running by design).
-This prevents a hung provider request from blocking an agent indefinitely.
+Every short CLI command exits with code **124** after **240 s** (`ROUTERSYNC_WATCHDOG_MS`, default `240000`), except `daemon`, `mcp`, `combos probe`, and `router watch` (long-running by design).
+This prevents a hung provider request from blocking an agent indefinitely while giving multi-provider `tick` cycles sufficient headroom on low-RAM hosts.
 
 ## Verify deadline
 
@@ -116,6 +116,7 @@ therefore network/I/O variance, not module-import cold start.
 | Variable | Values | Effect |
 |---|---|---|
 | `ROUTERSYNC_LOW_RESOURCE` | `1` / `0` | Override auto-detection |
+| `ROUTERSYNC_WATCHDOG_MS` | milliseconds (`0` disables) | Override short-command watchdog timeout (default `240000`) |
 | `ROUTERSYNC_PERF` | `1` | Print peak RSS (`maxRssMB`) and CPU on exit |
 | `RS_TEST_WORKERS` | number | Override vitest fork count (default 2 on dev machines) |
 
