@@ -1,29 +1,45 @@
 # Third-Party Notices
 
-RouterSync is distributed under the MIT licence. It depends on the packages
-listed below, which keep their own licences.
+RouterSync is distributed under the [MIT License](LICENSE). It depends on the
+third-party open-source packages listed below, each of which retains its own
+copyright notice and license terms.
 
-The table was produced with `pnpm licenses list --prod --json` over the root
-package and every workspace package, then grouped by licence.
+The production dependency inventory below was generated and verified with
+`pnpm licenses list --prod --json` across the root workspace and all nine
+`@routersync/*` workspace packages (`adapter-9router`, `adapter-omniroute`,
+`adapter-sdk`, `cli`, `core`, `daemon`, `mcp-server`, `sources`, and `ui`).
 
-## Summary
+## Summary (Production Dependencies)
 
-| giấy phép | số gói |
-|---|---|
+| License | Package Count |
+|---|---:|
 | MIT | 89 |
 | ISC | 8 |
 | OFL-1.1 | 2 |
 | BSD-3-Clause | 2 |
 | BSD-2-Clause | 1 |
 
-Total: **102** production packages, **5** distinct licences.
+Total: **102** production packages across **5** permissive/open-font licenses.
 
-**No GPL, AGPL, LGPL or unknown-licence package is in the production
-dependency tree.** The two OFL-1.1 entries are the web-interface fonts
-(`@fontsource/jetbrains-mono`, `@fontsource/plus-jakarta-sans`), which are
-bundled into the user interface build.
+**Zero Copyleft or Commercial-Restriction Conflicts:** No `GPL`, `AGPL`, `LGPL`,
+`SSPL`, `CPAL`, `Commons Clause`, or unknown-license package exists anywhere in
+the production or development dependency tree.
 
-## Details
+### Font License Notice (`OFL-1.1`)
+
+The two `OFL-1.1` (SIL Open Font License 1.1) packages —
+`@fontsource/jetbrains-mono` (`5.3.0`) and `@fontsource/plus-jakarta-sans`
+(`5.3.0`) — are self-hosted web-interface fonts bundled into the private local
+dashboard build (`@routersync/ui`, `"private": true`) so the local UI makes zero
+external requests to third-party font CDNs. Under the SIL Open Font License 1.1:
+- Bundling and redistributing the unmodified font files alongside the RouterSync
+  software is expressly permitted.
+- The font files themselves may not be sold **by themselves** (standalone), and
+  any modified derivative font files must not use the Reserved Font Names
+  (`JetBrains Mono`, `Plus Jakarta Sans`) without permission of their respective
+  copyright holders.
+
+## Production Package Inventory
 
 ### MIT (89 packages)
 
@@ -64,15 +80,30 @@ bundled into the user interface build.
 
 `json-schema-typed`
 
-## Dev-only dependencies
+## Development-Only Dependencies (Not Shipped in Published Tarballs)
 
-The test and build tooling is not shipped with the published packages. It is
-licensed under permissive terms as well (Apache-2.0, BSD-2-Clause,
-BSD-3-Clause, ISC, MIT and CC0-1.0); run `pnpm licenses list` for the full
-list including development dependencies.
+Test, type-checking, and build tooling (`251` total packages across production +
+development) is excluded from published `@routersync/*` npm tarballs and is
+licensed exclusively under MIT-compatible permissive licenses:
+- `MIT` (220 total), `ISC` (14 total), `Apache-2.0` (6: `aria-query`,
+  `baseline-browser-mapping`, `expect-type`, `playwright-core`, `typescript`,
+  `xml-name-validator`), `BSD-3-Clause` (4 total), `BSD-2-Clause` (3 total),
+  `OFL-1.1` (2 total), `MIT-0` (1: `@csstools/color-helpers`), and `CC-BY-4.0`
+  (1: `caniuse-lite`, used only at build time by CSS/Vite tooling and never
+  shipped in published CLI/library tarballs).
 
-## How to reproduce
+## External Public Catalog Attribution
+
+At runtime, `@routersync/sources` may read model pricing and context-window
+metadata published by the **LiteLLM** project
+(`BerriAI/litellm`, `model_prices_and_context_window.json`), which is licensed
+under the **MIT License**, alongside public catalog endpoints (`openrouter.ai`,
+`models.dev`, `huggingface.co`) and official provider deprecation documentation
+referenced in `registry/sources.yaml`.
+
+## How to Reproduce
 
 ```bash
 pnpm licenses list --prod --json
+pnpm licenses list --json
 ```
