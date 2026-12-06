@@ -100,7 +100,7 @@ Only claims that the test suite proves are listed here.
 - **Encrypted OmniRoute keys & OAuth providers:** Standalone `--router omniroute` cannot decrypt internal OmniRoute secrets (`SYNC-NOOP`); combined runs borrow matching cleartext keys from 9Router in RAM (`BORROWED-KEY`), while OAuth/custom-parameter providers stay `UNVERIFIABLE` (`0` false removals).
 - **Unpriced catalog models (`PRICE_UNVERIFIED`):** Entries without public price rows (outside explicit `:free` variants) are retained fail-safe during `rank`.
 - **`10%` per-round shrink cap:** Automated `rank` / `tick` pruning removes at most `10%` of steps per round (`30%` provider shrink guard on volatile upstream lists).
-- **Background `tick` & SQLite backups:** Scheduled `tick` spends `0` tokens (`~20s–2m` wall time on low-RAM hosts, `15m` minimum interval gate, `5 x 5 MiB` log rotation), and pre-write full SQLite backups retain `K = 5` verified copies per router (plus any backup pinned in `apply-history.json`).
+- **Background `tick` & SQLite backups:** Scheduled `tick` spends `0` tokens (`~20s–2m` wall time on low-RAM hosts, `15m` minimum interval gate, `5 x 5 MiB` log rotation), and pre-write full SQLite backups preserve all verified copies on disk by default (`0` automatic deletions unless explicit pruning is opted in by the project owner via `pruneBackups: true`, with read-only `planRouterBackupPrune` preview and `apply-history.json` pinning).
 
 #### Install & Read-Only Quickstart
 
@@ -278,8 +278,8 @@ use samples live in [`examples/schedule/`](examples/schedule/):
 | [`SKILL.md`](SKILL.md) | Universal AI Agent skill (`All AI Agent first`) and MCP quick reference |
 | [`docs/SETUP.md`](docs/SETUP.md) | Prerequisites, New-User Read-Only Quickstart, and hook setup |
 | [`SECURITY.md`](SECURITY.md) | Security boundary, human-gated writes, and data-minimization contract |
-| [`PRIVACY.md`](PRIVACY.md) | Local-first zero-telemetry privacy policy (Vietnam Law 91/2025/QH15, GDPR, CCPA) |
-| [`TERMS.md`](TERMS.md) | Acceptable use, provider ToS compliance, non-affiliation, and legal disclaimers |
+| [`PRIVACY.md`](PRIVACY.md) | Local-first zero-telemetry design & data-handling facts (describes local design facts only; not legal advice, does not certify compliance) |
+| [`TERMS.md`](TERMS.md) | MIT license context, user responsibility for third-party ToS, `routersync.com` non-affiliation, and "AS IS" disclaimers (operational facts only; not legal advice, does not certify compliance) |
 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) | Permissive third-party open-source dependency notices |
 | [`docs/low-resource.md`](docs/low-resource.md) | Low-resource mode, env vars, and tips |
 | [`docs/WORKFLOW.md`](docs/WORKFLOW.md) / [`docs/WORKFLOW.vi.md`](docs/WORKFLOW.vi.md) | The daily workflow |
@@ -400,7 +400,7 @@ Chỉ nêu những điều mà bộ kiểm thử chứng minh được.
 - **Khóa mã hóa OmniRoute & nhà cung cấp OAuth:** Chạy lẻ `--router omniroute` không tự giải mã bí mật nội bộ của OmniRoute (`SYNC-NOOP`); chạy kết hợp sẽ mượn khóa rõ tương ứng từ 9Router trên RAM (`BORROWED-KEY`), còn các nhà cung cấp OAuth/tham số riêng giữ nhãn `UNVERIFIABLE` (`0` gỡ nhầm).
 - **Model thiếu bảng giá (`PRICE_UNVERIFIED`):** Các mục chưa có dòng giá công khai (ngoài hậu tố `:free` tường minh) được giữ lại an toàn trong `rank`.
 - **Trần thu hẹp `10%` mỗi vòng:** `rank` / `tick` tự động chỉ tỉa tối đa `10%` số bước mỗi chu kỳ (kèm chốt chặn sụt giảm `30%` cho danh sách nhà cung cấp biến động).
-- **`tick` chạy nền & sao lưu SQLite:** `tick` tốn `0` token (`~20s–2m` trên máy ít RAM, cổng giãn cách tối thiểu `15` phút, xoay vòng `5 x 5 MiB` tệp log), và sao lưu SQLite trước khi ghi giữ tối đa `K = 5` bản toàn vẹn mỗi router (cộng mọi bản đang được ghim trong `apply-history.json`).
+- **`tick` chạy nền & sao lưu SQLite:** `tick` tốn `0` token (`~20s–2m` trên máy ít RAM, cổng giãn cách tối thiểu `15` phút, xoay vòng `5 x 5 MiB` tệp log), và sao lưu SQLite trước khi ghi mặc định giữ nguyên toàn bộ các bản sao lưu trên đĩa (`0` xóa tự động cho tới khi chủ dự án bật cắt tỉa tường minh qua `pruneBackups: true`, kèm `planRouterBackupPrune` xem trước chỉ đọc và ghim `apply-history.json`).
 
 #### Cài đặt & Dùng thử chỉ đọc (Quickstart)
 
@@ -577,8 +577,8 @@ Các mẫu dùng ngay nằm ở [`examples/schedule/`](examples/schedule/):
 | [`SKILL.md`](SKILL.md) | Bộ kỹ năng chuẩn chung (`SKILL.md`) cho mọi AI Agent và bảng tra cứu MCP |
 | [`docs/SETUP.md`](docs/SETUP.md) | Điều kiện tiên quyết, Quickstart chỉ đọc cho người mới và cài đặt hook |
 | [`SECURITY.md`](SECURITY.md) | Ranh giới bảo mật, cổng ghi cần người xác nhận và nguyên tắc không lưu khóa |
-| [`PRIVACY.md`](PRIVACY.md) | Chính sách quyền riêng tư cục bộ 0-telemetry (Luật BVDLCN 91/2025/QH15, GDPR, CCPA) |
-| [`TERMS.md`](TERMS.md) | Điều khoản sử dụng hợp lệ, tuân thủ ToS nhà cung cấp và miễn trừ pháp lý |
+| [`PRIVACY.md`](PRIVACY.md) | Thông báo xử lý dữ liệu 0-telemetry (mô tả sự kiện thiết kế cục bộ, không phải tư vấn pháp lý, không chứng nhận tuân thủ) |
+| [`TERMS.md`](TERMS.md) | Bối cảnh giấy phép MIT, trách nhiệm ToS bên thứ ba, không liên kết `routersync.com` và miễn trừ "NGUYÊN TRẠNG" (mô tả sự kiện thiết kế cục bộ, không phải tư vấn pháp lý, không chứng nhận tuân thủ) |
 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) | Thông báo bản quyền các thư viện mã nguồn mở bên thứ ba |
 | [`docs/low-resource.md`](docs/low-resource.md) | Chế độ tiết kiệm tài nguyên, biến môi trường và mẹo chạy |
 | [`docs/WORKFLOW.md`](docs/WORKFLOW.md) / [`docs/WORKFLOW.vi.md`](docs/WORKFLOW.vi.md) | Quy trình dùng hằng ngày |

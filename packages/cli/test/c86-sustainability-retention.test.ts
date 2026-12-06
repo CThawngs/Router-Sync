@@ -1,18 +1,21 @@
 /**
  * packages/cli/test/c86-sustainability-retention.test.ts
  *
- * C86 Wave 2 Sustainability & Operational Hardening Tests (Phục vụ: S6, S7, S9):
+ * C86/C87 Sustainability, Default Backup Preservation & Legal Scope Notice Tests:
  *  1. `tick.log` 5-archive ring rotation (`tick.log.1` .. `tick.log.5`, ~25 MiB ceiling, >80h history).
- *  2. Fail-safe per-router SQLite backup retention (`K = 5` verified `PRAGMA integrity_check = ok`
- *     backups per router, Verify-Before-Prune gate, `apply-history.json` receipt pinning,
- *     corrupted-file non-eviction, and stale 0-byte / `-wal` / `-shm` orphan cleanup).
- *  3. Default `ROUTERSYNC_WATCHDOG_MS = 240000` (`watchdogDelayMs`) and windowless Windows
+ *  2. C87 §2.2b default backup preservation:
+ *     (i) `backupSqliteDbAtPath` preserves ALL old backups by default (`pruneBackups: false`, `0` deletions even with >5 backups),
+ *     (ii) `planRouterBackupPrune` lists exact filenames, dates, and byte sizes of old backups that would be deleted and kept/pinned (`0` deletions on disk),
+ *     (iii) only explicit `pruneBackups: true` performs `K = 5` verified retention per router with `apply-history.json` receipt pinning.
+ *  3. C87 §2.2a factual design scope notice in `PRIVACY.md`, `TERMS.md`, and `README.md` (zero statutory compliance claims).
+ *  4. Default `ROUTERSYNC_WATCHDOG_MS = 240000` (`watchdogDelayMs`) and windowless Windows
  *     `run-tick-headless.vbs` exit-code propagation (`WScript.Quit sh.Run(cmd, 0, True)`).
  */
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { appendApplyReceipt, openBetterSqlite3, readApplyHistory } from '@routersync/core';
 import {
@@ -25,6 +28,7 @@ import {
   WAL_SHM_ORPHAN_MIN_AGE_MS,
   ZERO_BYTE_ORPHAN_MIN_AGE_MS,
   backupSqliteDbAtPath,
+  planRouterBackupPrune,
   pruneRouterBackupsSafely,
 } from '../src/sync/write.js';
 import { DEFAULT_WATCHDOG_MS, watchdogDelayMs } from '../src/command-classification.js';
@@ -35,6 +39,9 @@ import {
   buildWindowsHeadlessVbs,
   runScheduleCommand,
 } from '../src/commands/schedule.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 
 function createValidSqliteDb(filePath: string, marker: string): void {
   const dir = path.dirname(filePath);
@@ -52,15 +59,18 @@ function createValidSqliteDb(filePath: string, marker: string): void {
   }
 }
 
-describe('C86 Sustainability: tick.log 5-archive rotation, per-router SQLite backup retention, and Windows headless watchdog', () => {
+describe('C86/C87 Sustainability: tick.log 5-archive rotation, default backup preservation, prune planner, and Windows headless watchdog', () => {
   let tmpDir: string;
   let savedStateDir: string | undefined;
   let savedWatchdog: string | undefined;
+  let savedPruneEnv: string | undefined;
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c86-sustain-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c87-sustain-'));
     savedStateDir = process.env['ROUTERSYNC_STATE_DIR'];
     savedWatchdog = process.env['ROUTERSYNC_WATCHDOG_MS'];
+    savedPruneEnv = process.env['ROUTERSYNC_PRUNE_BACKUPS'];
+    delete process.env['ROUTERSYNC_PRUNE_BACKUPS'];
   });
 
   afterEach(() => {
@@ -68,6 +78,8 @@ describe('C86 Sustainability: tick.log 5-archive rotation, per-router SQLite bac
     else process.env['ROUTERSYNC_STATE_DIR'] = savedStateDir;
     if (savedWatchdog === undefined) delete process.env['ROUTERSYNC_WATCHDOG_MS'];
     else process.env['ROUTERSYNC_WATCHDOG_MS'] = savedWatchdog;
+    if (savedPruneEnv === undefined) delete process.env['ROUTERSYNC_PRUNE_BACKUPS'];
+    else process.env['ROUTERSYNC_PRUNE_BACKUPS'] = savedPruneEnv;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -95,7 +107,7 @@ describe('C86 Sustainability: tick.log 5-archive rotation, per-router SQLite bac
     expect(fs.readFileSync(`${logPath}.5`, 'utf8')).toContain('ROUND-3-');
   });
 
-  it('retains K=5 verified backups per router independently so omniroute writes never evict 9router backups', () => {
+  it('preserves ALL existing backups by default (0 files deleted when >5 backups exist) and plans/prunes K=5 with apply-history pinning only when pruneBackups: true', () => {
     expect(DEFAULT_MAX_BACKUPS_PER_ROUTER).toBe(5);
 
     const stateDir = path.join(tmpDir, 'state');
@@ -108,6 +120,7 @@ describe('C86 Sustainability: tick.log 5-archive rotation, per-router SQLite bac
     createValidSqliteDb(nineSrc, 'NineCombo');
     createValidSqliteDb(omniSrc, 'OmniCombo');
 
+    // (i) Default behavior: create 7 backups for 9router and 8 backups for omniroute with default options -> 0 deletions!
     const nineCreated: string[] = [];
     for (let i = 0; i < 7; i += 1) {
       const bak = backupSqliteDbAtPath(nineSrc, backupsDir, '9router', { stateDir });
@@ -122,18 +135,95 @@ describe('C86 Sustainability: tick.log 5-archive rotation, per-router SQLite bac
       omniCreated.push(bak.path);
     }
 
-    const remaining = fs.readdirSync(backupsDir);
-    const remainingNine = remaining.filter((f) => f.startsWith('9router-') && f.endsWith('.sqlite'));
-    const remainingOmni = remaining.filter((f) => f.startsWith('omniroute-') && f.endsWith('.sqlite'));
+    const allDefaultFiles = fs.readdirSync(backupsDir);
+    expect(allDefaultFiles.filter((f) => f.startsWith('9router-') && f.endsWith('.sqlite'))).toHaveLength(7);
+    expect(allDefaultFiles.filter((f) => f.startsWith('omniroute-') && f.endsWith('.sqlite'))).toHaveLength(8);
+    for (const p of [...nineCreated, ...omniCreated]) {
+      expect(fs.existsSync(p)).toBe(true);
+    }
+
+    // Pin the very oldest omniroute backup (#0) in apply-history.json
+    const pinnedOldestOmni = omniCreated[0]!;
+    appendApplyReceipt(
+      stateDir,
+      {
+        target: 'router:omniroute/OmniCombo',
+        appliedAt: '2026-12-01T00:00:00.000Z',
+        appliedAtLevel: 'propose',
+        authorizedVia: 'interactive-tty',
+        planHash: 'b'.repeat(64),
+        snapshotOrBackupRef: pinnedOldestOmni,
+        success: true,
+        rolledBack: false,
+        readBackVerified: true,
+        readBackLevel: 'db-real',
+        build: '@routersync/cli@1.0.0',
+        operation: 'sync-apply',
+        source: 'routersync-cli',
+        sourceOrigin: 'verified',
+      },
+      { allowSyntheticFixture: true }
+    );
+
+    // (ii) Read-only `planRouterBackupPrune` lists exact filenames, dates, and sizes without deleting any file on disk
+    const plan = planRouterBackupPrune({
+      backupsDir,
+      stateDir,
+      maxKeepPerRouter: 5,
+    });
+
+    // 9router: 7 total, 0 pinned -> 5 newest kept, 2 oldest planned for pruning
+    expect(plan.byRouter['9router']?.wouldKeep).toHaveLength(5);
+    expect(plan.byRouter['9router']?.wouldPrune.map((e) => e.path)).toEqual([
+      nineCreated[1]!,
+      nineCreated[0]!,
+    ]);
+    for (const entry of plan.byRouter['9router']!.wouldPrune) {
+      expect(entry.fileName).toBe(path.basename(entry.path));
+      expect(entry.backupDateIso).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      expect(entry.mtimeIso).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect(entry.bytes).toBeGreaterThan(0);
+      expect(entry.reason).toBe('exceeds-keep-limit');
+    }
+
+    // omniroute: 8 total, oldest (#0) pinned -> 5 newest (#3..#7) + pinned (#0) = 6 kept, #2/#1 planned for pruning
+    expect(plan.byRouter['omniroute']?.pinned.map((e) => e.path)).toEqual([pinnedOldestOmni]);
+    expect(plan.byRouter['omniroute']?.wouldKeep).toHaveLength(6);
+    expect(plan.byRouter['omniroute']?.wouldPrune.map((e) => e.path)).toEqual([
+      omniCreated[2]!,
+      omniCreated[1]!,
+    ]);
+    expect(plan.totalPruneBytes).toBeGreaterThan(0);
+
+    // Confirm 0 files were deleted on disk by `planRouterBackupPrune`
+    expect(fs.readdirSync(backupsDir)).toHaveLength(15);
+
+    // (iii) Explicit `pruneBackups: true` executes K=5 newest retention + preserving pinned receipts
+    const nineExtra = backupSqliteDbAtPath(nineSrc, backupsDir, '9router', {
+      stateDir,
+      pruneBackups: true,
+    });
+    nineCreated.push(nineExtra.path);
+
+    const omniExtra = backupSqliteDbAtPath(omniSrc, backupsDir, 'omniroute', {
+      stateDir,
+      pruneBackups: true,
+    });
+    omniCreated.push(omniExtra.path);
+
+    const afterExplicitPrune = fs.readdirSync(backupsDir);
+    const remainingNine = afterExplicitPrune.filter((f) => f.startsWith('9router-') && f.endsWith('.sqlite'));
+    const remainingOmni = afterExplicitPrune.filter((f) => f.startsWith('omniroute-') && f.endsWith('.sqlite'));
 
     expect(remainingNine).toHaveLength(5);
-    expect(remainingOmni).toHaveLength(5);
-
-    // The 5 newest of each router survive; the 2 oldest of 9router and 3 oldest of omniroute were pruned
+    expect(remainingOmni).toHaveLength(6); // K=5 newest + 1 older pinned in apply-history.json
     for (const p of nineCreated.slice(-5)) expect(fs.existsSync(p)).toBe(true);
-    for (const p of nineCreated.slice(0, 2)) expect(fs.existsSync(p)).toBe(false);
+    for (const p of nineCreated.slice(0, 3)) expect(fs.existsSync(p)).toBe(false);
+
+    // Pinned oldest omniroute backup + 5 newest survive; middle unpinned ones (#1..#3) were pruned
+    expect(fs.existsSync(pinnedOldestOmni)).toBe(true);
     for (const p of omniCreated.slice(-5)) expect(fs.existsSync(p)).toBe(true);
-    for (const p of omniCreated.slice(0, 3)) expect(fs.existsSync(p)).toBe(false);
+    for (const p of omniCreated.slice(1, 4)) expect(fs.existsSync(p)).toBe(false);
   });
 
   it('pins and NEVER deletes backups referenced in apply-history.json even when older than top K=5', () => {
@@ -175,6 +265,18 @@ describe('C86 Sustainability: tick.log 5-archive rotation, per-router SQLite bac
       { allowSyntheticFixture: true }
     );
     expect(readApplyHistory(stateDir).receipts).toHaveLength(1);
+
+    // Dry-run check first: 0 deletions
+    const dryRes = pruneRouterBackupsSafely({
+      backupsDir,
+      routerPrefix: 'omniroute',
+      maxKeepPerRouter: 5,
+      stateDir,
+      dryRun: true,
+    });
+    expect(dryRes.pinned).toContain(oldestPinnedPath);
+    expect(dryRes.pruned).toEqual([createdPaths[1]!]);
+    for (const p of createdPaths) expect(fs.existsSync(p)).toBe(true);
 
     const res = pruneRouterBackupsSafely({
       backupsDir,
@@ -259,6 +361,48 @@ describe('C86 Sustainability: tick.log 5-archive rotation, per-router SQLite bac
     expect(fs.existsSync(orphanShm)).toBe(false);
     expect(cleaned.prunedSidecars).toContain(orphanWal);
     expect(cleaned.prunedSidecars).toContain(orphanShm);
+  });
+
+  it('enforces C87 §2.2a factual software design statements in PRIVACY.md, TERMS.md, and README.md without statutory compliance claims', () => {
+    const requiredNotice =
+      'This document describes software design and operational facts only. It is not legal advice and does not certify or claim compliance with any law or regulation.';
+    const privacy = fs.readFileSync(path.join(REPO_ROOT, 'PRIVACY.md'), 'utf8');
+    const terms = fs.readFileSync(path.join(REPO_ROOT, 'TERMS.md'), 'utf8');
+    const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+
+    expect(privacy).toContain(requiredNotice);
+    expect(terms).toContain(requiredNotice);
+    expect(readme).toContain(
+      'mô tả sự kiện thiết kế cục bộ, không phải tư vấn pháp lý, không chứng nhận tuân thủ'
+    );
+    expect(terms).toContain('AS IS');
+    expect(terms).toContain('routersync.com');
+
+    const forbiddenStatutePatterns = [
+      '91/2025/QH15',
+      '13/2023/NĐ-CP',
+      '134/2025/QH15',
+      '52/2013',
+      '85/2021',
+      'GDPR',
+      'CCPA',
+      'CPRA',
+      'PDPA',
+      'APPI',
+      'LGPD',
+      'PIPEDA',
+      'COPPA',
+      'AI Act',
+      'neither a Personal Data Controller nor',
+      'In accordance with',
+      'In alignment with',
+      'Compliance with',
+    ];
+    for (const pat of forbiddenStatutePatterns) {
+      expect(privacy, `PRIVACY.md must not contain "${pat}"`).not.toContain(pat);
+      expect(terms, `TERMS.md must not contain "${pat}"`).not.toContain(pat);
+      expect(readme, `README.md must not contain "${pat}"`).not.toContain(pat);
+    }
   });
 
   it('defaults ROUTERSYNC_WATCHDOG_MS to 240000 and builds windowless run-tick-headless.vbs propagating real exit code', async () => {

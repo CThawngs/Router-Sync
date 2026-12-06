@@ -193,6 +193,7 @@ export interface PruneRouterBackupsOptions {
   stateDir?: string | undefined;
   newlyCreatedBackup?: RouterBackup | undefined;
   nowMs?: number | undefined;
+  dryRun?: boolean | undefined;
 }
 
 export interface PruneRouterBackupsResult {
@@ -201,6 +202,74 @@ export interface PruneRouterBackupsResult {
   pinned: string[];
   prunedSidecars: string[];
   skippedReason?: string | undefined;
+}
+
+export type BackupPruneReason =
+  | 'exceeds-keep-limit'
+  | 'zero-byte-stale'
+  | 'corrupt-stale'
+  | 'orphan-sidecar';
+
+export interface BackupPruneCandidateEntry {
+  routerPrefix: string;
+  fileName: string;
+  path: string;
+  backupDateIso: string;
+  mtimeIso: string;
+  mtimeMs: number;
+  bytes: number;
+  reason: BackupPruneReason;
+}
+
+export interface BackupPruneKeptEntry {
+  routerPrefix: string;
+  fileName: string;
+  path: string;
+  backupDateIso: string;
+  mtimeIso: string;
+  mtimeMs: number;
+  bytes: number;
+  pinned: boolean;
+  integrityOk: boolean;
+}
+
+export interface PerRouterBackupPrunePlan {
+  routerPrefix: string;
+  maxKeepPerRouter: number;
+  wouldPrune: BackupPruneCandidateEntry[];
+  wouldPruneSidecars: BackupPruneCandidateEntry[];
+  wouldKeep: BackupPruneKeptEntry[];
+  pinned: BackupPruneKeptEntry[];
+  pruneBytes: number;
+}
+
+export interface PlanRouterBackupPruneOptions {
+  backupsDir?: string | undefined;
+  routerPrefix?: string | readonly string[] | undefined;
+  maxKeepPerRouter?: number | undefined;
+  stateDir?: string | undefined;
+  nowMs?: number | undefined;
+}
+
+export interface RouterBackupPrunePlan {
+  backupsDir: string;
+  maxKeepPerRouter: number;
+  wouldPrune: BackupPruneCandidateEntry[];
+  wouldPruneSidecars: BackupPruneCandidateEntry[];
+  wouldKeep: BackupPruneKeptEntry[];
+  pinned: BackupPruneKeptEntry[];
+  totalPruneBytes: number;
+  byRouter: Record<string, PerRouterBackupPrunePlan>;
+}
+
+export interface BackupSqliteDbOptions {
+  stateDir?: string | undefined;
+  maxKeepPerRouter?: number | undefined;
+  /**
+   * Default `false` (C87 §2.2b): preserve all existing SQLite backups on disk
+   * unless explicitly enabled (`pruneBackups: true` or `ROUTERSYNC_PRUNE_BACKUPS=1`).
+   */
+  pruneBackups?: boolean | undefined;
 }
 
 function normalizePathForPinComparison(filePath: string): string {
@@ -282,17 +351,26 @@ function verifySqliteBackupIntegrityReadOnly(filePath: string): boolean {
   }
 }
 
-/**
- * Fail-safe per-router SQLite backup retention (`K = 5` verified `PRAGMA integrity_check = ok`
- * backups per router prefix, minimum floor `>= 2`):
- *  - Gate 1 (Verify-Before-Prune): aborts with 0 deletions if `newlyCreatedBackup` is invalid/empty.
- *  - Gate 2 (Receipt Pinning): NEVER deletes any backup referenced by `snapshotOrBackupRef` in `apply-history.json`.
- *  - Gate 3 (Orphan & Zero-Byte Hygiene): removes unpinned `0`-byte `.sqlite` files older than 60m
- *    and orphan `.sqlite-wal` / `.sqlite-shm` sidecars older than 24h without touching other routers' backups.
- */
-export function pruneRouterBackupsSafely(
-  options: PruneRouterBackupsOptions
-): PruneRouterBackupsResult {
+function parseBackupTimestampIso(fileName: string, routerPrefix: string, fallbackMtimeMs: number): string {
+  const prefixTag = `${routerPrefix}-`;
+  if (fileName.startsWith(prefixTag)) {
+    const rest = fileName.slice(prefixTag.length);
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/.exec(rest);
+    if (m) {
+      return `${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`;
+    }
+  }
+  return new Date(fallbackMtimeMs).toISOString();
+}
+
+interface InternalRouterPruneOutcome extends PruneRouterBackupsResult {
+  plan: PerRouterBackupPrunePlan;
+}
+
+function evaluateOrPruneRouterBackups(
+  options: PruneRouterBackupsOptions,
+  executeDeletions: boolean
+): InternalRouterPruneOutcome {
   const {
     backupsDir: targetDir,
     routerPrefix,
@@ -301,6 +379,15 @@ export function pruneRouterBackupsSafely(
     nowMs = Date.now(),
   } = options;
   const keepLimit = Math.max(2, Math.floor(options.maxKeepPerRouter ?? DEFAULT_MAX_BACKUPS_PER_ROUTER));
+  const emptyPlan: PerRouterBackupPrunePlan = {
+    routerPrefix,
+    maxKeepPerRouter: keepLimit,
+    wouldPrune: [],
+    wouldPruneSidecars: [],
+    wouldKeep: [],
+    pinned: [],
+    pruneBytes: 0,
+  };
 
   if (newlyCreatedBackup) {
     if (
@@ -314,12 +401,13 @@ export function pruneRouterBackupsSafely(
         pinned: [],
         prunedSidecars: [],
         skippedReason: 'new-backup-unverified',
+        plan: emptyPlan,
       };
     }
   }
 
   if (!fs.existsSync(targetDir)) {
-    return { kept: [], pruned: [], pinned: [], prunedSidecars: [] };
+    return { kept: [], pruned: [], pinned: [], prunedSidecars: [], plan: emptyPlan };
   }
 
   const pinSet = collectPinnedBackupRefs(stateDir);
@@ -381,21 +469,93 @@ export function pruneRouterBackupsSafely(
   const pruned: string[] = [];
   const pinned: string[] = [];
   const prunedSidecars: string[] = [];
+  const recordedSidecarPaths = new Set<string>();
 
-  const removeBackupAndSidecars = (sqliteAbsPath: string): boolean => {
-    try {
-      fs.unlinkSync(sqliteAbsPath);
-    } catch {
-      return false;
+  const wouldPrune: BackupPruneCandidateEntry[] = [];
+  const wouldPruneSidecars: BackupPruneCandidateEntry[] = [];
+  const wouldKeep: BackupPruneKeptEntry[] = [];
+  const pinnedEntries: BackupPruneKeptEntry[] = [];
+  let pruneBytes = 0;
+
+  const recordKept = (cand: CandidateEntry, integrityOk: boolean): void => {
+    kept.push(cand.absPath);
+    const entry: BackupPruneKeptEntry = {
+      routerPrefix,
+      fileName: cand.name,
+      path: cand.absPath,
+      backupDateIso: parseBackupTimestampIso(cand.name, routerPrefix, cand.mtimeMs),
+      mtimeIso: new Date(cand.mtimeMs).toISOString(),
+      mtimeMs: cand.mtimeMs,
+      bytes: cand.size,
+      pinned: cand.pinned,
+      integrityOk,
+    };
+    wouldKeep.push(entry);
+    if (cand.pinned) {
+      pinned.push(cand.absPath);
+      pinnedEntries.push(entry);
     }
+  };
+
+  const recordOrRemoveBackupAndSidecars = (
+    cand: CandidateEntry,
+    reason: BackupPruneReason
+  ): boolean => {
+    if (executeDeletions) {
+      try {
+        fs.unlinkSync(cand.absPath);
+      } catch {
+        return false;
+      }
+    }
+    pruned.push(cand.absPath);
+    pruneBytes += cand.size;
+    wouldPrune.push({
+      routerPrefix,
+      fileName: cand.name,
+      path: cand.absPath,
+      backupDateIso: parseBackupTimestampIso(cand.name, routerPrefix, cand.mtimeMs),
+      mtimeIso: new Date(cand.mtimeMs).toISOString(),
+      mtimeMs: cand.mtimeMs,
+      bytes: cand.size,
+      reason,
+    });
+
     for (const suffix of ['-wal', '-shm']) {
-      const sidecar = `${sqliteAbsPath}${suffix}`;
+      const sidecar = `${cand.absPath}${suffix}`;
       if (fs.existsSync(sidecar)) {
+        let sidecarBytes = 0;
+        let sidecarMtimeMs = cand.mtimeMs;
         try {
-          fs.unlinkSync(sidecar);
-          prunedSidecars.push(sidecar);
+          const st = fs.statSync(sidecar);
+          sidecarBytes = st.size;
+          sidecarMtimeMs = st.mtimeMs;
         } catch {
-          // ignore
+          // ignore stat race
+        }
+        if (executeDeletions) {
+          try {
+            fs.unlinkSync(sidecar);
+          } catch {
+            continue;
+          }
+        }
+        const normSidecar = normalizePathForPinComparison(sidecar);
+        if (!recordedSidecarPaths.has(normSidecar)) {
+          recordedSidecarPaths.add(normSidecar);
+          prunedSidecars.push(sidecar);
+          pruneBytes += sidecarBytes;
+          const sidecarName = path.basename(sidecar);
+          wouldPruneSidecars.push({
+            routerPrefix,
+            fileName: sidecarName,
+            path: sidecar,
+            backupDateIso: parseBackupTimestampIso(sidecarName, routerPrefix, sidecarMtimeMs),
+            mtimeIso: new Date(sidecarMtimeMs).toISOString(),
+            mtimeMs: sidecarMtimeMs,
+            bytes: sidecarBytes,
+            reason: 'orphan-sidecar',
+          });
         }
       }
     }
@@ -405,24 +565,23 @@ export function pruneRouterBackupsSafely(
   let validKeptCount = 0;
   for (const cand of candidates) {
     if (cand.pinned) {
-      pinned.push(cand.absPath);
-      kept.push(cand.absPath);
-      if (
+      const valid =
         cand.size > 0 &&
-        (cand.isNewestJustCreated || verifySqliteBackupIntegrityReadOnly(cand.absPath))
-      ) {
+        (cand.isNewestJustCreated || verifySqliteBackupIntegrityReadOnly(cand.absPath));
+      if (valid) {
         validKeptCount += 1;
       }
+      recordKept(cand, valid);
       continue;
     }
 
     if (cand.size === 0) {
       if (nowMs - cand.mtimeMs >= ZERO_BYTE_ORPHAN_MIN_AGE_MS) {
-        if (removeBackupAndSidecars(cand.absPath)) {
-          pruned.push(cand.absPath);
+        if (!recordOrRemoveBackupAndSidecars(cand, 'zero-byte-stale')) {
+          recordKept(cand, false);
         }
       } else {
-        kept.push(cand.absPath);
+        recordKept(cand, false);
       }
       continue;
     }
@@ -434,26 +593,24 @@ export function pruneRouterBackupsSafely(
       // Corrupted backup never counts toward K=5 valid quota to evict healthy older backups;
       // keep it untouched unless we already have >= 2 healthy backups and it is stale (>60m).
       if (validKeptCount >= 2 && nowMs - cand.mtimeMs >= ZERO_BYTE_ORPHAN_MIN_AGE_MS) {
-        if (removeBackupAndSidecars(cand.absPath)) {
-          pruned.push(cand.absPath);
+        if (!recordOrRemoveBackupAndSidecars(cand, 'corrupt-stale')) {
+          recordKept(cand, false);
         }
       } else {
-        kept.push(cand.absPath);
+        recordKept(cand, false);
       }
       continue;
     }
 
     if (validKeptCount < keepLimit) {
       validKeptCount += 1;
-      kept.push(cand.absPath);
+      recordKept(cand, true);
       continue;
     }
 
-    // Beyond K=5 verified backups and not pinned -> safe to prune
-    if (removeBackupAndSidecars(cand.absPath)) {
-      pruned.push(cand.absPath);
-    } else {
-      kept.push(cand.absPath);
+    // Beyond K=5 verified backups and not pinned -> candidate to prune
+    if (!recordOrRemoveBackupAndSidecars(cand, 'exceeds-keep-limit')) {
+      recordKept(cand, true);
     }
   }
 
@@ -463,28 +620,156 @@ export function pruneRouterBackupsSafely(
     if (!d.name.startsWith(prefixTag)) continue;
     if (!d.name.endsWith('.sqlite-wal') && !d.name.endsWith('.sqlite-shm')) continue;
     const sidecarPath = path.join(targetDir, d.name);
+    const normSidecar = normalizePathForPinComparison(sidecarPath);
+    if (recordedSidecarPaths.has(normSidecar)) continue;
     const baseSqliteName = d.name.replace(/-(?:wal|shm)$/, '');
     const baseSqlitePath = path.join(targetDir, baseSqliteName);
     if (isPinnedFile(baseSqlitePath)) continue;
     try {
       const st = fs.statSync(sidecarPath);
       if (nowMs - st.mtimeMs >= WAL_SHM_ORPHAN_MIN_AGE_MS) {
-        fs.unlinkSync(sidecarPath);
+        if (executeDeletions) {
+          fs.unlinkSync(sidecarPath);
+        }
+        recordedSidecarPaths.add(normSidecar);
         prunedSidecars.push(sidecarPath);
+        pruneBytes += st.size;
+        wouldPruneSidecars.push({
+          routerPrefix,
+          fileName: d.name,
+          path: sidecarPath,
+          backupDateIso: parseBackupTimestampIso(d.name, routerPrefix, st.mtimeMs),
+          mtimeIso: new Date(st.mtimeMs).toISOString(),
+          mtimeMs: st.mtimeMs,
+          bytes: st.size,
+          reason: 'orphan-sidecar',
+        });
       }
     } catch {
       // ignore
     }
   }
 
-  return { kept, pruned, pinned, prunedSidecars };
+  return {
+    kept,
+    pruned,
+    pinned,
+    prunedSidecars,
+    plan: {
+      routerPrefix,
+      maxKeepPerRouter: keepLimit,
+      wouldPrune,
+      wouldPruneSidecars,
+      wouldKeep,
+      pinned: pinnedEntries,
+      pruneBytes,
+    },
+  };
+}
+
+/**
+ * Fail-safe per-router SQLite backup retention (`K = 5` verified `PRAGMA integrity_check = ok`
+ * backups per router prefix, minimum floor `>= 2`):
+ *  - Gate 1 (Verify-Before-Prune): aborts with 0 deletions if `newlyCreatedBackup` is invalid/empty.
+ *  - Gate 2 (Receipt Pinning): NEVER deletes any backup referenced by `snapshotOrBackupRef` in `apply-history.json`.
+ *  - Gate 3 (Orphan & Zero-Byte Hygiene): removes unpinned `0`-byte `.sqlite` files older than 60m
+ *    and orphan `.sqlite-wal` / `.sqlite-shm` sidecars older than 24h without touching other routers' backups.
+ */
+export function pruneRouterBackupsSafely(
+  options: PruneRouterBackupsOptions
+): PruneRouterBackupsResult {
+  const { plan: _plan, ...result } = evaluateOrPruneRouterBackups(
+    options,
+    options.dryRun !== true
+  );
+  return result;
+}
+
+function discoverBackupRouterPrefixes(targetDir: string): string[] {
+  if (!fs.existsSync(targetDir)) return ['9router', 'omniroute'];
+  const prefixes = new Set<string>();
+  for (const d of fs.readdirSync(targetDir, { withFileTypes: true })) {
+    if (!d.isFile()) continue;
+    const m = /^([A-Za-z0-9_-]+)-\d{4}-\d{2}-\d{2}T/.exec(d.name);
+    if (m?.[1]) {
+      prefixes.add(m[1]);
+    }
+  }
+  return prefixes.size > 0 ? [...prefixes].sort() : ['9router', 'omniroute'];
+}
+
+/**
+ * Read-only planner (`0` disk deletions) listing which old SQLite backups would be
+ * deleted and which backups would be kept/pinned (`K = 5` newest verified + `apply-history.json`)
+ * if backup pruning is explicitly enabled by the project owner.
+ */
+export function planRouterBackupPrune(
+  options: PlanRouterBackupPruneOptions = {}
+): RouterBackupPrunePlan {
+  const targetDir = path.resolve(options.backupsDir ?? backupsDir());
+  const keepLimit = Math.max(
+    2,
+    Math.floor(options.maxKeepPerRouter ?? DEFAULT_MAX_BACKUPS_PER_ROUTER)
+  );
+  const prefixes: string[] =
+    typeof options.routerPrefix === 'string'
+      ? [options.routerPrefix]
+      : Array.isArray(options.routerPrefix)
+        ? [...options.routerPrefix]
+        : discoverBackupRouterPrefixes(targetDir);
+
+  const wouldPrune: BackupPruneCandidateEntry[] = [];
+  const wouldPruneSidecars: BackupPruneCandidateEntry[] = [];
+  const wouldKeep: BackupPruneKeptEntry[] = [];
+  const pinned: BackupPruneKeptEntry[] = [];
+  const byRouter: Record<string, PerRouterBackupPrunePlan> = {};
+  let totalPruneBytes = 0;
+
+  for (const prefix of prefixes) {
+    const outcome = evaluateOrPruneRouterBackups(
+      {
+        backupsDir: targetDir,
+        routerPrefix: prefix,
+        maxKeepPerRouter: keepLimit,
+        stateDir: options.stateDir,
+        nowMs: options.nowMs,
+        dryRun: true,
+      },
+      false
+    );
+    byRouter[prefix] = outcome.plan;
+    wouldPrune.push(...outcome.plan.wouldPrune);
+    wouldPruneSidecars.push(...outcome.plan.wouldPruneSidecars);
+    wouldKeep.push(...outcome.plan.wouldKeep);
+    pinned.push(...outcome.plan.pinned);
+    totalPruneBytes += outcome.plan.pruneBytes;
+  }
+
+  return {
+    backupsDir: targetDir,
+    maxKeepPerRouter: keepLimit,
+    wouldPrune,
+    wouldPruneSidecars,
+    wouldKeep,
+    pinned,
+    totalPruneBytes,
+    byRouter,
+  };
+}
+
+function isExplicitBackupPruningEnabled(options?: BackupSqliteDbOptions): boolean {
+  if (options?.pruneBackups !== undefined) {
+    return options.pruneBackups === true;
+  }
+  const envFlag = process.env['ROUTERSYNC_PRUNE_BACKUPS']?.trim().toLowerCase();
+  return envFlag === '1' || envFlag === 'true';
 }
 
 export function backupSqliteDbAtPath(
   sourcePath: string,
   targetDir: string,
   prefix: string,
-  options?: { stateDir?: string | undefined; maxKeepPerRouter?: number | undefined }
+  options?: BackupSqliteDbOptions
 ): RouterBackup {
   fs.mkdirSync(targetDir, { recursive: true });
   const baseStem = `${prefix}-${stamp()}`;
@@ -512,7 +797,7 @@ export function backupSqliteDbAtPath(
   }
 
   const backup: RouterBackup = { path: dest, integrity, bytes: fs.statSync(dest).size };
-  if (backup.integrity === 'ok' && backup.bytes > 0) {
+  if (isExplicitBackupPruningEnabled(options) && backup.integrity === 'ok' && backup.bytes > 0) {
     pruneRouterBackupsSafely({
       backupsDir: targetDir,
       routerPrefix: prefix,

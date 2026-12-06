@@ -78,7 +78,7 @@ RouterSync's unified write gate (`WriteAuditContext` + single-use HMAC `Approval
 
 1. **Price metadata gaps (`PRICE_UNVERIFIED`):** Models absent from public price tables (or using vendor-specific `/` vs `:` IDs without pricing rows in `model-catalog.json`, aside from explicit `:free` suffix precedence enforced in C74) are labeled `PRICE_UNVERIFIED` and retained fail-safe during `rank`.
 2. **`10%` per-round shrink cap:** Automated `tick` / `rank` pruning removes at most `10%` of a target combo's steps per cycle (`TARGET_REMOVAL_MAX_SHRINK_RATIO = 0.10`), so heavily stale combos require multiple cycles or an explicit human-reviewed plan apply.
-3. **Pre-write SQLite backups:** Every router write creates a full SQLite backup verified with `PRAGMA integrity_check = ok`, retained in a bounded per-router ring buffer (`K = 5` verified backups per router plus `apply-history.json` receipt pinning).
+3. **Pre-write SQLite backups:** Every router write creates a full SQLite backup verified with `PRAGMA integrity_check = ok` and preserves all existing backups on disk by default (`pruneBackups: false`); read-only `planRouterBackupPrune` previews old backups, and bounded `K = 5` pruning (with `apply-history.json` receipt pinning) runs only when explicitly opted in by the project owner.
 
 **Verified in:** `packages/cli/test/c74-cost-and-mutations.test.ts`, `packages/cli/test/backup-router-db.test.ts`.
 

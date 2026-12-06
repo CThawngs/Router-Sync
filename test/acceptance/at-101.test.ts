@@ -343,6 +343,11 @@ describe('Acceptance Test AT-101: Existence-Only Read-Back with Client Key (Cond
     const originalLog = console.log;
     const originalErr = console.error;
     const originalWrite = process.stderr.write;
+    const originalFetch = globalThis.fetch;
+
+    globalThis.fetch = async () => {
+      throw new TypeError('fetch failed');
+    };
 
     console.log = (msg?: unknown, ...args: unknown[]) => {
       capturedLogs += String(msg) + ' ' + args.map(String).join(' ') + '\n';
@@ -381,6 +386,7 @@ describe('Acceptance Test AT-101: Existence-Only Read-Back with Client Key (Cond
       console.log = originalLog;
       console.error = originalErr;
       process.stderr.write = originalWrite;
+      globalThis.fetch = originalFetch;
     }
   });
 });
