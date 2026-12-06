@@ -78,13 +78,71 @@ export interface ProviderTarget {
   prefix: string;
   /** GET base URL, already resolved. Never contains a secret. */
   baseUrl?: string | undefined;
-  /** RAM-only credential. Never printed. */
+  /** RAM-only credential (non-enumerable, excluded from JSON.stringify). Never printed. */
   apiKey?: string | undefined;
-  /** Ordered RAM-only fallback credentials across multi-account connections. Never printed. */
+  /** Ordered RAM-only fallback credentials across multi-account connections (non-enumerable, excluded from JSON.stringify). Never printed. */
   candidateApiKeys?: string[] | undefined;
   keySource: '9router-key' | 'omniroute-key' | 'none';
   /** When set, this provider is not scanned and its steps are never removed. */
   skipReason?: SkipReason | undefined;
+}
+
+/**
+ * Attaches `apiKey` and `candidateApiKeys` as non-enumerable RAM-only properties plus a
+ * defensive `toJSON()` hook so `JSON.stringify(target)`, `Object.keys(target)`, and `{ ...target }`
+ * never serialize credentials while direct property reads (`target.apiKey`, `target.candidateApiKeys`)
+ * continue working in memory.
+ */
+export function sealProviderTargetSecrets<T extends ProviderTarget>(
+  raw: Omit<T, 'apiKey' | 'candidateApiKeys'>,
+  secrets?: { apiKey?: string | undefined; candidateApiKeys?: readonly string[] | undefined }
+): T {
+  const target = { ...raw } as T;
+  if (secrets?.apiKey !== undefined) {
+    Object.defineProperty(target, 'apiKey', {
+      value: secrets.apiKey,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+  if (secrets?.candidateApiKeys !== undefined && secrets.candidateApiKeys.length > 0) {
+    Object.defineProperty(target, 'candidateApiKeys', {
+      value: [...secrets.candidateApiKeys],
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+  Object.defineProperty(target, 'toJSON', {
+    value(this: Record<string, unknown>) {
+      const safe: Record<string, unknown> = {};
+      for (const k of Object.keys(this)) {
+        if (k === 'apiKey' || k === 'candidateApiKeys' || k === 'toJSON') continue;
+        safe[k] = this[k];
+      }
+      return safe;
+    },
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+  return target;
+}
+
+/**
+ * Clones a `ProviderTarget` with an attached `router` name while preserving
+ * non-enumerable RAM-only `apiKey` and `candidateApiKeys`.
+ */
+export function withProviderTargetRouter(
+  target: ProviderTarget,
+  router: string
+): ProviderTarget & { router: string } {
+  const { apiKey, candidateApiKeys, ...enumerableRest } = target;
+  return sealProviderTargetSecrets<ProviderTarget & { router: string }>(
+    { ...enumerableRest, router },
+    { apiKey, candidateApiKeys }
+  );
 }
 
 /** D4.2/C2b: nhãn khóa — 9router-key+9router là OWN-KEY, +omniroute là BORROWED-KEY. */
@@ -374,45 +432,53 @@ export function resolveProviderTargets(
         : 'none';
 
     if (OAUTH_PROVIDERS.has(provider) || row?.authType === 'oauth') {
-      targets.push({ ...base, keySource: 'none', skipReason: 'oauth-router-managed' });
+      targets.push(sealProviderTargetSecrets({ ...base, keySource: 'none', skipReason: 'oauth-router-managed' }));
       continue;
     }
 
     if (NEEDS_PARAM[provider]) {
-      targets.push({ ...base, keySource: 'none', skipReason: 'missing-param' });
+      targets.push(sealProviderTargetSecrets({ ...base, keySource: 'none', skipReason: 'missing-param' }));
       continue;
     }
 
     if (!row && !declared) {
-      targets.push({ ...base, keySource: 'none', skipReason: 'unknown-prefix' });
+      targets.push(sealProviderTargetSecrets({ ...base, keySource: 'none', skipReason: 'unknown-prefix' }));
       continue;
     }
 
     if (!apiKey) {
       const isPublic = noKeyPublicProviders().has(canonicalPrefix(lower));
       if (!isPublic) {
-        targets.push({
-          ...base,
-          keySource: 'none',
-          skipReason: anyEncrypted ? 'key-encrypted' : 'no-key',
-        });
+        targets.push(
+          sealProviderTargetSecrets({
+            ...base,
+            keySource: 'none',
+            skipReason: anyEncrypted ? 'key-encrypted' : 'no-key',
+          })
+        );
         continue;
       }
     }
 
     const baseUrl = declared?.baseUrl ?? row?.baseUrl ?? knownBaseUrls()[provider] ?? shared?.baseUrl;
     if (!baseUrl) {
-      targets.push({ ...base, keySource: 'none', skipReason: 'unknown-prefix' });
+      targets.push(sealProviderTargetSecrets({ ...base, keySource: 'none', skipReason: 'unknown-prefix' }));
       continue;
     }
 
-    targets.push({
-      ...base,
-      baseUrl,
-      apiKey,
-      ...(allCandidateKeys.length > 0 ? { candidateApiKeys: allCandidateKeys } : {}),
-      keySource,
-    });
+    targets.push(
+      sealProviderTargetSecrets(
+        {
+          ...base,
+          baseUrl,
+          keySource,
+        },
+        {
+          apiKey,
+          ...(allCandidateKeys.length > 0 ? { candidateApiKeys: allCandidateKeys } : {}),
+        }
+      )
+    );
   }
 
   return targets;
@@ -666,6 +732,41 @@ function sanitizeBearerApiKey(rawKey: string | undefined): string | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+/**
+ * Scrubs any known candidate API keys, `Bearer <token>` headers, and API-key-shaped
+ * substrings (`sk-...`, `gsk_...`, `AIza...`, `ghp_...`, `xai-...`) from error strings.
+ */
+export function redactCandidateKeysAndBearers(
+  rawText: string,
+  candidateKeys: ReadonlyArray<string | undefined> = []
+): string {
+  if (!rawText) return '';
+  let out = rawText;
+
+  const exactSecrets = new Set<string>();
+  for (const raw of candidateKeys) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (trimmed.length >= 4) exactSecrets.add(trimmed);
+    const cleaned = sanitizeBearerApiKey(raw);
+    if (cleaned && cleaned.length >= 4) exactSecrets.add(cleaned);
+  }
+
+  const orderedSecrets = [...exactSecrets].sort((a, b) => b.length - a.length);
+  for (const secret of orderedSecrets) {
+    out = out.split(secret).join('[REDACTED_KEY]');
+  }
+
+  out = out.replace(/Bearer\s+[^\s"',;)\]}]+/gi, 'Bearer [REDACTED_KEY]');
+  out = out.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bgsk_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bAIza[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bgh[pousr]_[A-Za-z0-9_]{12,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bxai-[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_KEY]');
+
+  return out;
+}
+
 function resolveCandidateBearerKeys(target: ProviderTarget): Array<string | undefined> {
   const out: string[] = [];
   for (const raw of [target.apiKey, ...(target.candidateApiKeys ?? [])]) {
@@ -795,7 +896,11 @@ async function fetchModelListWithSingleKey(
           ok: false,
           status: res.status,
           models: [],
-          error: bodyResult.error,
+          error: redactCandidateKeysAndBearers(bodyResult.error, [
+            effectiveApiKey,
+            target.apiKey,
+            ...(target.candidateApiKeys ?? []),
+          ]),
           latencyMs: Date.now() - started,
           pages,
           incomplete,
@@ -895,7 +1000,13 @@ async function fetchModelListWithSingleKey(
   } catch (err) {
     if (err instanceof OutboundGuardError) throw err;
     const ec = classifyNetworkError(err);
-    return { ok: false, status: 0, models: [], error: `network-${ec}: ${err instanceof Error ? err.message : 'fetch-failed'}`, errorClass: ec, latencyMs: Date.now() - started, pages, incomplete, topKeys, pagination, bytes: bytesAcc, rawCount };
+    const rawErr = `network-${ec}: ${err instanceof Error ? err.message : 'fetch-failed'}`;
+    const safeErr = redactCandidateKeysAndBearers(rawErr, [
+      effectiveApiKey,
+      target.apiKey,
+      ...(target.candidateApiKeys ?? []),
+    ]);
+    return { ok: false, status: 0, models: [], error: safeErr, errorClass: ec, latencyMs: Date.now() - started, pages, incomplete, topKeys, pagination, bytes: bytesAcc, rawCount };
   }
 }
 
@@ -1090,7 +1201,11 @@ async function fetchModelEntriesWithSingleKey(
           ok: false,
           status: res.status,
           entries: [],
-          error: bodyResult.error,
+          error: redactCandidateKeysAndBearers(bodyResult.error, [
+            effectiveApiKey,
+            target.apiKey,
+            ...(target.candidateApiKeys ?? []),
+          ]),
           latencyMs,
           bytes: byteLen,
         };
@@ -1116,11 +1231,16 @@ async function fetchModelEntriesWithSingleKey(
     return { ok: false, status: 0, entries: [], error: 'empty-url', latencyMs: Date.now() - started, bytes: 0 };
   } catch (err) {
     if (err instanceof OutboundGuardError) throw err;
+    const rawErr = `bad-shape: ${err instanceof Error ? err.name : 'fetch-failed'}`;
     return {
       ok: false,
       status: 0,
       entries: [],
-      error: `bad-shape: ${err instanceof Error ? err.name : 'fetch-failed'}`,
+      error: redactCandidateKeysAndBearers(rawErr, [
+        effectiveApiKey,
+        target.apiKey,
+        ...(target.candidateApiKeys ?? []),
+      ]),
       latencyMs: Date.now() - started,
       bytes: 0,
     };

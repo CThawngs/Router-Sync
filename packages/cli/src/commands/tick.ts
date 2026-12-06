@@ -94,7 +94,7 @@ import {
   resolveEffectiveHarnessHomeDir,
 } from '../apps/write-adapter.js';
 import { buildViews } from './sync/sync-plan.js';
-import { canonicalPrefix, fetchModelList, type ProviderTarget } from '../sync/providers.js';
+import { canonicalPrefix, fetchModelList, withProviderTargetRouter, type ProviderTarget } from '../sync/providers.js';
 import { loadRouterDisabledModels, resolveModelTier } from '../sync/model-tier.js';
 
 export { loadRouterDisabledModels, resolveModelTier };
@@ -1175,7 +1175,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       for (const t of view.targets) {
         if (seen.has(t.prefix)) continue;
         seen.add(t.prefix);
-        targets.push({ ...t, router: view.name });
+        targets.push(withProviderTargetRouter(t, view.name));
       }
     }
 

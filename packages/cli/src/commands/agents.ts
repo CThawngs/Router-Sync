@@ -14,13 +14,22 @@ import * as crypto from 'node:crypto';
 import * as readline from 'node:readline';
 import { parse as parseYaml } from 'yaml';
 import {
+  assertControlledWriteSandbox,
+  executeGuardedHarnessRollback,
+  executeGuardedHarnessWrite,
+  isStrictlyInsideTmpDir,
+  readFreezeState,
+  resolveControlStateDir,
+} from '@routersync/core';
+import {
   getGrantFilePath,
   validateGrantFile,
   checkGrantScope,
   resolveGrantSecret,
   ApplyGrant,
 } from '../maintain/grant.js';
-import { isEligibleFreeHarnessModelAddition } from '../apps/write-adapter.js';
+import { assertOpenMausBotSafeFile, isEligibleFreeHarnessModelAddition } from '../apps/write-adapter.js';
+import { cliBuildIdentifier, mintCliHumanConfirmedToken } from '../sync/write.js';
 
 export type SupportedAgent = 'hermes' | 'dsh';
 export const SUPPORTED_AGENTS: SupportedAgent[] = ['hermes', 'dsh'];
@@ -77,6 +86,7 @@ export interface AgentsCliOptions {
   backup?: string | undefined;
   dryRun?: boolean | undefined;
   apply?: boolean | undefined;
+  write?: boolean | undefined;
   rollback?: boolean | undefined;
   roundtrip?: boolean | undefined;
   json?: boolean | undefined;
@@ -479,14 +489,73 @@ export async function applyAgentModelUpdate(
     throw new Error(`Agent '${agent}' configuration update produced identical content (no-op).`);
   }
 
-  // Create atomic backup alongside configuration
+  // Create atomic backup alongside configuration via unified WriteAuditContext gate
   const backupDir = path.dirname(targetPath);
   const randSuffix = crypto.randomBytes(4).toString('hex');
   const backupFileName = `${path.basename(targetPath)}.bak.${Date.now()}.${randSuffix}`;
   const backupPath = path.join(backupDir, backupFileName);
 
-  fs.writeFileSync(backupPath, originalContent, 'utf8');
-  fs.writeFileSync(targetPath, updatedContent, 'utf8');
+  assertOpenMausBotSafeFile(targetPath);
+  assertControlledWriteSandbox(targetPath, 'harness-config');
+  assertControlledWriteSandbox(backupPath, 'harness-config');
+
+  const candidateStateDir = resolveControlStateDir(options.stateDir);
+  const effectiveStateDir =
+    options.stateDir !== undefined ||
+    isStrictlyInsideTmpDir(candidateStateDir) ||
+    !isStrictlyInsideTmpDir(targetPath)
+      ? candidateStateDir
+      : path.join(backupDir, '.routersync-agent-audit');
+  fs.mkdirSync(effectiveStateDir, { recursive: true });
+
+  const freeze = readFreezeState(effectiveStateDir);
+  if (freeze.frozen) {
+    throw new Error(
+      `FREEZE_ACTIVE (WRITE_FROZEN): Agent '${agent}' write blocked (${freeze.reason ?? 'frozen'}).`
+    );
+  }
+
+  const planHash = crypto
+    .createHash('sha256')
+    .update(`${agent}:${dryResult.provider}:${shaBefore}->${shaAfter}`, 'utf8')
+    .digest('hex');
+
+  const approvalToken = mintCliHumanConfirmedToken({
+    stateDir: effectiveStateDir,
+    targetPaths: [targetPath, backupPath],
+    planHash,
+    targets: [`harness:${agent}`],
+    verifiedOrigin: Boolean(process.stdin.isTTY),
+  });
+
+  await executeGuardedHarnessWrite({
+    fnName: 'applyAgentModelUpdate',
+    harnessId: agent,
+    configPath: targetPath,
+    backupPath,
+    alwaysWriteBackup: true,
+    audit: {
+      operation: 'agents-apply',
+      planHash,
+      source: 'routersync-cli',
+      build: cliBuildIdentifier(),
+      stateDir: effectiveStateDir,
+      approvalToken,
+      snapshotOrBackupRef: backupPath,
+    },
+    prepareMutation: () => ({
+      changed: true,
+      nextText: updatedContent,
+      planHash,
+      meta: null,
+    }),
+    verifyAfterWrite: () => {
+      const check = readbackAgentConfig(agent, targetPath);
+      if (!check.parseOk) {
+        throw new Error(`Post-write readback parse check failed for agent '${agent}'.`);
+      }
+    },
+  });
 
   return {
     agent,
@@ -533,6 +602,12 @@ export function rollbackAgentModelUpdate(
     originalContent?: string | undefined;
   }
 ): AgentRollbackResult {
+  assertOpenMausBotSafeFile(options.configPath);
+  assertControlledWriteSandbox(options.configPath, 'harness-config');
+  if (options.backupPath) {
+    assertControlledWriteSandbox(options.backupPath, 'harness-config');
+  }
+
   let contentToRestore = options.originalContent;
   if (!contentToRestore && options.backupPath && fs.existsSync(options.backupPath)) {
     contentToRestore = fs.readFileSync(options.backupPath, 'utf8');
@@ -653,12 +728,74 @@ export async function runAgentsRollbackCommand(options: AgentsCliOptions): Promi
 
   for (const a of agents) {
     if (!SUPPORTED_AGENTS.includes(a)) continue;
+    const auth = checkAgentWriteAuthorization({
+      agent: a,
+      stateDir: options.stateDir,
+      grantId: options.grant,
+    });
+    if (!auth.authorized && auth.reason === 'confirm-required') {
+      const question = `Xác nhận khôi phục cấu hình agent '${a}'? Nhập 'chay' để tiếp tục: `;
+      const word = await new Promise<string>((resolve) => {
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        rl.question(question, (ans) => {
+          rl.close();
+          resolve(ans.trim());
+        });
+      });
+      if (word !== 'chay') {
+        console.error(`AGENT-REFUSED reason=confirm-aborted`);
+        throw new Error(`Rollback not authorized for agent '${a}': confirm-required`);
+      }
+      auth.authorized = true;
+    }
+    if (!auth.authorized) {
+      console.error(`AGENT-REFUSED reason=${auth.reason || 'no-tty'}`);
+      throw new Error(`Rollback not authorized for agent '${a}': ${auth.reason}`);
+    }
+
     const configPath = options.configPath || getAgentConfigPath(a, options.home);
-    const rbRes = rollbackAgentModelUpdate(a, {
+    assertOpenMausBotSafeFile(configPath);
+    assertControlledWriteSandbox(configPath, 'harness-config');
+    if (!options.backup || !fs.existsSync(options.backup)) {
+      throw new Error(`Cannot rollback agent '${a}': backup content missing.`);
+    }
+    assertControlledWriteSandbox(options.backup, 'harness-config');
+
+    const candidateStateDir = resolveControlStateDir(options.stateDir);
+    const effectiveStateDir =
+      options.stateDir !== undefined ||
+      isStrictlyInsideTmpDir(candidateStateDir) ||
+      !isStrictlyInsideTmpDir(configPath)
+        ? candidateStateDir
+        : path.join(path.dirname(configPath), '.routersync-agent-audit');
+    fs.mkdirSync(effectiveStateDir, { recursive: true });
+
+    const rbPlanHash = `agents-rollback-${a}-${hash16(fs.readFileSync(options.backup, 'utf8'))}`;
+    const approvalToken = mintCliHumanConfirmedToken({
+      stateDir: effectiveStateDir,
+      targetPaths: [configPath, options.backup],
+      planHash: rbPlanHash,
+      targets: [`harness:${a}`],
+      verifiedOrigin: Boolean(process.stdin.isTTY),
+    });
+
+    const rbRes = await executeGuardedHarnessRollback({
+      fnName: 'runAgentsRollbackCommand',
+      harnessId: a,
       configPath,
       backupPath: options.backup,
+      audit: {
+        operation: 'agents-rollback',
+        planHash: rbPlanHash,
+        source: 'routersync-cli',
+        build: cliBuildIdentifier(),
+        stateDir: effectiveStateDir,
+        approvalToken,
+      },
     });
-    console.log(`AGENT-ROLLBACK agent=${rbRes.agent} sha_equals_before=${rbRes.shaEqualsBefore ? 'yes' : 'no'}`);
+    console.log(
+      `AGENT-ROLLBACK agent=${a} sha_equals_before=${rbRes.byteIdenticalToPreApply ? 'yes' : 'no'}`
+    );
   }
 }
 
@@ -679,7 +816,8 @@ export async function runAgentsUpdateCommand(options: AgentsCliOptions): Promise
   const modelList = options.models ? options.models.split(',').map((s) => s.trim()) : ['test-3'];
 
   // If roundtrip requested (or default if no explicit flag specified)
-  const isRoundtrip = options.roundtrip || (!options.apply && !options.rollback);
+  const effectiveApply = Boolean(options.apply || options.write);
+  const isRoundtrip = options.roundtrip || (!effectiveApply && !options.rollback);
 
   if (isRoundtrip) {
     for (const a of agents) {
@@ -731,7 +869,7 @@ export async function runAgentsUpdateCommand(options: AgentsCliOptions): Promise
     return;
   }
 
-  if (options.apply) {
+  if (effectiveApply) {
     await runAgentsApplyCommand(options);
     return;
   }

@@ -70,6 +70,41 @@ function sanitizeBearerApiKey(rawKey: string | undefined): string | undefined {
 }
 
 /**
+ * Scrubs any known candidate API keys, `Bearer <token>` headers, and API-key-shaped
+ * substrings (`sk-...`, `gsk_...`, `AIza...`, `ghp_...`, `xai-...`) from error or diagnostic text.
+ */
+export function redactCandidateKeysAndBearers(
+  rawText: string,
+  candidateKeys: ReadonlyArray<string | undefined> = []
+): string {
+  if (!rawText) return '';
+  let out = rawText;
+
+  const exactSecrets = new Set<string>();
+  for (const raw of candidateKeys) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (trimmed.length >= 4) exactSecrets.add(trimmed);
+    const cleaned = sanitizeBearerApiKey(raw);
+    if (cleaned && cleaned.length >= 4) exactSecrets.add(cleaned);
+  }
+
+  const orderedSecrets = [...exactSecrets].sort((a, b) => b.length - a.length);
+  for (const secret of orderedSecrets) {
+    out = out.split(secret).join('[REDACTED_KEY]');
+  }
+
+  out = out.replace(/Bearer\s+[^\s"',;)\]}]+/gi, 'Bearer [REDACTED_KEY]');
+  out = out.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bgsk_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bAIza[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bgh[pousr]_[A-Za-z0-9_]{12,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bxai-[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_KEY]');
+
+  return out;
+}
+
+/**
  * Scans an OpenAI-compatible /v1/models endpoint strictly using zero-token GET.
  */
 export async function scanOpenAiCompatibleModels(
@@ -86,6 +121,7 @@ export async function scanOpenAiCompatibleModels(
   };
 
   const cleanKey = sanitizeBearerApiKey(options?.apiKey);
+  const knownSecrets = [options?.apiKey, cleanKey];
   if (cleanKey) {
     headers['Authorization'] = `Bearer ${cleanKey}`;
   }
@@ -100,10 +136,11 @@ export async function scanOpenAiCompatibleModels(
     const latencyMs = Date.now() - start;
 
     if (!res.ok) {
+      const safeStatusText = redactCandidateKeysAndBearers(res.statusText || '', knownSecrets).trim();
       return {
         ok: false,
         models: [],
-        error: `HTTP ${res.status} ${res.statusText}`,
+        error: safeStatusText ? `HTTP ${res.status} ${safeStatusText}` : `HTTP ${res.status}`,
         latencyMs,
       };
     }
@@ -132,10 +169,11 @@ export async function scanOpenAiCompatibleModels(
       latencyMs,
     };
   } catch (err: unknown) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
       models: [],
-      error: err instanceof Error ? err.message : String(err),
+      error: redactCandidateKeysAndBearers(rawMsg, knownSecrets),
       latencyMs: Date.now() - start,
     };
   }
