@@ -56,10 +56,13 @@ export function trustCompleteFor(provider: string, entries: CatalogTrustEntry[])
 
 export type ConfirmVerdict = 'CONFIRMED-ABSENT' | 'STILL-EXISTS' | 'AUTH' | 'QUOTA' | 'UNKNOWN' | 'UNSUPPORTED' | 'PROBE-INVALID';
 
+/**
+ * Normalize model ID for Levenshtein hint ranking.
+ * OpenRouter `:free` stays distinct from the paid base model (rule C59 / C82 §3.3).
+ */
 export function normalizeKey(id: string): string {
   let s = id.toLowerCase().replace(/[.]/g, '-');
-  if (s.endsWith(':free')) s = s.slice(0, -5);
-  else if (s.endsWith('-free')) s = s.slice(0, -5);
+  if (s.endsWith('-free')) s = s.slice(0, -5);
   return s;
 }
 
