@@ -418,7 +418,7 @@ describe('C49-T5: 7-Day Simulated Field Rehearsal in os.tmpdir() + 10-Secret Sui
       expect(weekCodes.has('TICK_DURATION_SLOW')).toBe(true);
       expect(weekCodes.has('COMBO_SHRINK_CAP_BLOCKED')).toBe(true);
     },
-    60_000
+    120_000
   );
 
   it('scrubs all 10 secret/PII types across all 8 files AND blocks write (0 files) on every unredacted type in Stage 2', async () => {

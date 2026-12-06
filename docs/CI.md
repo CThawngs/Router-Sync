@@ -16,8 +16,7 @@ Bộ công cụ, mã thoát, luật phân loại và ngưỡng nền hiện tạ
 | `tools/guard/no-secrets.mjs`, `no-personal-paths.mjs`, `no-evidence-in-main.mjs`, `no-force-push.mjs` | Các guard trong `pnpm lint` và pre-push. |
 | `tools/agent/pack-verify.mjs` | Kiểm kê tarball 8 gói `@routersync/*` (allowlist, 0 `.map`/`.env`/secret), `npm publish --dry-run` và cài sạch ở thư mục tạm trên 5 OS. |
 | `tools/agent/resource-variance.mjs` | Đo 5 lượt liên tiếp độ ổn định RSS/thời gian cho kịch bản tài nguyên thấp và kiểm tra ngưỡng trần. |
-| `tools/agent/security-audit.mjs` | Kiểm toán bảo mật đa bề mặt (`repo-files`, `evidence/*`, tarballs, `--with-ci-logs`) và kiểm tra tự động 3 cổng ghi router (`grant`, `approval-token`, `--yes-write-router`). |
-| `tools/agent/c44-track-w.mjs` | Công cụ đo thực nghiệm có ngân sách cho Track W trên `9router@0.5.123` (`w1`, `w3`, `w5`). |
+| `tools/agent/security-audit.mjs` | Kiểm toán bảo mật đa bề mặt (`repo-files`, `evidence/*`, tarballs, `--with-ci-logs`) và kiểm tra tự động 3 cổng ghi router (`grant`, `approval-token`, `unified-write-gate`). |
 | `tools/agent/capture-evidence.mjs` | Lớp bọc `capture.mjs` chuẩn: nạp danh sách tên riêng rồi ghi bản ghi có `sha256`. |
 | `tools/agent/verify-records.mjs`, `verify-package.mjs` | Kiểm gói bằng chứng. Xem §6. |
 | `tools/agent/scan-private-names.mjs` | Đếm (không in) số lần tên riêng xuất hiện ở một ref. |
@@ -106,7 +105,7 @@ Dùng con số của lần chạy gần nhất, đừng dùng bảng này làm h
 
 Run `44788053023` attempt 1: `verify (ubuntu-24.04-arm, node 22)` đỏ ở assertion
 health của daemon (daemon không trả lời health sau 20 s). Assertion đó hiện nằm ở
-`e2e.test.ts:503` (`` expect(ok, `daemon health failed; ${diag()}`) ``; lúc run
+`e2e.test.ts:605` (`` expect(ok, `daemon health failed; ${diag()}`) ``; lúc run
 đó chạy là dòng `470`). Run có `pnpm build`. Chưa giải thích, chưa tái hiện.
 
 Nhãn `[E2E-DAEMON-HEALTH-SIGNAL]`: khi log job đỏ có chuỗi

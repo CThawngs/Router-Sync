@@ -75,10 +75,9 @@ bước quota đều hoạt động **độc lập ở phía client**:
 | xen kẽ provider | Tối đa 3 request liên tiếp tới cùng provider; giữa hai request cùng provider cách ít nhất 3 giây. |
 
 Số request đã dùng ở các vòng trước là **ước lượng**: cộng số dòng kết quả trong
-các tệp `*.out.txt` của `evidence/c32` … `evidence/c39`. Chạy
-`node tools/agent/x40-evidence.mjs` để in số theo từng nhánh — đừng gõ tay. Ở lần
+các tệp `*.out.txt` của `evidence/c32` … `evidence/c39`. Ở lần
 đo C40, con số đó là **381** (trong đó C32 = 354, C38 = 22, C39 = 5); các nhánh
-đã xóa hoặc không còn tệp kết quả thì in 0. Con số này là ước lượng dưới, vì một
+đã xóa hoặc không còn tệp kết quả thì tính là 0. Con số này là ước lượng dưới, vì một
 số vòng không lưu đầu ra dạng dòng kết quả.
 
 ## Đọc kết quả

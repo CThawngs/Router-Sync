@@ -26,11 +26,11 @@ Previously, `comboModels` in router state contained only provider model IDs insi
 
 **Status:** Mitigated Client-Side (`W2`, PR #67 `dd3407b`)
 
-On `9router@0.5.123` with `ponytailEnabled=true` (observed in C43 `R1` and C44 `W1`/`W3`; see `docs/9router-combo-findings.md`), streaming `POST /v1/chat/completions` (`stream: true`) responses return `HTTP 200 OK` while frequently writing `0` rows to 9Router's `usageHistory` SQLite table (`W3`: `sent=3`, `usageHistory=0`; `W1`: `sent=3`, `usageHistory=1`). Any budget or quota guard that relied solely on `usageHistory` row counts could therefore undercount free-tier consumption during streaming probes.
+On `9router@0.5.123` with `ponytailEnabled=true` (observed in C43 `R1` and C44 `W1`/`W3`), streaming `POST /v1/chat/completions` (`stream: true`) responses return `HTTP 200 OK` while frequently writing `0` rows to 9Router's `usageHistory` SQLite table (`W3`: `sent=3`, `usageHistory=0`; `W1`: `sent=3`, `usageHistory=1`). Any budget or quota guard that relied solely on `usageHistory` row counts could therefore undercount free-tier consumption during streaming probes.
 
 **Resolution:** `RequestBudget`, `recentQuotaSteps`, and `reconcileSentVsUsage` in `packages/cli/src/commands/combos-budget.ts` and `packages/cli/src/commands/combos-probe.ts` enforce `--budget <n>` and 30-minute `SKIPPED-QUOTA` cooldowns (`#<attempt>` suffix stripping and combo-mode `http=429` + `quota=1` matching) strictly from client-sent HTTP requests, guard empty-key regex replacement in `packages/cli/src/commands/combos-reliability.ts`, and print explicit reconciliation at run end (`đối chiếu usage: sent=<N> usageHistory=<M> lệch=<N-M>`).
 
-**Verified in:** `packages/cli/test/combos-budget.test.ts`, `test/agent/c44-track-w.node.test.mjs`.
+**Verified in:** `packages/cli/test/combos-budget.test.ts`, `packages/cli/test/combos-probe-r1.test.ts`.
 
 ## 4. External-CWD Tier-0 `tick` / `tick_if_due` Handoff, Custom-Node Alias Catalog Lookup & Unverifiable Provider Telemetry — **Resolved (`RS-FIELD-01..03`)**
 
@@ -53,3 +53,39 @@ A full local `pnpm test` on the project owner's Windows host reported `Test File
 2. `packages/cli/test/c49-t5-rehearsal-and-secrets.test.ts:126:3` — "simulates 7 days of scheduled ticks, catches all 5 planted anomalies on Days 2-6, and emits 0 anomalies on normal Days 1 & 7". Error: `Test timed out in 60000ms`. Cause: host free RAM was measured at 0.5-1.17 GiB; running the whole suite with a reduced worker count stretched this 7-day simulated rehearsal past its 60 s default timeout. Re-running only that file on the same host passed `2/2` in ~48 s with no code change. Decision: document here; CI runners have sufficient memory. No production code or timeout constant was changed.
 
 **Verified in:** local full-suite run on the host (2026-11-28), isolated re-run of `c49-t5-rehearsal-and-secrets.test.ts` (`EXITCODE=0`, 2/2), and CI check runs for PR #89 (18/18 `success`).
+
+## 6. Same-OS-User Threat Model & Interactive TTY Gate Scope — **By Design (Documented Boundary, ADR-C73 / C74)**
+
+**Status:** Documented Boundary (`ADR-C73`, `C74`)
+
+RouterSync's unified write gate (`WriteAuditContext` + single-use HMAC `ApprovalToken` + two-phase `apply-history.json` receipts + interactive `TTY` `chạy` prompt) **blocks** accidental non-interactive writes, inherited `ROUTERSYNC_ALLOW_LIVE_*` flags, direct `adapter.apply()` / `applyPlan()` calls without an authorization context, token replay (`token_already_consumed`), and cross-origin browser requests (`127.0.0.1` loopback + `Origin` allowlist). However, it **does not block** a deliberate process running under the **same OS user** that reads `<STATE_DIR>/consent-signing.key` from disk, mutates user-owned SQLite/config files directly, or spawns a pseudo-terminal (`PTY` / Windows `ConPTY` where `isTTY === true`). Hardware/OS-level mitigations (OS keystore with user-presence gate, separate OS user ACLs for agents, and out-of-band native OS / WebAuthn confirmation) remain future work documented in `docs/adr/ADR-C73-UNIFIED-WRITE-GATE.md`.
+
+**Verified in:** `packages/cli/test/c73-write-gate-and-l3.test.ts`, `packages/cli/test/p0-1-write-gate.test.ts`.
+
+## 7. Provider Scan Coverage: Encrypted OmniRoute Keys, OAuth/Custom Prefixes & Upstream Catalog Volatility — **Known Operational Limitation (Fail-Closed)**
+
+**Status:** Known Operational Limitation (`C74`–`C84`, Fail-Closed)
+
+1. **Encrypted OmniRoute provider secrets:** Standalone `--router omniroute` scans cannot decrypt OmniRoute's internal encrypted provider credentials (`SYNC-NOOP`); combined multi-router runs reuse matching cleartext keys from 9Router (`BORROWED-KEY`) in volatile memory only.
+2. **OAuth & parameter-gated providers (`UNVERIFIABLE != ABSENT`):** Providers managed via browser/router OAuth sessions, custom gateway prefixes (`oc`, `ocz`), or account-scoped parameters (for example Cloudflare Workers AI `accountId`) classify as `UNVERIFIABLE` rather than `ABSENT`, proposing `0` false removals.
+3. **Volatile upstream catalogs:** `SHRINK-GUARD-BLOCKED` (`30%` default threshold) and two-scan confirmation protect against transient upstream catalog drops (such as partial Hugging Face or NVIDIA `/v1/models` responses).
+
+**Verified in:** `packages/cli/test/c75-provider-alias-and-content-hash.test.ts`, `packages/cli/test/verify.test.ts`.
+
+## 8. Price Metadata Gaps (`PRICE_UNVERIFIED`), `10%` Per-Round Rank Shrink Cap & Step-Length Read-Back — **Known Operational Limitation**
+
+**Status:** Known Operational Limitation (`C74`–`C84`)
+
+1. **Price metadata gaps (`PRICE_UNVERIFIED`):** Models absent from public price tables (or using vendor-specific `/` vs `:` IDs without pricing rows in `model-catalog.json`, aside from explicit `:free` suffix precedence enforced in C74) are labeled `PRICE_UNVERIFIED` and retained fail-safe during `rank`.
+2. **`10%` per-round shrink cap:** Automated `tick` / `rank` pruning removes at most `10%` of a target combo's steps per cycle (`TARGET_REMOVAL_MAX_SHRINK_RATIO = 0.10`), so heavily stale combos require multiple cycles or an explicit human-reviewed plan apply.
+3. **Pre-write SQLite backups:** Every router write creates a full SQLite backup verified with `PRAGMA integrity_check = ok`, retained in a bounded per-router ring buffer (`K = 5` verified backups per router plus `apply-history.json` receipt pinning).
+
+**Verified in:** `packages/cli/test/c74-cost-and-mutations.test.ts`, `packages/cli/test/backup-router-db.test.ts`.
+
+## 9. 100% Zero-Token Automation Guarantee vs Explicit Active Probes — **Documented Contract**
+
+**Status:** Documented Contract (`C74`–`C84`)
+
+100% of routine discovery, verification, planning, ranking, syncing, scheduled `tick`, loopback `daemon`, and all 29 MCP tools spend **`0` inference tokens** — calling only `GET /models`, local SQLite/config reads, and allowlisted public catalog/deprecation pages, enforced at runtime by `packages/core/src/cost/outbound-guard.ts`. The sole opt-in live diagnostic exceptions are `routersync combos probe` (which defaults to dry-run and sends bounded `max_tokens: 8` probes **only** when `--yes-spend-tokens` is explicitly passed by a human) and `routersync router watch` **only** when `--combo <name>` is explicitly supplied.
+
+**Verified in:** `packages/cli/test/c74-cost-and-mutations.test.ts`, `packages/cli/test/combos-probe-r1.test.ts`.
