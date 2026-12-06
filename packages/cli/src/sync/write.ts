@@ -52,12 +52,24 @@ export {
   revokeLiveWriteToken,
 };
 
-/** Build identifier taken from the CLI package manifest so it never drifts. */
-export function cliBuildIdentifier(): string {
+/** Build identifier taken from the CLI package manifest (`../../package.json` from both `src/sync/` and `dist/sync/`). */
+export function cliBuildIdentifier(
+  manifestUrl: string | URL = new URL('../../package.json', import.meta.url)
+): string {
   try {
-    const manifest = new URL('../../../package.json', import.meta.url);
-    const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8')) as { version?: string };
-    return `@routersync/cli@${parsed.version ?? '0.0.0'}`;
+    const parsed = JSON.parse(fs.readFileSync(manifestUrl, 'utf8')) as {
+      name?: string;
+      version?: string;
+    };
+    const name =
+      typeof parsed.name === 'string' && parsed.name.trim().length > 0
+        ? parsed.name.trim()
+        : '@routersync/cli';
+    const version =
+      typeof parsed.version === 'string' && parsed.version.trim().length > 0
+        ? parsed.version.trim()
+        : '0.0.0';
+    return `${name}@${version}`;
   } catch {
     return '@routersync/cli@0.0.0';
   }
