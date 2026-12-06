@@ -2,9 +2,9 @@
  * packages/cli/src/sync/static-plan.ts
  *
  * Strict `schemaVersion: 1` static combo-removal plan validator, `planHash`
- * double-verifier, WAL-safe `mode=ro` live SQLite pre-flight verifier, `R5`
- * exact integer gate predicate, and `EOL-410`-separated summary formatters
- * (`ADR-PR-A-APPLY-PLAN`).
+ * double-verifier (including optional `provenance` hash-lock), WAL-safe
+ * `mode=ro` live SQLite pre-flight verifier, `R5` exact integer gate predicate,
+ * and `EOL-410` & `NON-CHAT` separated summary formatters (`ADR-PR-A-APPLY-PLAN`).
  *
  * Guarantees:
  *  - Zero network calls, zero HTTP probes, zero pricing inference.
@@ -27,7 +27,14 @@ import {
 import { computeComboContentHash, extractOrderedComboSteps } from './combo-content-hash.js';
 import { BIG_REMOVAL_COUNT, MIN_STEPS } from './plan.js';
 
-export const STATIC_PLAN_REASONS = ['PU', 'PAID', 'ABS', 'DUP', 'EOL-410'] as const;
+export const STATIC_PLAN_REASONS = [
+  'PU',
+  'PAID',
+  'ABS',
+  'DUP',
+  'EOL-410',
+  'NON-CHAT',
+] as const;
 export type StaticPlanReason = (typeof STATIC_PLAN_REASONS)[number];
 
 export type StaticPlanErrorCode =
@@ -35,6 +42,7 @@ export type StaticPlanErrorCode =
   | 'PLAN_HASH_MISMATCH'
   | 'STATIC_PLAN_SCHEMA_INVALID'
   | 'EOL_410_EVIDENCE_INVALID'
+  | 'NON_CHAT_EVIDENCE_INVALID'
   | 'MIN_STEPS_VIOLATION'
   | 'EXCLUDED_TEST_COMBO'
   | 'IMMUTABLE_URI_FORBIDDEN'
@@ -93,6 +101,27 @@ export const Eol410EvidenceSchema = z
   })
   .strict();
 
+export const NON_CHAT_MODALITIES = [
+  'embedding',
+  'rerank',
+  'safety',
+  'detector',
+  'speech',
+  'translation',
+  'image',
+  'video',
+  'other-non-chat',
+] as const;
+export type NonChatModality = (typeof NON_CHAT_MODALITIES)[number];
+
+export const NonChatEvidenceSchema = z
+  .object({
+    modality: z.enum(NON_CHAT_MODALITIES),
+    source: z.string().trim().min(1).max(300),
+    note: z.string().trim().min(1).max(500),
+  })
+  .strict();
+
 export const NonEolRemovalItemSchema = z
   .object({
     indexBefore: z.number().int().nonnegative(),
@@ -110,9 +139,19 @@ export const Eol410RemovalItemSchema = z
   })
   .strict();
 
+export const NonChatRemovalItemSchema = z
+  .object({
+    indexBefore: z.number().int().nonnegative(),
+    modelId: z.string().trim().min(1),
+    reason: z.literal('NON-CHAT'),
+    evidence: NonChatEvidenceSchema,
+  })
+  .strict();
+
 export const StaticPlanRemovalItemSchema = z.discriminatedUnion('reason', [
   NonEolRemovalItemSchema,
   Eol410RemovalItemSchema,
+  NonChatRemovalItemSchema,
 ]);
 
 export const StaticPlanComboSchema = z
@@ -128,36 +167,33 @@ export const StaticPlanComboSchema = z
   })
   .strict();
 
+export const StaticPlanProvenanceSchema = z
+  .object({
+    generatedAt: z
+      .string()
+      .trim()
+      .min(10)
+      .refine(isValidIsoCalendarDateOrTimestamp, {
+        message: 'provenance.generatedAt must be a valid ISO-8601 calendar date or timestamp',
+      }),
+    generatorCommand: z.string().trim().min(1).max(500),
+    expiryRule: z.literal('invalidate-on-any-preComboSha256-drift'),
+    baselineRefs: z.array(z.string().trim().min(1).max(300)).max(20).optional(),
+  })
+  .strict();
+
 export const StaticPlanFileSchema = z
   .object({
     schemaVersion: z.literal(1),
     planHash: z.string().regex(HEX_64_RE),
+    provenance: StaticPlanProvenanceSchema.optional(),
     combos: z.array(StaticPlanComboSchema).min(1),
   })
   .strict();
 
 export type Eol410Evidence = z.infer<typeof Eol410EvidenceSchema>;
-export type NonChatModality =
-  | 'embedding'
-  | 'rerank'
-  | 'safety'
-  | 'detector'
-  | 'speech'
-  | 'translation'
-  | 'image'
-  | 'video'
-  | 'other-non-chat';
-export interface NonChatEvidence {
-  modality: NonChatModality;
-  source: string;
-  note: string;
-}
-export interface StaticPlanProvenance {
-  generatedAt: string;
-  generatorCommand: string;
-  expiryRule: 'invalidate-on-any-preComboSha256-drift';
-  baselineRefs?: string[] | undefined;
-}
+export type NonChatEvidence = z.infer<typeof NonChatEvidenceSchema>;
+export type StaticPlanProvenance = z.infer<typeof StaticPlanProvenanceSchema>;
 export type StaticPlanRemovalItem = z.infer<typeof StaticPlanRemovalItemSchema>;
 export type StaticPlanCombo = z.infer<typeof StaticPlanComboSchema>;
 export type StaticPlanFile = z.infer<typeof StaticPlanFileSchema>;
@@ -184,6 +220,7 @@ export interface ValidatedStaticPlan extends StaticPlanFile {
 export interface StaticPlanPreviewJson {
   mode: 'preview' | 'apply';
   planHash: string;
+  provenance?: StaticPlanProvenance | undefined;
   totalBefore: number;
   totalAfter: number;
   totalRemovals: number;
@@ -199,6 +236,7 @@ function emptyReasonCounts(): Record<StaticPlanReason, number> {
     ABS: 0,
     DUP: 0,
     'EOL-410': 0,
+    'NON-CHAT': 0,
   };
 }
 
@@ -207,7 +245,7 @@ export function computeStaticPlanHashFromBody(rawWithoutPlanHash: unknown): stri
   return createHash('sha256').update(canonicalPayload, 'utf8').digest('hex').toLowerCase();
 }
 
-function preInspectRawEol410Evidence(rawObj: Record<string, unknown>): void {
+function preInspectRawReasonEvidence(rawObj: Record<string, unknown>): void {
   const rawCombos = rawObj['combos'];
   if (!Array.isArray(rawCombos)) return;
 
@@ -227,6 +265,14 @@ function preInspectRawEol410Evidence(rawObj: Record<string, unknown>): void {
           throw new StaticPlanValidationError(
             'EOL_410_EVIDENCE_INVALID',
             `combos[${cIdx}].removals[${rIdx}] with reason "EOL-410" requires strict evidence { httpStatus: 410, eolDate: "<valid ISO-8601>" } (${evRes.error.issues.map((i) => i.message).join('; ')})`
+          );
+        }
+      } else if (rec['reason'] === 'NON-CHAT') {
+        const ncRes = NonChatRemovalItemSchema.safeParse(rec);
+        if (!ncRes.success) {
+          throw new StaticPlanValidationError(
+            'NON_CHAT_EVIDENCE_INVALID',
+            `combos[${cIdx}].removals[${rIdx}] with reason "NON-CHAT" requires strict evidence { modality, source, note } (${ncRes.error.issues.map((i) => i.message).join('; ')})`
           );
         }
       }
@@ -264,7 +310,7 @@ export function validateAndVerifyStaticPlan(
   }
 
   const rawObj = rawParsed as Record<string, unknown>;
-  preInspectRawEol410Evidence(rawObj);
+  preInspectRawReasonEvidence(rawObj);
 
   const parsedResult = StaticPlanFileSchema.safeParse(rawObj);
   if (!parsedResult.success) {
@@ -275,11 +321,21 @@ export function validateAndVerifyStaticPlan(
   }
   const parsed = parsedResult.data;
 
-  // Cross-combo per-ID EOL-410 consistency check (C93 §2.2)
+  // Cross-combo per-ID EOL-410 & NON-CHAT consistency check (C93 §2.2 & C94 §3.2)
   const eolEvidenceByModelId = new Map<string, { httpStatus: 410; eolDate: string }>();
+  const nonChatEvidenceByModelId = new Map<
+    string,
+    { modality: NonChatModality; source: string; note: string }
+  >();
   for (const combo of parsed.combos) {
     for (const item of combo.removals) {
       if (item.reason === 'EOL-410') {
+        if (nonChatEvidenceByModelId.has(item.modelId)) {
+          throw new StaticPlanValidationError(
+            'NON_CHAT_EVIDENCE_INVALID',
+            `Conflicting EOL-410 and NON-CHAT reasons across combos for model "${item.modelId}".`
+          );
+        }
         const normalizedDate = item.evidence.eolDate.trim();
         const prev = eolEvidenceByModelId.get(item.modelId);
         if (prev && (prev.httpStatus !== item.evidence.httpStatus || prev.eolDate !== normalizedDate)) {
@@ -292,6 +348,31 @@ export function validateAndVerifyStaticPlan(
           httpStatus: 410,
           eolDate: normalizedDate,
         });
+      } else if (item.reason === 'NON-CHAT') {
+        if (eolEvidenceByModelId.has(item.modelId)) {
+          throw new StaticPlanValidationError(
+            'NON_CHAT_EVIDENCE_INVALID',
+            `Conflicting EOL-410 and NON-CHAT reasons across combos for model "${item.modelId}".`
+          );
+        }
+        const normalizedEv = {
+          modality: item.evidence.modality,
+          source: item.evidence.source.trim(),
+          note: item.evidence.note.trim(),
+        };
+        const prevNc = nonChatEvidenceByModelId.get(item.modelId);
+        if (
+          prevNc &&
+          (prevNc.modality !== normalizedEv.modality ||
+            prevNc.source !== normalizedEv.source ||
+            prevNc.note !== normalizedEv.note)
+        ) {
+          throw new StaticPlanValidationError(
+            'NON_CHAT_EVIDENCE_INVALID',
+            `Inconsistent NON-CHAT evidence across combos for model "${item.modelId}".`
+          );
+        }
+        nonChatEvidenceByModelId.set(item.modelId, normalizedEv);
       }
     }
   }
@@ -553,17 +634,24 @@ export function formatStaticPlanPreviewTables(plan: ValidatedStaticPlan): string
   const rc = plan.reasonCounts;
   const lines: string[] = [
     `APPLY-PLAN-SUMMARY planHash=${plan.planHash} combos=${plan.combos.length} steps=${plan.totalBefore}->${plan.totalAfter} totalRemovals=${plan.totalRemovals}`,
-    'Reason Breakdown (EOL-410 separated):',
-    `  PU | PAID | ABS | DUP | EOL-410 | TOTAL`,
-    `  ${rc.PU} | ${rc.PAID} | ${rc.ABS} | ${rc.DUP} | ${rc['EOL-410']} | ${plan.totalRemovals}`,
-    'Per-Combo Breakdown:',
-    '  router/comboName | before -> after | removed | shrinkPct (%) | PU | PAID | ABS | DUP | EOL-410',
   ];
+  if (plan.provenance) {
+    lines.push(
+      `Plan Provenance: generatedAt=${plan.provenance.generatedAt} expiryRule=${plan.provenance.expiryRule} generatorCommand=${plan.provenance.generatorCommand}`
+    );
+  }
+  lines.push(
+    'Reason Breakdown (EOL-410 & NON-CHAT separated):',
+    `  PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | TOTAL`,
+    `  ${rc.PU} | ${rc.PAID} | ${rc.ABS} | ${rc.DUP} | ${rc['EOL-410']} | ${rc['NON-CHAT']} | ${plan.totalRemovals}`,
+    'Per-Combo Breakdown:',
+    '  router/comboName | before -> after | removed | shrinkPct (%) | PU | PAID | ABS | DUP | EOL-410 | NON-CHAT'
+  );
 
   for (const cs of plan.comboSummaries) {
     const crc = cs.reasonCounts;
     lines.push(
-      `  ${cs.router}/${cs.comboName} | ${cs.stepsBeforeCount} -> ${cs.stepsAfterCount} | -${cs.removedCount} | ${cs.shrinkPct.toFixed(2)}% | ${crc.PU} | ${crc.PAID} | ${crc.ABS} | ${crc.DUP} | ${crc['EOL-410']}`
+      `  ${cs.router}/${cs.comboName} | ${cs.stepsBeforeCount} -> ${cs.stepsAfterCount} | -${cs.removedCount} | ${cs.shrinkPct.toFixed(2)}% | ${crc.PU} | ${crc.PAID} | ${crc.ABS} | ${crc.DUP} | ${crc['EOL-410']} | ${crc['NON-CHAT']}`
     );
   }
 
@@ -577,6 +665,22 @@ export function buildStaticPlanPreviewJson(
   return {
     mode,
     planHash: sanitizeUntrustedString(plan.planHash, 128),
+    ...(plan.provenance
+      ? {
+          provenance: {
+            generatedAt: sanitizeUntrustedString(plan.provenance.generatedAt, 128),
+            generatorCommand: sanitizeUntrustedString(plan.provenance.generatorCommand, 500),
+            expiryRule: plan.provenance.expiryRule,
+            ...(plan.provenance.baselineRefs
+              ? {
+                  baselineRefs: plan.provenance.baselineRefs.map((r) =>
+                    sanitizeUntrustedString(r, 300)
+                  ),
+                }
+              : {}),
+          },
+        }
+      : {}),
     totalBefore: plan.totalBefore,
     totalAfter: plan.totalAfter,
     totalRemovals: plan.totalRemovals,
@@ -587,6 +691,7 @@ export function buildStaticPlanPreviewJson(
       ABS: plan.reasonCounts.ABS,
       DUP: plan.reasonCounts.DUP,
       'EOL-410': plan.reasonCounts['EOL-410'],
+      'NON-CHAT': plan.reasonCounts['NON-CHAT'],
     },
     combos: plan.comboSummaries.map((c) => ({
       router: c.router,
@@ -602,6 +707,7 @@ export function buildStaticPlanPreviewJson(
         ABS: c.reasonCounts.ABS,
         DUP: c.reasonCounts.DUP,
         'EOL-410': c.reasonCounts['EOL-410'],
+        'NON-CHAT': c.reasonCounts['NON-CHAT'],
       },
     })),
   };

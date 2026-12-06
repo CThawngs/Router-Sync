@@ -123,6 +123,33 @@ interface CompletedRouterWrite {
   receiptIds: string[];
 }
 
+async function rollbackCompletedRouters(
+  routersToRevert: readonly CompletedRouterWrite[]
+): Promise<boolean> {
+  let allRestored = true;
+  for (const toRevert of routersToRevert) {
+    const ok = await compensateRouterWriteAfterFailure({
+      primaryAudit: toRevert.primaryAudit,
+      targets: toRevert.targets,
+      dbPath: toRevert.dbPath,
+      receiptIds: toRevert.receiptIds,
+      readBackLevel: 'db-real',
+      performRollback: async (rbAudit) => {
+        const rbOutcome = restoreCombosFromBackup(
+          toRevert.router,
+          toRevert.backupPath,
+          rbAudit
+        );
+        return rbOutcome.errors.length === 0;
+      },
+    });
+    if (!ok) {
+      allRestored = false;
+    }
+  }
+  return allRestored;
+}
+
 export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Promise<void> {
   try {
     // 1. Strict Interactive TTY Gate FIRST on `--apply` (before reading files or config)
@@ -163,7 +190,7 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
     // 4. Global WAL-safe mode=ro pre-flight across ALL routers before prompting or backing up
     const preflightDbPaths = verifyStaticPlanAgainstLiveDbs(validatedPlan);
 
-    // 5. Render preview summary (`PU | PAID | ABS | DUP | EOL-410`)
+    // 5. Render preview summary (`PU | PAID | ABS | DUP | EOL-410 | NON-CHAT`)
     if (!options.apply) {
       if (options.json) {
         const jsonPayload = buildStaticPlanPreviewJson(validatedPlan, 'preview');
@@ -221,109 +248,105 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
       routers: {},
     };
     const completedRouters: CompletedRouterWrite[] = [];
+    let crossRouterCompensated = false;
 
-    for (const router of affectedRouters) {
-      const combosForRouter = validatedPlan.combos.filter(
-        (c) => c.router === router && c.removals.length > 0
-      );
-      if (combosForRouter.length === 0) continue;
-
-      const plannedDbPath = preflightDbPaths[router];
-      assertWriteTargetMatchesPlan(router, plannedDbPath);
-      const dbPath = path.resolve(locateRouterDb(router));
-
-      const backup = backupSqliteDbAtPath(dbPath, backupsDirectory(), router, {
-        stateDir: controlStateDir,
-        pruneBackups: false,
-      });
-      if (backup.integrity !== 'ok' || backup.bytes <= 0) {
-        throw new Error(
-          `APPLY_PLAN_BACKUP_FAILED: router=${router} integrity=${backup.integrity} bytes=${backup.bytes}`
+    try {
+      for (const router of affectedRouters) {
+        const combosForRouter = validatedPlan.combos.filter(
+          (c) => c.router === router && c.removals.length > 0
         );
-      }
+        if (combosForRouter.length === 0) continue;
 
-      const fenceBefore = tableFenceAtPath(dbPath);
-      const fenceDetailBefore = tableFenceDetail(router);
-      const changes: ComboChange[] = combosForRouter.map((c) => ({
-        id: c.comboId,
-        name: c.comboName,
-        remove: c.removals.map((r) => r.modelId),
-        removeIndices: c.removals.map((r) => r.indexBefore),
-        expectedPreComboSha256: c.preComboSha256,
-        expectedPostComboSha256: c.postComboSha256,
-        expectedStepsAfter: c.stepsAfter,
-      }));
-      const targets = changes.map((c) => `router:${router}/${c.name}`);
+        const plannedDbPath = preflightDbPaths[router];
+        assertWriteTargetMatchesPlan(router, plannedDbPath);
+        const dbPath = path.resolve(locateRouterDb(router));
 
-      const approvalToken = mintCliHumanConfirmedToken({
-        stateDir: controlStateDir,
-        targetPaths: [dbPath],
-        planHash: validatedPlan.planHash,
-        targets,
-        verifiedOrigin: true,
-      });
-
-      const primaryAudit: WriteAuditContext = {
-        operation: 'apply-plan',
-        planHash: validatedPlan.planHash,
-        source: 'routersync-cli',
-        build: cliBuildIdentifier(),
-        stateDir: controlStateDir,
-        approvalToken,
-        backupPath: backup.path,
-        snapshotOrBackupRef: backup.path,
-        fenceBeforeDigest: fenceBefore.digest,
-        targets,
-      };
-
-      options.beforeRouterWriteHook?.(router, dbPath);
-
-      const outcome = applyStepRemovals(router, changes, primaryAudit);
-
-      options.afterRouterWriteBeforeVerifyHook?.(router, dbPath);
-
-      const fenceDetailAfter = tableFenceDetail(router);
-      const fenceDiff = diffFenceTables(fenceDetailBefore, fenceDetailAfter);
-      const orderedOk =
-        outcome.errors.length === 0 && verifyOrderedStepsReadBack(router, changes, dbPath);
-
-      const currentCompleted: CompletedRouterWrite = {
-        router,
-        dbPath,
-        backupPath: backup.path,
-        primaryAudit,
-        targets,
-        receiptIds: outcome.receiptIds ?? [],
-      };
-
-      if (fenceDiff.verdict !== 'PASS' || fenceDiff.unexpectedDiff !== 0 || !orderedOk) {
-        for (const toRevert of [currentCompleted, ...completedRouters]) {
-          await compensateRouterWriteAfterFailure({
-            primaryAudit: toRevert.primaryAudit,
-            targets: toRevert.targets,
-            dbPath: toRevert.dbPath,
-            receiptIds: toRevert.receiptIds,
-            readBackLevel: 'db-real',
-            performRollback: async (rbAudit) => {
-              const rbOutcome = restoreCombosFromBackup(
-                toRevert.router,
-                toRevert.backupPath,
-                rbAudit
-              );
-              return rbOutcome.errors.length === 0;
-            },
-          });
+        const backup = backupSqliteDbAtPath(dbPath, backupsDirectory(), router, {
+          stateDir: controlStateDir,
+          pruneBackups: false,
+        });
+        if (backup.integrity !== 'ok' || backup.bytes <= 0) {
+          throw new Error(
+            `APPLY_PLAN_BACKUP_FAILED: router=${router} integrity=${backup.integrity} bytes=${backup.bytes}`
+          );
         }
-        throw new Error(
-          `APPLY_PLAN_READ_BACK_FAILED: post-write ordered read-back or tableFence check failed on router=${router} (verdict=${fenceDiff.verdict}, orderedOk=${orderedOk}); automatic rollback executed.`
-        );
-      }
 
-      completedRouters.push(currentCompleted);
-      syncRecord.routers[router] = {
-        backup: backup.path,
-        changed: outcome.written.map((w) => w.name),
-      };
+        const fenceBefore = tableFenceAtPath(dbPath);
+        const fenceDetailBefore = tableFenceDetail(router);
+        const changes: ComboChange[] = combosForRouter.map((c) => ({
+          id: c.comboId,
+          name: c.comboName,
+          remove: c.removals.map((r) => r.modelId),
+          removeIndices: c.removals.map((r) => r.indexBefore),
+          expectedPreComboSha256: c.preComboSha256,
+          expectedPostComboSha256: c.postComboSha256,
+          expectedStepsAfter: c.stepsAfter,
+        }));
+        const targets = changes.map((c) => `router:${router}/${c.name}`);
+
+        const approvalToken = mintCliHumanConfirmedToken({
+          stateDir: controlStateDir,
+          targetPaths: [dbPath],
+          planHash: validatedPlan.planHash,
+          targets,
+          verifiedOrigin: true,
+        });
+
+        const primaryAudit: WriteAuditContext = {
+          operation: 'apply-plan',
+          planHash: validatedPlan.planHash,
+          source: 'routersync-cli',
+          build: cliBuildIdentifier(),
+          stateDir: controlStateDir,
+          approvalToken,
+          backupPath: backup.path,
+          snapshotOrBackupRef: backup.path,
+          fenceBeforeDigest: fenceBefore.digest,
+          targets,
+        };
+
+        options.beforeRouterWriteHook?.(router, dbPath);
+
+        const outcome = applyStepRemovals(router, changes, primaryAudit);
+
+        options.afterRouterWriteBeforeVerifyHook?.(router, dbPath);
+
+        const fenceDetailAfter = tableFenceDetail(router);
+        const fenceDiff = diffFenceTables(fenceDetailBefore, fenceDetailAfter);
+        const orderedOk =
+          outcome.errors.length === 0 && verifyOrderedStepsReadBack(router, changes, dbPath);
+
+        const currentCompleted: CompletedRouterWrite = {
+          router,
+          dbPath,
+          backupPath: backup.path,
+          primaryAudit,
+          targets,
+          receiptIds: outcome.receiptIds ?? [],
+        };
+
+        if (fenceDiff.verdict !== 'PASS' || fenceDiff.unexpectedDiff !== 0 || !orderedOk) {
+          crossRouterCompensated = true;
+          const rollbackOk = await rollbackCompletedRouters([
+            currentCompleted,
+            ...[...completedRouters].reverse(),
+          ]);
+          throw new Error(
+            `APPLY_PLAN_READ_BACK_FAILED: post-write ordered read-back or tableFence check failed on router=${router} (verdict=${fenceDiff.verdict}, orderedOk=${orderedOk}, rollbackOk=${rollbackOk}); automatic rollback executed.`
+          );
+        }
+
+        completedRouters.push(currentCompleted);
+        syncRecord.routers[router] = {
+          backup: backup.path,
+          changed: outcome.written.map((w) => w.name),
+        };
+      }
+    } catch (routerErr) {
+      if (!crossRouterCompensated && completedRouters.length > 0) {
+        await rollbackCompletedRouters([...completedRouters].reverse());
+      }
+      throw routerErr;
     }
 
     if (completedRouters.length > 0) {
