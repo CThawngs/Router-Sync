@@ -141,8 +141,27 @@ export function assertWriteTargetMatchesPlan(
 export interface ComboChange {
   id: string;
   name: string;
-  /** Exact step strings to drop. Position is never used as an identifier. */
+  /** Exact step strings to drop. */
   remove: string[];
+  /**
+   * Optional 0-based indices into stepsBefore for positional static-plan removal (PR-A).
+   * Must be strictly ascending and 1-to-1 aligned with `remove`.
+   */
+  removeIndices?: readonly number[] | undefined;
+  /** Expected 64-hex computeComboContentHash before write (verified inside BEGIN IMMEDIATE). */
+  expectedPreComboSha256?: string | undefined;
+  /** Expected 64-hex computeComboContentHash after write (verified after DB close in mode=ro). */
+  expectedPostComboSha256?: string | undefined;
+  /** Expected ordered step IDs after write (verified element-by-element after DB close). */
+  expectedStepsAfter?: readonly string[] | undefined;
+}
+
+export function verifyOrderedStepsReadBack(
+  _router: RouterName,
+  _changes: readonly ComboChange[],
+  _dbPath?: string
+): boolean {
+  throw new Error('NOT_IMPLEMENTED_RED_FIRST');
 }
 
 export interface ComboReorderChange {
@@ -163,6 +182,7 @@ export interface ApplyOutcome {
   before: Record<string, number>;
   after: Record<string, number>;
   errors: string[];
+  receiptIds?: string[] | undefined;
 }
 
 export interface ReorderOutcome {

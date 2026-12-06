@@ -32,12 +32,19 @@ export const APPROVAL_TOKENS_FILENAME = 'approval-tokens.json';
 const HEX_64_RE = /^[0-9a-f]{64}$/i;
 const MAX_STORED_TOKENS = 250;
 
+export function normalizeCanonicalTargetPaths(
+  _targetPaths?: readonly string[] | undefined
+): string[] | undefined {
+  throw new Error('NOT_IMPLEMENTED_RED_FIRST');
+}
+
 export function computePersistentTokenPayload(
   nonceHex: string,
   planHash: string,
   createdAt: number,
   expiresAt: number,
-  allowedTargets?: string[] | undefined
+  allowedTargets?: string[] | undefined,
+  _allowedTargetPaths?: string[] | undefined
 ): string {
   const targetsSuffix =
     allowedTargets && allowedTargets.length > 0
@@ -109,6 +116,7 @@ export interface IssuedPersistentApprovalToken {
   token: string;
   planHash: string;
   allowedTargets?: string[] | undefined;
+  allowedTargetPaths?: string[] | undefined;
   sandboxOnly?: boolean | undefined;
   issuedVia?: ApprovalTokenOrigin | undefined;
   createdAt: number;
@@ -119,6 +127,7 @@ export interface IssuedPersistentApprovalToken {
 export interface IssuePersistentApprovalTokenMeta {
   issuedVia?: ApprovalTokenOrigin | undefined;
   sandboxOnly?: boolean | undefined;
+  allowedTargetPaths?: readonly string[] | undefined;
 }
 
 export function issuePersistentApprovalToken(
@@ -305,7 +314,8 @@ export function verifyPersistentApprovalToken(
   token: string,
   planHash: string,
   requestedTargets?: string[] | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  _requestedTargetPaths?: readonly string[] | undefined
 ): PersistentTokenVerifyResult {
   const res = verifyPersistentApprovalTokenInternal(
     explicitStateDir,
@@ -323,7 +333,8 @@ export function verifyAndConsumePersistentApprovalToken(
   token: string,
   planHash: string,
   requestedTargets?: string[] | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  _requestedTargetPaths?: readonly string[] | undefined
 ): PersistentTokenVerifyResult {
   const res = verifyPersistentApprovalTokenInternal(
     explicitStateDir,
@@ -341,7 +352,8 @@ export function verifyPersistentApprovalTokenDetailed(
   token: string,
   planHash: string,
   requestedTargets?: string[] | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  _requestedTargetPaths?: readonly string[] | undefined
 ): PersistentTokenVerifyDetailedResult {
   return verifyPersistentApprovalTokenInternal(
     explicitStateDir,
@@ -358,7 +370,8 @@ export function verifyAndConsumePersistentApprovalTokenDetailed(
   token: string,
   planHash: string,
   requestedTargets?: string[] | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  _requestedTargetPaths?: readonly string[] | undefined
 ): PersistentTokenVerifyDetailedResult {
   return verifyPersistentApprovalTokenInternal(
     explicitStateDir,

@@ -223,6 +223,7 @@ export function issueInteractiveApprovalToken(options: {
   stateDir: string;
   planHash: string;
   targets: readonly string[];
+  targetPaths?: readonly string[] | undefined;
   ttlMs?: number | undefined;
 }): IssuedPersistentApprovalToken {
   if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) {

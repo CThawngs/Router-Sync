@@ -205,6 +205,7 @@ export interface PersistentApprovalTokenEntry {
   sigHex: string;
   planHash: string;
   allowedTargets?: string[] | undefined;
+  allowedTargetPaths?: string[] | undefined;
   consumedTargets?: string[] | undefined;
   sandboxOnly?: boolean | undefined;
   issuedVia?: ApprovalTokenOrigin | undefined;
@@ -225,6 +226,7 @@ export type PersistentTokenRejectionReason =
   | 'invalid_signature'
   | 'plan_hash_mismatch'
   | 'target_scope_mismatch'
+  | 'target_path_mismatch'
   | 'token_expired'
   | 'token_already_consumed';
 
@@ -237,6 +239,7 @@ export interface PersistentTokenVerifyDetailedResult extends PersistentTokenVeri
   issuedVia?: ApprovalTokenOrigin | undefined;
   sandboxOnly?: boolean | undefined;
   allowedTargets?: string[] | undefined;
+  allowedTargetPaths?: string[] | undefined;
 }
 
 /**
