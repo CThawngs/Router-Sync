@@ -30,8 +30,8 @@ describe('confirmAbsent ROUND65', () => {
     const r = await confirmAbsent(target, ids, 'control', { fetchFn: fakeFetch({ control: 200 }) as any });
     expect(r.results.length).toBe(30);
   });
-  it('normalize strips . and -free; nearestLive picks close id', () => {
-    expect(normalizeKey('A.B-free')).toBe('a-b'); expect(normalizeKey('x:free')).toBe('x');
+  it('normalize strips . and -free while keeping :free distinct; nearestLive picks close id', () => {
+    expect(normalizeKey('A.B-free')).toBe('a-b'); expect(normalizeKey('x:free')).toBe('x:free');
     const near = nearestLive('claude-sonnet-4-6', ['claude-sonnet-4-5', 'gpt-5']);
     expect(near[0]).toBe('claude-sonnet-4-5');
   });

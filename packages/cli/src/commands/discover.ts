@@ -87,10 +87,9 @@ function modelNameOf(modelId: string): string {
   return p.model || modelId;
 }
 
-function normalizeId(modelId: string): string {
+export function normalizeId(modelId: string): string {
   let s = modelNameOf(modelId).toLowerCase();
-  if (s.endsWith(':free')) s = s.slice(0, -5);
-  else if (s.endsWith('-free')) s = s.slice(0, -5);
+  if (s.endsWith('-free')) s = s.slice(0, -5);
   return s;
 }
 
@@ -117,16 +116,13 @@ export const PROVIDER_ALIAS: Record<string, string> = {
   'hf-hub': 'huggingface',
   'huggingface-hub': 'huggingface',
 };
-/** ponytail: gộp alias cùng provider bằng segment cuối + bỏ :free/-free; đủ cho bzl beam/nemotron, sai thì thu hẹp. */
+/** ponytail: gộp alias cùng provider bằng segment cuối + bỏ -free (giữ :free riêng theo C59 / C82 §3.3; chỉ gộp -free:free thừa). */
 export function canonicalAliasKey(fullId: string): string {
-  let s = fullId.toLowerCase().replace(/[.]/g, '-');
+  const s = fullId.toLowerCase().replace(/[.]/g, '-');
   const parts = s.split('/').filter((p) => p.length > 0);
   let last = parts[parts.length - 1] ?? s;
-  // lặp: '...-free:free' cần bỏ cả hai hậu tố
-  for (let i = 0; i < 2; i++) {
-    if (last.endsWith(':free') || last.endsWith('-free')) last = last.slice(0, -5);
-    else break;
-  }
+  if (last.endsWith('-free:free')) last = last.slice(0, -10);
+  else if (last.endsWith('-free')) last = last.slice(0, -5);
   return last;
 }
 export function dedupeAliasIds(ids: readonly string[]): string[] {
@@ -142,11 +138,10 @@ export function canonicalProvider(prefix: string): string {
   if (canonicalProviderId(norm) === 'huggingface') return 'huggingface';
   return lower;
 }
-/** Khóa chuẩn <providerId>/<modelId> thường, bỏ :free/-free, . -> -. */
+/** Khóa chuẩn <providerId>/<modelId> thường, bỏ -free (giữ :free riêng theo C59 / C82 §3.3), . -> -. */
 export function canonicalKey(prefix: string, modelId: string): string {
   let m = modelId.toLowerCase().replace(/[.]/g, '-');
-  if (m.endsWith(':free')) m = m.slice(0, -5);
-  else if (m.endsWith('-free')) m = m.slice(0, -5);
+  if (m.endsWith('-free')) m = m.slice(0, -5);
   return `${canonicalProvider(prefix)}/${m}`;
 }
 /** PRICE-PROVIDER-WIDE-ZERO: >50% model có giá 0 -> giá 0 không phải bằng chứng free. */
