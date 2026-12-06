@@ -26,6 +26,7 @@ import * as path from 'node:path';
 import { isMap, isScalar, isSeq, parseDocument, type YAMLMap, type YAMLSeq } from 'yaml';
 import {
   assertControlledWriteSandbox,
+  canonicalProviderId,
   equivalentProviderKeys,
   executeGuardedHarnessRollback,
   executeGuardedHarnessWrite,
@@ -42,8 +43,10 @@ import type {
   HarnessDefaultSlotWarning,
   HarnessModelAddition,
   HarnessModelPlan,
+  HarnessModelPriceInfo,
   HarnessModelRemoval,
   HarnessPlanOptions,
+  HarnessProviderCatalog,
   HarnessRollbackOptions,
   HarnessRollbackResult,
   HarnessWriteAdapter,
@@ -319,6 +322,129 @@ function isLocalRouterPortUrl(rawUrl: string | undefined): boolean {
   return /^https?:\/\/(?:127\.0\.0\.1|localhost):(?:20128|30128)(?:\/|$)/i.test(rawUrl.trim());
 }
 
+function isOpenRouterHostUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    const host = new URL(rawUrl.trim()).hostname.toLowerCase();
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+  } catch {
+    return false;
+  }
+}
+
+function isRouterDelegatedProvider(provId: string, baseUrl?: string | undefined): boolean {
+  const lower = provId.trim().toLowerCase();
+  return (
+    lower.includes('9router') ||
+    lower.includes('9-router') ||
+    lower.includes('nine-router') ||
+    lower.includes('omniroute') ||
+    isLocalRouterPortUrl(baseUrl)
+  );
+}
+
+function lookupCatalogModelPricing(
+  cat: HarnessProviderCatalog | undefined,
+  provId: string,
+  model: string
+): HarnessModelPriceInfo | undefined {
+  const map = cat?.modelPricing;
+  if (!map) return undefined;
+  if (map[model]) return map[model];
+  const full = `${provId}/${model}`;
+  if (map[full]) return map[full];
+  const canon = canonicalProviderId(provId);
+  if (canon && map[`${canon}/${model}`]) return map[`${canon}/${model}`];
+  if (model.toLowerCase().startsWith('openrouter/')) {
+    const bare = model.slice('openrouter/'.length);
+    if (map[bare]) return map[bare];
+  }
+  return undefined;
+}
+
+/**
+ * C86 P0 Guardrail: Strictly verifies that a candidate model addition for an AI
+ * Agent harness is `$0` free (or a valid local router combo reference) and NEVER
+ * proposes a paid or hidden-zero (`ẨN-GIÁ-0`) model.
+ */
+export function isEligibleFreeHarnessModelAddition(params: {
+  providerId: string;
+  model: string;
+  baseUrl?: string | undefined;
+  providerCatalog?: HarnessProviderCatalog | undefined;
+}): boolean {
+  const rawModel = params.model.trim();
+  if (!rawModel) return false;
+  const lowerModel = rawModel.toLowerCase();
+  const canonProv = canonicalProviderId(params.providerId);
+  const pricing = lookupCatalogModelPricing(params.providerCatalog, params.providerId, rawModel);
+
+  // 1. Block whenever pricing metadata proves non-zero (paid or dynamic) or hidden-zero price
+  if (pricing) {
+    if (pricing.isZeroPriceHidden === true) return false;
+    if (typeof pricing.price === 'number' && Number.isFinite(pricing.price) && pricing.price !== 0) {
+      return false;
+    }
+    if (typeof pricing.prompt === 'number' && Number.isFinite(pricing.prompt) && pricing.prompt !== 0) {
+      return false;
+    }
+    if (
+      typeof pricing.completion === 'number' &&
+      Number.isFinite(pricing.completion) &&
+      pricing.completion !== 0
+    ) {
+      return false;
+    }
+  }
+
+  // 2. OpenRouter provider or `openrouter/...` model ID: strictly require `:free`, `openrouter/free`, or explicit $0 pricing
+  const isOpenRouter =
+    canonProv === 'openrouter' ||
+    isOpenRouterHostUrl(params.baseUrl) ||
+    lowerModel.startsWith('openrouter/');
+  if (isOpenRouter) {
+    const bareLower = lowerModel.startsWith('openrouter/')
+      ? lowerModel.slice('openrouter/'.length)
+      : lowerModel;
+    if (bareLower.endsWith(':free') || bareLower === 'openrouter/free' || bareLower === 'free') {
+      return true;
+    }
+    if (
+      pricing &&
+      pricing.isZeroPriceHidden !== true &&
+      ((pricing.prompt === 0 && pricing.completion === 0) ||
+        (pricing.price === 0 && pricing.prompt === undefined && pricing.completion === undefined))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  // 3. Router-delegated providers (9Router / OmniRoute combos)
+  if (isRouterDelegatedProvider(params.providerId, params.baseUrl)) {
+    return true;
+  }
+
+  // 4. OpenCode Zen / Go (`oc`, `ocz`, `opencode`, `opencode-zen`, `opencode-go`, `ocg`)
+  const isOpenCode =
+    canonProv === 'opencode' ||
+    canonProv === 'opencode-go' ||
+    lowerModel.startsWith('oc/') ||
+    lowerModel.startsWith('ocz/') ||
+    lowerModel.startsWith('opencode/');
+  if (isOpenCode) {
+    if (lowerModel.endsWith('-free') || lowerModel.endsWith(':free')) {
+      return true;
+    }
+    if (pricing && pricing.isZeroPriceHidden !== true && pricing.price === 0) {
+      return true;
+    }
+    return false;
+  }
+
+  return true;
+}
+
 function nonEmptyStr(val: unknown): string | undefined {
   if (typeof val !== 'string') return undefined;
   const trimmed = val.trim();
@@ -352,6 +478,8 @@ interface ParsedHarnessState {
   defaultSlots: Map<string, DefaultSlotInfo>;
   /** Immutable SHA-256 digests of endpoint URL, auth metadata, and non-model fields per provider */
   providerMeta: Map<string, ProviderMetaFingerprint>;
+  /** Configured base URL per provider (RAM-only, used for host-aware free-model filtering) */
+  providerUrls?: Map<string, string | undefined> | undefined;
   /** Computes lossless next text for a given map of provider -> { removeSet, addIds } */
   buildUpdatedText: (
     providerChanges: Map<string, { removeSet: Set<string>; addIds: string[] }>
@@ -524,7 +652,14 @@ function checkDefaultSlotWarnings(
         cat.deprecatedModels.includes(model) ||
         (altStripped !== undefined && cat.deprecatedModels.includes(altStripped))
       ) {
-        const nextLive = cat.liveModels[0];
+        const nextLive =
+          cat.liveModels.find((cand) =>
+            isEligibleFreeHarnessModelAddition({
+              providerId: provId,
+              model: cand,
+              providerCatalog: cat,
+            })
+          ) ?? cat.liveModels[0];
         const needsPrefix =
           hasProvPrefix || Boolean(altStripped && cat.deprecatedModels.includes(altStripped));
         const suggestion = nextLive
@@ -813,6 +948,7 @@ function parseHermesState(text: string, configPath: string, homeDir?: string): P
   >();
   const defaultSlots = new Map<string, DefaultSlotInfo>();
   const providerMeta = new Map<string, ProviderMetaFingerprint>();
+  const providerUrls = new Map<string, string | undefined>();
 
   const modelMap = root.get('model', true);
   let mainProviderHint: string | undefined;
@@ -857,6 +993,7 @@ function parseHermesState(text: string, configPath: string, homeDir?: string): P
       const modelsMapNode = isMap(modelsRaw) ? modelsRaw : undefined;
       allProviderModels.set(provId, extractYamlModelIds(modelsRaw));
       providerSeqNodes.set(provId, { mapNode: pMap, seqNode, modelsMapNode });
+      providerUrls.set(provId, baseUrl);
 
       const rawJs = (pMap.toJS(doc) ?? {}) as Record<string, unknown>;
       providerMeta.set(provId, {
@@ -919,6 +1056,7 @@ function parseHermesState(text: string, configPath: string, homeDir?: string): P
       const modelsMapNode = isMap(modelsRaw) ? modelsRaw : undefined;
       allProviderModels.set(provId, extractYamlModelIds(modelsRaw));
       providerSeqNodes.set(provId, { mapNode: item, seqNode, modelsMapNode });
+      providerUrls.set(provId, baseUrl);
 
       const rawJs = (item.toJS(doc) ?? {}) as Record<string, unknown>;
       providerMeta.set(provId, {
@@ -953,6 +1091,7 @@ function parseHermesState(text: string, configPath: string, homeDir?: string): P
     keyedProviders,
     defaultSlots,
     providerMeta,
+    providerUrls,
     buildUpdatedText(providerChanges) {
       const edits: SpanEdit[] = [];
       const nl = detectNewline(text);
@@ -1022,6 +1161,7 @@ function parseOpenMausBotState(text: string, configPath: string): ParsedHarnessS
   const keyedProviders = new Set<string>();
   const defaultSlots = new Map<string, DefaultSlotInfo>();
   const providerMeta = new Map<string, ProviderMetaFingerprint>();
+  const providerUrls = new Map<string, string | undefined>();
   const configNodes = new Map<string, JsoncObjectNode>();
 
   const recordDefaultSlot = (
@@ -1148,6 +1288,7 @@ function parseOpenMausBotState(text: string, configPath: string): ParsedHarnessS
       const secretPairs = Object.entries(cfgVal)
         .filter(([k]) => isCanonicalSecretFieldName(k))
         .sort(([a], [b]) => a.localeCompare(b));
+      providerUrls.set(instId, urlVal);
 
       providerMeta.set(instId, {
         endpointFingerprint: sha256(
@@ -1177,6 +1318,7 @@ function parseOpenMausBotState(text: string, configPath: string): ParsedHarnessS
     keyedProviders,
     defaultSlots,
     providerMeta,
+    providerUrls,
     buildUpdatedText(providerChanges) {
       const edits: SpanEdit[] = [];
       const nl = detectNewline(text);
@@ -1281,6 +1423,7 @@ function parseOpenCodeState(text: string, configPath: string, homeDir?: string):
   const keyedProviders = new Set<string>();
   const defaultSlots = new Map<string, DefaultSlotInfo>();
   const providerMeta = new Map<string, ProviderMetaFingerprint>();
+  const providerUrls = new Map<string, string | undefined>();
   const providerNodes = new Map<string, { provNode: JsoncObjectNode; modelsNode?: JsoncObjectNode | undefined }>();
 
   const topModel = nonEmptyStr(value['model']);
@@ -1336,6 +1479,7 @@ function parseOpenCodeState(text: string, configPath: string, homeDir?: string):
 
       allProviderModels.set(provId, modelIds);
       providerNodes.set(provId, { provNode: pNode, modelsNode });
+      providerUrls.set(provId, baseUrl);
 
       const optSecrets = Object.entries(optsVal)
         .filter(([k]) => isCanonicalSecretFieldName(k))
@@ -1376,6 +1520,7 @@ function parseOpenCodeState(text: string, configPath: string, homeDir?: string):
     keyedProviders,
     defaultSlots,
     providerMeta,
+    providerUrls,
     buildUpdatedText(providerChanges) {
       const edits: SpanEdit[] = [];
       const nl = detectNewline(text);
@@ -1443,6 +1588,7 @@ function parseDshState(text: string, configPath: string): ParsedHarnessState {
   const keyedProviders = new Set<string>();
   const defaultSlots = new Map<string, DefaultSlotInfo>();
   const providerMeta = new Map<string, ProviderMetaFingerprint>();
+  const providerUrls = new Map<string, string | undefined>();
   const providerSeqNodes = new Map<
     string,
     { mapNode: YAMLMap; seqNode?: YAMLSeq | undefined; modelsMapNode?: YAMLMap | undefined }
@@ -1505,6 +1651,12 @@ function parseDshState(text: string, configPath: string): ParsedHarnessState {
           const seqNode = isSeq(modelsRaw) ? modelsRaw : undefined;
           allProviderModels.set(provId, extractYamlSeqModelIds(seqNode));
           providerSeqNodes.set(provId, { mapNode: pMap, seqNode });
+          providerUrls.set(
+            provId,
+            nonEmptyStr(pMap.get('baseURL')) ??
+              nonEmptyStr(pMap.get('base_url')) ??
+              nonEmptyStr(pMap.get('url'))
+          );
 
           const rawJs = (pMap.toJS(doc) ?? {}) as Record<string, unknown>;
           providerMeta.set(provId, {
@@ -1538,6 +1690,7 @@ function parseDshState(text: string, configPath: string): ParsedHarnessState {
     keyedProviders,
     defaultSlots,
     providerMeta,
+    providerUrls,
     buildUpdatedText(providerChanges) {
       const edits: SpanEdit[] = [];
       const nl = detectNewline(text);
@@ -1646,8 +1799,19 @@ function createTierAWriteAdapter(cap: HarnessCapability, parseState: StateParser
 
         const survivingSet = new Set(currentModels.filter((m) => !deprecatedSet.has(m)));
         const seenAdd = new Set<string>();
+        const provBaseUrl = state.providerUrls?.get(provId);
         for (const live of cat.liveModels) {
-          if (!survivingSet.has(live) && !deprecatedSet.has(live) && !seenAdd.has(live)) {
+          if (
+            !survivingSet.has(live) &&
+            !deprecatedSet.has(live) &&
+            !seenAdd.has(live) &&
+            isEligibleFreeHarnessModelAddition({
+              providerId: provId,
+              model: live,
+              baseUrl: provBaseUrl,
+              providerCatalog: cat,
+            })
+          ) {
             seenAdd.add(live);
             additions.push({ provider: provId, model: live });
           }

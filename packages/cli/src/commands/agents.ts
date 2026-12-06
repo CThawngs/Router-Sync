@@ -20,6 +20,7 @@ import {
   resolveGrantSecret,
   ApplyGrant,
 } from '../maintain/grant.js';
+import { isEligibleFreeHarnessModelAddition } from '../apps/write-adapter.js';
 
 export type SupportedAgent = 'hermes' | 'dsh';
 export const SUPPORTED_AGENTS: SupportedAgent[] = ['hermes', 'dsh'];
@@ -332,21 +333,25 @@ export function dryRunAgentModelUpdate(
   }
 
   const originalContent = fs.readFileSync(targetPath, 'utf8');
-  const modelIds = options.models && options.models.length > 0 ? options.models : ['test-3'];
+  const rawModelIds = options.models && options.models.length > 0 ? options.models : ['test-3'];
 
   let updatedContent = originalContent;
   let wouldAdd = 0;
   let wouldRemove = 0;
-  let provider = options.provider;
+  const provider = options.provider || (agent === 'hermes' ? '9router' : 'nine-router');
+  const modelIds = rawModelIds.filter((id) =>
+    isEligibleFreeHarnessModelAddition({
+      providerId: provider,
+      model: id,
+    })
+  );
 
   if (agent === 'hermes') {
-    provider = provider || '9router';
     const res = buildHermesModelContent(originalContent, modelIds);
     updatedContent = res.updatedContent;
     wouldAdd = res.wouldAdd;
     wouldRemove = res.wouldRemove;
   } else {
-    provider = provider || 'nine-router';
     const res = buildDshModelContent(originalContent, modelIds, provider);
     updatedContent = res.updatedContent;
     wouldAdd = res.wouldAdd;

@@ -110,7 +110,10 @@ export async function buildViews(
   const ordered = [...wanted].sort((a, b) =>
     a.adapter === '9router' ? -1 : b.adapter === '9router' ? 1 : 0
   );
-  const shared = new Map<string, { apiKey: string; baseUrl?: string | undefined }>();
+  const shared = new Map<
+    string,
+    { apiKey: string; candidateApiKeys?: string[] | undefined; baseUrl?: string | undefined }
+  >();
 
   for (const router of ordered) {
     const name = router.adapter as RouterName;
@@ -138,6 +141,7 @@ export async function buildViews(
         if (target.apiKey) {
           shared.set(canonicalPrefix(target.prefix), {
             apiKey: target.apiKey,
+            candidateApiKeys: target.candidateApiKeys,
             baseUrl: target.baseUrl,
           });
         }

@@ -92,9 +92,17 @@ export type AgentAppInspectErrorCode = 'ENOENT' | 'PARSE' | 'TOO_LARGE' | 'UNSUP
 
 export type HarnessDirectionAMode = 'write-adapter' | 'report-only' | 'CHƯA-XÁC-MINH';
 
+export interface HarnessModelPriceInfo {
+  prompt?: number | null | undefined;
+  completion?: number | null | undefined;
+  price?: number | null | undefined;
+  isZeroPriceHidden?: boolean | undefined;
+}
+
 export interface HarnessProviderCatalog {
   liveModels: string[];
   deprecatedModels: string[];
+  modelPricing?: Record<string, HarnessModelPriceInfo> | undefined;
 }
 
 export type HarnessCatalogInput = Record<string, HarnessProviderCatalog>;

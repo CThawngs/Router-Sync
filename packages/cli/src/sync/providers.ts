@@ -80,6 +80,8 @@ export interface ProviderTarget {
   baseUrl?: string | undefined;
   /** RAM-only credential. Never printed. */
   apiKey?: string | undefined;
+  /** Ordered RAM-only fallback credentials across multi-account connections. Never printed. */
+  candidateApiKeys?: string[] | undefined;
   keySource: '9router-key' | 'omniroute-key' | 'none';
   /** When set, this provider is not scanned and its steps are never removed. */
   skipReason?: SkipReason | undefined;
@@ -127,6 +129,7 @@ interface ConnectionRow {
   apiKey?: string | undefined;
   authType: string;
   active: boolean;
+  hasErrorSignal?: boolean | undefined;
   baseUrl?: string | undefined;
   prefix?: string | undefined;
   accountId?: string | undefined;
@@ -184,11 +187,13 @@ function readNineRouterConnections(db: SqliteDriver): ConnectionRow[] {
     const active = Number(row['isActive'] ?? 0) === 1;
     const authType = String(row['authType'] ?? 'none');
     const apiKey = authType === 'apikey' ? str(data['apiKey']) : undefined;
+    const hasErrorSignal = Boolean(data['errorCode'] || data['lastError']);
     return {
       provider: String(row['provider'] ?? ''),
       apiKey,
       authType,
       active,
+      hasErrorSignal,
       baseUrl: str(data['baseUrl']),
       prefix: str(data['prefix']),
       accountId: str(data['accountId']),
@@ -204,11 +209,13 @@ function readOmniRouteConnections(db: SqliteDriver): ConnectionRow[] {
   return rows.map((row) => {
     const data = parseJsonObject(row['provider_specific_data']);
     const apiKey = str(row['api_key']);
+    const hasErrorSignal = Boolean(data['errorCode'] || data['lastError']);
     return {
       provider: String(row['provider'] ?? ''),
       apiKey,
       authType: String(row['auth_type'] ?? 'none'),
       active: Number(row['is_active'] ?? 0) === 1,
+      hasErrorSignal,
       baseUrl: str(data['baseUrl']),
       prefix: str(data['prefix']),
       accountId: str(data['accountId']),
@@ -254,7 +261,10 @@ export function canonicalPrefix(prefix: string): string {
 export function resolveProviderTargets(
   router: '9router' | 'omniroute',
   prefixes: string[],
-  sharedKeys: ReadonlyMap<string, { apiKey: string; baseUrl?: string | undefined }> = new Map()
+  sharedKeys: ReadonlyMap<
+    string,
+    { apiKey: string; candidateApiKeys?: string[] | undefined; baseUrl?: string | undefined }
+  > = new Map()
 ): ProviderTarget[] {
   const db = openReadOnly(router);
   let rows: ConnectionRow[];
@@ -291,9 +301,24 @@ export function resolveProviderTargets(
     db.close();
   }
 
-  const byProvider = new Map<string, ConnectionRow>();
+  const rowsByProvider = new Map<string, ConnectionRow[]>();
   for (const row of rows) {
-    if (!byProvider.has(row.provider) || row.active) byProvider.set(row.provider, row);
+    const list = rowsByProvider.get(row.provider) ?? [];
+    list.push(row);
+    rowsByProvider.set(row.provider, list);
+  }
+
+  const byProvider = new Map<string, ConnectionRow>();
+  for (const [provName, provRows] of rowsByProvider.entries()) {
+    const preferred =
+      provRows.find((r) => r.active && !r.hasErrorSignal && r.apiKey && !looksEncrypted(r.apiKey)) ??
+      provRows.find((r) => r.active && !r.hasErrorSignal) ??
+      provRows.find((r) => r.active && r.apiKey && !looksEncrypted(r.apiKey)) ??
+      provRows.find((r) => r.active) ??
+      provRows[0];
+    if (preferred) {
+      byProvider.set(provName, preferred);
+    }
   }
 
   const targets: ProviderTarget[] = [];
@@ -307,13 +332,39 @@ export function resolveProviderTargets(
     const declared = byPrefix.get(lower);
     const provider = declared?.provider ?? canonicalPrefix(lower);
     const row = byProvider.get(provider);
+    const providerRows = rowsByProvider.get(provider) ?? [];
 
     const label = row?.provider === provider ? provider : prefix;
     const base = { id: provider, label, prefix: lower } as const;
     const shared = sharedKeys.get(canonicalPrefix(lower));
-    const encrypted = looksEncrypted(row?.apiKey);
-    const ownKey = encrypted ? undefined : row?.apiKey;
-    const apiKey = ownKey ?? shared?.apiKey;
+    const anyEncrypted = providerRows.some((r) => looksEncrypted(r.apiKey)) || looksEncrypted(row?.apiKey);
+
+    const orderedOwnKeys: string[] = [];
+    const pushUniqueKey = (candidate: string | undefined, targetArr: string[]): void => {
+      if (!candidate || looksEncrypted(candidate)) return;
+      if (!targetArr.includes(candidate)) targetArr.push(candidate);
+    };
+    const activeRows = providerRows.filter((r) => r.active);
+    for (const r of activeRows.filter((x) => !x.hasErrorSignal)) {
+      pushUniqueKey(r.apiKey, orderedOwnKeys);
+    }
+    for (const r of activeRows.filter((x) => x.hasErrorSignal)) {
+      pushUniqueKey(r.apiKey, orderedOwnKeys);
+    }
+    if (orderedOwnKeys.length === 0) {
+      for (const r of providerRows.filter((x) => !x.active)) {
+        pushUniqueKey(r.apiKey, orderedOwnKeys);
+      }
+    }
+
+    const allCandidateKeys: string[] = [...orderedOwnKeys];
+    if (shared?.candidateApiKeys) {
+      for (const sk of shared.candidateApiKeys) pushUniqueKey(sk, allCandidateKeys);
+    }
+    pushUniqueKey(shared?.apiKey, allCandidateKeys);
+
+    const ownKey = orderedOwnKeys[0];
+    const apiKey = allCandidateKeys[0];
     const keySource: '9router-key' | 'omniroute-key' | 'none' = ownKey
       ? router === '9router'
         ? '9router-key'
@@ -343,7 +394,7 @@ export function resolveProviderTargets(
         targets.push({
           ...base,
           keySource: 'none',
-          skipReason: encrypted ? 'key-encrypted' : 'no-key',
+          skipReason: anyEncrypted ? 'key-encrypted' : 'no-key',
         });
         continue;
       }
@@ -359,6 +410,7 @@ export function resolveProviderTargets(
       ...base,
       baseUrl,
       apiKey,
+      ...(allCandidateKeys.length > 0 ? { candidateApiKeys: allCandidateKeys } : {}),
       keySource,
     });
   }
@@ -566,8 +618,68 @@ export async function readBodyCapped(
   return { ok: true, payload, byteLen };
 }
 
-async function fetchModelListOnce(
+export function buildProviderModelsGetUrl(rawBaseUrl: string): string {
+  const trimmed = rawBaseUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username !== '' || parsed.password !== '') {
+      return `${trimmed.replace(/\/+$/, '')}/models`;
+    }
+    const rawPathAndQuery = `${parsed.pathname}${parsed.search}`;
+    for (const pattern of FORBIDDEN_LLM_PATH_PATTERNS) {
+      if (pattern.test(parsed.pathname) || pattern.test(rawPathAndQuery)) {
+        return `${trimmed.replace(/\/+$/, '')}/models`;
+      }
+    }
+    if (FORBIDDEN_INFERENCE_PATH_PATTERN.test(parsed.pathname) || FORBIDDEN_INFERENCE_PATH_PATTERN.test(rawPathAndQuery)) {
+      return `${trimmed.replace(/\/+$/, '')}/models`;
+    }
+    parsed.search = '';
+    parsed.hash = '';
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (
+      parsed.hostname.toLowerCase() === 'api.groq.com' &&
+      (cleanPath === '' || cleanPath === '/v1' || cleanPath === '/openai')
+    ) {
+      parsed.pathname = '/openai/v1/models';
+      return parsed.toString();
+    }
+    parsed.pathname = cleanPath.endsWith('/models') ? cleanPath : `${cleanPath}/models`;
+    return parsed.toString();
+  } catch {
+    return `${trimmed.replace(/\/+$/, '')}/models`;
+  }
+}
+
+function sanitizeBearerApiKey(rawKey: string | undefined): string | undefined {
+  if (typeof rawKey !== 'string') return undefined;
+  let cleaned = rawKey.trim();
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2)
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (/^bearer\s+/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^bearer\s+/i, '').trim();
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function resolveCandidateBearerKeys(target: ProviderTarget): Array<string | undefined> {
+  const out: string[] = [];
+  for (const raw of [target.apiKey, ...(target.candidateApiKeys ?? [])]) {
+    const cleaned = sanitizeBearerApiKey(raw);
+    if (cleaned && !out.includes(cleaned)) {
+      out.push(cleaned);
+    }
+  }
+  return out.length > 0 ? out : [undefined];
+}
+
+async function fetchModelListWithSingleKey(
   target: ProviderTarget,
+  effectiveApiKey: string | undefined,
   options: { fetchFn?: typeof globalThis.fetch; timeoutMs?: number; serverEtag?: string | null } = {}
 ): Promise<ScanOutcome> {
   const fetchFn = options.fetchFn ?? globalThis.fetch;
@@ -578,9 +690,9 @@ async function fetchModelListOnce(
     return { ok: false, status: 0, models: [], error: 'no-base-url', latencyMs: 0 };
   }
 
-  const baseUrl = `${target.baseUrl.replace(/\/+$/, '')}/models`;
+  const baseUrl = buildProviderModelsGetUrl(target.baseUrl);
   const headers: Record<string, string> = { Accept: 'application/json' };
-  if (target.apiKey) headers['Authorization'] = `Bearer ${target.apiKey}`;
+  if (effectiveApiKey) headers['Authorization'] = `Bearer ${effectiveApiKey}`;
   if (options.serverEtag) headers['If-None-Match'] = options.serverEtag;
 
   const all: string[] = [];
@@ -787,6 +899,27 @@ async function fetchModelListOnce(
   }
 }
 
+async function fetchModelListOnce(
+  target: ProviderTarget,
+  options: { fetchFn?: typeof globalThis.fetch; timeoutMs?: number; serverEtag?: string | null } = {}
+): Promise<ScanOutcome> {
+  const candidates = resolveCandidateBearerKeys(target);
+  let lastOutcome: ScanOutcome | null = null;
+  for (let idx = 0; idx < candidates.length; idx += 1) {
+    const outcome = await fetchModelListWithSingleKey(target, candidates[idx], options);
+    lastOutcome = outcome;
+    if (outcome.ok) {
+      return outcome;
+    }
+    const isAccountOrKeyRejection =
+      outcome.status === 400 || outcome.status === 401 || outcome.status === 403;
+    if (!isAccountOrKeyRejection || idx + 1 >= candidates.length) {
+      return outcome;
+    }
+  }
+  return lastOutcome!;
+}
+
 export async function fetchModelList(
   target: ProviderTarget,
   options: {
@@ -865,8 +998,9 @@ function extractModelEntries(payload: unknown): ModelEntry[] {
   return entries;
 }
 
-export async function fetchModelEntries(
+async function fetchModelEntriesWithSingleKey(
   target: ProviderTarget,
+  effectiveApiKey: string | undefined,
   options: { fetchFn?: typeof globalThis.fetch; timeoutMs?: number } = {}
 ): Promise<{ ok: boolean; status: number; entries: ModelEntry[]; error?: string | undefined; latencyMs: number; bytes: number }> {
   const fetchFn = options.fetchFn ?? globalThis.fetch;
@@ -877,9 +1011,9 @@ export async function fetchModelEntries(
     return { ok: false, status: 0, entries: [], error: 'no-base-url', latencyMs: 0, bytes: 0 };
   }
 
-  const url = `${target.baseUrl.replace(/\/+$/, '')}/models`;
+  const url = buildProviderModelsGetUrl(target.baseUrl);
   const headers: Record<string, string> = { Accept: 'application/json' };
-  if (target.apiKey) headers['Authorization'] = `Bearer ${target.apiKey}`;
+  if (effectiveApiKey) headers['Authorization'] = `Bearer ${effectiveApiKey}`;
 
   let currentUrl: string | null = url;
   const baseUrl = target.baseUrl;
@@ -991,6 +1125,26 @@ export async function fetchModelEntries(
       bytes: 0,
     };
   }
+}
+
+export async function fetchModelEntries(
+  target: ProviderTarget,
+  options: { fetchFn?: typeof globalThis.fetch; timeoutMs?: number } = {}
+): Promise<{ ok: boolean; status: number; entries: ModelEntry[]; error?: string | undefined; latencyMs: number; bytes: number }> {
+  const candidates = resolveCandidateBearerKeys(target);
+  let lastRes: Awaited<ReturnType<typeof fetchModelEntriesWithSingleKey>> | null = null;
+  for (let idx = 0; idx < candidates.length; idx += 1) {
+    const res = await fetchModelEntriesWithSingleKey(target, candidates[idx], options);
+    lastRes = res;
+    if (res.ok) {
+      return res;
+    }
+    const isAccountOrKeyRejection = res.status === 400 || res.status === 401 || res.status === 403;
+    if (!isAccountOrKeyRejection || idx + 1 >= candidates.length) {
+      return res;
+    }
+  }
+  return lastRes!;
 }
 
 export function pickDeterministicControlId(modelIds: readonly string[], providerPrefix: string): string | null {

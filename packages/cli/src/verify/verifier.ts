@@ -359,6 +359,24 @@ function selectNewestEvidence(records: ResearchEvidenceRecord[]): ResearchEviden
   return [...records].sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))[0];
 }
 
+function resolveOpenCodeModelsDevProvider(prefix: string): 'opencode' | 'opencode-go' | null {
+  const canon = canonicalProviderId(prefix);
+  if (canon === 'opencode') return 'opencode';
+  if (canon === 'opencode-go') return 'opencode-go';
+  return null;
+}
+
+function hasModelsDevProviderCatalog(
+  l2State: { modelsDevProviders?: string[] | undefined; models: Record<string, unknown> },
+  mdProvider: string
+): boolean {
+  if (Array.isArray(l2State.modelsDevProviders)) {
+    return l2State.modelsDevProviders.includes(mdProvider);
+  }
+  const pref = `${mdProvider.toLowerCase()}/`;
+  return Object.keys(l2State.models).some((k) => k.toLowerCase().startsWith(pref));
+}
+
 export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<VerifyPhaseSummary> {
   const nowMs = options.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -436,7 +454,6 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
     const aliasPrefix = PROVIDER_ALIASES[m.prefix.toLowerCase()];
     const aliasStep = aliasPrefix ? `${aliasPrefix}/${m.id}` : undefined;
     let l2Entry =
-      l2Res.state.models[m.id] ??
       l2Res.state.models[fullStep] ??
       (aliasStep ? l2Res.state.models[aliasStep] : undefined);
     if (!l2Entry) {
@@ -448,7 +465,20 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
         }
       }
     }
-    const l2Exists = Boolean(l2Entry);
+    if (!l2Entry) {
+      const bareCand = l2Res.state.models[m.id];
+      if (
+        bareCand &&
+        (!bareCand.provider ||
+          canonicalProviderId(bareCand.provider) === canonicalProviderId(m.prefix) ||
+          bareCand.source === 'openrouter' ||
+          bareCand.source === 'both')
+      ) {
+        l2Entry = bareCand;
+      }
+    }
+    const l2Deprecated = l2Entry?.status === 'deprecated';
+    const l2Exists = Boolean(l2Entry && !l2Deprecated);
 
     const mIdLower = m.id.toLowerCase();
     const fullStepLower = fullStep.toLowerCase();
@@ -521,6 +551,22 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
 
     const flags: string[] = [];
     if (l2Entry?.isZeroPriceHidden) flags.push('ẨN-GIÁ-0');
+
+    const ocMdProvider = resolveOpenCodeModelsDevProvider(m.prefix);
+    const ocCoveredByL2 =
+      ocMdProvider !== null && hasModelsDevProviderCatalog(l2Res.state, ocMdProvider);
+    if (ocCoveredByL2) {
+      if (l2Deprecated && (isUnscanned || !l1Exists)) {
+        label = 'ĐÃ-XÁC-NHẬN-NGỪNG';
+        flags.push('L2-MODELS-DEV-DEPRECATED');
+      } else if (isUnscanned && l2Entry && !l2Deprecated) {
+        label = 'ĐÃ-XÁC-NHẬN-CÒN';
+        flags.push('L2-MODELS-DEV-ACTIVE');
+      } else if (isUnscanned && !l2Entry) {
+        label = 'CHƯA-XÁC-MINH';
+      }
+    }
+
     if (!isUnscanned && !l1Exists && l2Exists) flags.push('CÒN-Ở-NGUỒN-NGOÀI');
 
     // Join C45-WP3 research-evidence.json records
@@ -662,6 +708,67 @@ export async function runVerifyPhase(options: VerifyPhaseOptions = {}): Promise<
         isZeroPriceHidden: Boolean(l2Entry?.isZeroPriceHidden),
         evidenceUrl: l2Entry ? 'https://models.dev' : (l3Notice?.url ?? null),
       });
+    }
+  }
+
+  // Discover newly available verified $0 OpenCode free models from L2 `models.dev`
+  // when combos or agents use `oc`/`ocz`/`opencode` (whose L1 scan is SKIPPED).
+  const activeOpenCodePrefixes = new Set<string>();
+  for (const combo of inputCombos) {
+    for (const step of combo.models) {
+      const slash = step.indexOf('/');
+      if (slash > 0) {
+        const pref = step.slice(0, slash);
+        if (resolveOpenCodeModelsDevProvider(pref) !== null) {
+          activeOpenCodePrefixes.add(pref);
+        }
+      }
+    }
+  }
+  for (const ag of options.agents ?? []) {
+    if (ag.model) {
+      const slash = ag.model.indexOf('/');
+      if (slash > 0) {
+        const pref = ag.model.slice(0, slash);
+        if (resolveOpenCodeModelsDevProvider(pref) !== null) {
+          activeOpenCodePrefixes.add(pref);
+        }
+      }
+    }
+  }
+
+  if (activeOpenCodePrefixes.size > 0) {
+    const seenCandidateSteps = new Set<string>(
+      newCandidateItems.map((c) => `${c.prefix}/${c.id}`)
+    );
+    for (const ocPref of activeOpenCodePrefixes) {
+      const mdProv = resolveOpenCodeModelsDevProvider(ocPref);
+      if (!mdProv || !hasModelsDevProviderCatalog(l2Res.state, mdProv)) continue;
+      const scopedPrefix = `${mdProv}/`;
+      for (const [key, entry] of Object.entries(l2Res.state.models)) {
+        if (!key.toLowerCase().startsWith(scopedPrefix)) continue;
+        if (entry.status === 'deprecated') continue;
+        if (entry.price !== 0 || entry.isZeroPriceHidden) continue;
+        const candStep = `${ocPref}/${entry.id}`;
+        if (seenCandidateSteps.has(candStep)) continue;
+        const neededByCombo = inputCombos.some(
+          (c) =>
+            c.models.some((s) => s.startsWith(`${ocPref}/`)) && !c.models.includes(candStep)
+        );
+        const neededByAgent = (options.agents ?? []).some(
+          (ag) => ag.model?.startsWith(`${ocPref}/`) && ag.model !== candStep
+        );
+        if (!neededByCombo && !neededByAgent) continue;
+        seenCandidateSteps.add(candStep);
+        newCandidateItems.push({
+          id: entry.id,
+          prefix: ocPref,
+          pricing: entry.rawPricing ?? { prompt: 0, completion: 0 },
+          label: 'ĐÃ-XÁC-NHẬN-CÒN',
+          isZeroPriceHidden: false,
+          evidenceUrl: 'https://models.dev',
+        });
+      }
     }
   }
 

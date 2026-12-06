@@ -33,6 +33,14 @@ export const PUBLIC_PROVIDER_CANONICAL_MAP: Readonly<Record<string, string>> = O
   openrouter: 'openrouter',
   or: 'openrouter',
 
+  // OpenCode Zen & OpenCode Go
+  opencode: 'opencode',
+  oc: 'opencode',
+  ocz: 'opencode',
+  'opencode-zen': 'opencode',
+  'opencode-go': 'opencode-go',
+  ocg: 'opencode-go',
+
   // NVIDIA
   nvidia: 'nvidia',
   nv: 'nvidia',
@@ -84,6 +92,8 @@ const EQUIVALENT_GROUP_BY_CANONICAL: Readonly<Record<string, readonly string[]>>
   openai: Object.freeze(['openai', 'oai']),
   anthropic: Object.freeze(['anthropic', 'claude']),
   openrouter: Object.freeze(['openrouter', 'or']),
+  opencode: Object.freeze(['opencode', 'oc', 'ocz', 'opencode-zen']),
+  'opencode-go': Object.freeze(['opencode-go', 'ocg']),
   nvidia: Object.freeze(['nvidia', 'nv']),
   'cloudflare-ai': Object.freeze(['cloudflare-ai', 'cf']),
   together: Object.freeze(['together', 'togetherai', 'together-ai']),

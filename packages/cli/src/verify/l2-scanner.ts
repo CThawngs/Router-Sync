@@ -30,6 +30,10 @@ export const PROVIDER_ALIASES: Record<string, string> = {
   huggingface: 'hf',
   oai: 'openai',
   openai: 'oai',
+  oc: 'opencode',
+  ocz: 'opencode',
+  'opencode-zen': 'opencode',
+  ocg: 'opencode-go',
 };
 
 export interface L2ScannerOptions {
@@ -63,6 +67,13 @@ export function loadL2Cache(cachePath: string): L2ScanState {
         etagModelsDev: raw.etagModelsDev,
         hashOpenRouter: raw.hashOpenRouter,
         hashModelsDev: raw.hashModelsDev,
+        ...(Array.isArray(raw.modelsDevProviders)
+          ? {
+              modelsDevProviders: raw.modelsDevProviders.filter(
+                (p): p is string => typeof p === 'string'
+              ),
+            }
+          : {}),
         models: raw.models as Record<string, L2ModelEntry>,
       };
     }
@@ -109,6 +120,7 @@ export async function runL2Scan(options: L2ScannerOptions = {}): Promise<{
   let nextOrHash = cached.hashOpenRouter ?? '';
   let nextMdEtag = cached.etagModelsDev ?? null;
   let nextMdHash = cached.hashModelsDev ?? '';
+  let nextMdProviders: string[] | undefined = cached.modelsDevProviders;
 
   // 1. Fetch OpenRouter catalog
   try {
@@ -166,30 +178,69 @@ export async function runL2Scan(options: L2ScannerOptions = {}): Promise<{
       nextMdHash = createHash('sha256').update(text).digest('hex').slice(0, 16);
       const json = JSON.parse(text) as Record<string, unknown>;
       if (json && typeof json === 'object') {
+        const mdProviderSet = new Set<string>();
         for (const [providerKey, providerInfo] of Object.entries(json)) {
           const modelsObj = (providerInfo as Record<string, unknown>)?.['models'];
           if (modelsObj && typeof modelsObj === 'object') {
+            const normProv = providerKey.trim().toLowerCase();
             for (const [modelKey, modelVal] of Object.entries(modelsObj as Record<string, unknown>)) {
+              mdProviderSet.add(normProv);
               const fullKey = `${providerKey}/${modelKey}`;
               const mObj = modelVal as Record<string, unknown>;
               const costObj = mObj['cost'] as Record<string, unknown> | undefined;
-              const cost = costObj?.['input'] ?? mObj['cost_per_token'] ?? mObj['input_cost_per_token'];
-              const price = cost != null && Number.isFinite(Number(cost)) ? Number(cost) : null;
+              const rawInput =
+                costObj?.['input'] ?? mObj['input_cost_per_token'] ?? mObj['cost_per_token'];
+              const rawOutput =
+                costObj?.['output'] ?? mObj['output_cost_per_token'] ?? mObj['cost_per_token'];
+              const inputPrice =
+                rawInput != null && Number.isFinite(Number(rawInput)) ? Number(rawInput) : null;
+              const outputPrice =
+                rawOutput != null && Number.isFinite(Number(rawOutput)) ? Number(rawOutput) : null;
+              const price =
+                inputPrice !== null && outputPrice !== null
+                  ? inputPrice + outputPrice
+                  : (inputPrice ?? outputPrice);
+              const status =
+                typeof mObj['status'] === 'string' && mObj['status'].trim().length > 0
+                  ? mObj['status'].trim().toLowerCase()
+                  : undefined;
+              const rawPricing =
+                costObj || inputPrice !== null || outputPrice !== null
+                  ? {
+                      ...(costObj ?? {}),
+                      ...(inputPrice !== null ? { prompt: inputPrice } : {}),
+                      ...(outputPrice !== null ? { completion: outputPrice } : {}),
+                    }
+                  : undefined;
               const zeroHidden = isZeroPriceHidden(modelKey, price);
-              const existing = modelMap[modelKey] ?? modelMap[fullKey];
+              const existingScoped = modelMap[fullKey];
+              const existingBare = modelMap[modelKey];
 
               const entry: L2ModelEntry = {
                 id: modelKey,
                 provider: providerKey,
-                price: price ?? existing?.price ?? null,
-                isZeroPriceHidden: zeroHidden || (existing?.isZeroPriceHidden ?? false),
-                source: existing ? 'both' : 'models.dev',
+                ...(status ? { status } : {}),
+                price: price ?? existingScoped?.price ?? existingBare?.price ?? null,
+                ...(inputPrice !== null ? { inputPrice } : {}),
+                ...(outputPrice !== null ? { outputPrice } : {}),
+                isZeroPriceHidden:
+                  zeroHidden ||
+                  (existingScoped?.isZeroPriceHidden ?? existingBare?.isZeroPriceHidden ?? false),
+                source: existingScoped || existingBare ? 'both' : 'models.dev',
+                ...(rawPricing ? { rawPricing } : {}),
               };
-              modelMap[modelKey] = entry;
               if (fullKey !== modelKey) modelMap[fullKey] = entry;
+              if (
+                !existingBare ||
+                existingBare.provider === providerKey ||
+                status !== 'deprecated'
+              ) {
+                modelMap[modelKey] = entry;
+              }
             }
           }
         }
+        nextMdProviders = [...mdProviderSet].sort();
       }
     }
   } catch (err) {
@@ -204,6 +255,7 @@ export async function runL2Scan(options: L2ScannerOptions = {}): Promise<{
     etagModelsDev: nextMdEtag,
     hashOpenRouter: nextOrHash,
     hashModelsDev: nextMdHash,
+    ...(nextMdProviders ? { modelsDevProviders: nextMdProviders } : {}),
     models: modelMap,
   };
 

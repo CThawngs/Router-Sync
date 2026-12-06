@@ -26,6 +26,49 @@ export interface ScanResult {
   latencyMs: number;
 }
 
+const INFERENCE_PATH_RE =
+  /(?:^|\/)(chat|completions|embeddings|responses|messages|images|audio|generate|predict|infer)(?:$|\/|\?)/i;
+
+function normalizeScannerModelsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    const rawPathAndQuery = `${parsed.pathname}${parsed.search}`;
+    if (INFERENCE_PATH_RE.test(parsed.pathname) || INFERENCE_PATH_RE.test(rawPathAndQuery)) {
+      return `${trimmed.replace(/\/+$/, '')}/models`;
+    }
+    parsed.search = '';
+    parsed.hash = '';
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (
+      parsed.hostname.toLowerCase() === 'api.groq.com' &&
+      (cleanPath === '' || cleanPath === '/v1' || cleanPath === '/openai')
+    ) {
+      parsed.pathname = '/openai/v1/models';
+      return parsed.toString();
+    }
+    parsed.pathname = cleanPath.endsWith('/models') ? cleanPath : `${cleanPath}/models`;
+    return parsed.toString();
+  } catch {
+    return `${trimmed.replace(/\/+$/, '')}/models`;
+  }
+}
+
+function sanitizeBearerApiKey(rawKey: string | undefined): string | undefined {
+  if (typeof rawKey !== 'string') return undefined;
+  let cleaned = rawKey.trim();
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2)
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (/^bearer\s+/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^bearer\s+/i, '').trim();
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 /**
  * Scans an OpenAI-compatible /v1/models endpoint strictly using zero-token GET.
  */
@@ -37,13 +80,14 @@ export async function scanOpenAiCompatibleModels(
   const timeoutMs = options?.timeoutMs ?? 10_000;
   const start = Date.now();
 
-  const url = baseUrl.replace(/\/+$/, '') + '/models';
+  const url = normalizeScannerModelsUrl(baseUrl);
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
 
-  if (options?.apiKey) {
-    headers['Authorization'] = `Bearer ${options.apiKey}`;
+  const cleanKey = sanitizeBearerApiKey(options?.apiKey);
+  if (cleanKey) {
+    headers['Authorization'] = `Bearer ${cleanKey}`;
   }
 
   try {
