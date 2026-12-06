@@ -33,7 +33,7 @@ import type {
   DetectionLatencySummary,
   ShrinkCapEvaluation,
 } from './types.js';
-import { runL2Scan, PROVIDER_ALIASES, type L2ScannerOptions } from './l2-scanner.js';
+import { isZeroPriceHidden, runL2Scan, PROVIDER_ALIASES, type L2ScannerOptions } from './l2-scanner.js';
 import { runL3Scan, type L3ScannerOptions } from './l3-scanner.js';
 import { isBlacklisted } from '../rank/filters.js';
 import { loadRankingConfig } from '../rank/config.js';
@@ -327,10 +327,7 @@ export function evaluateNewCandidateProposals(
     const compCost = p ? Number(p['completion'] ?? p['cost_per_token'] ?? 0) : undefined;
     const zeroPriceHidden = Boolean(
       c.isZeroPriceHidden ||
-        (promptCost === 0 &&
-          compCost === 0 &&
-          !c.id.toLowerCase().endsWith('-free') &&
-          !c.id.toLowerCase().endsWith(':free'))
+        (promptCost === 0 && compCost === 0 && isZeroPriceHidden(`${c.prefix}/${c.id}`, 0))
     );
     const isFree = zeroPriceHidden ? false : promptCost === 0 && compCost === 0;
 

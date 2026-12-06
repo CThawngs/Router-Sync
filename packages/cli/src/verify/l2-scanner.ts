@@ -212,7 +212,7 @@ export async function runL2Scan(options: L2ScannerOptions = {}): Promise<{
                       ...(outputPrice !== null ? { completion: outputPrice } : {}),
                     }
                   : undefined;
-              const zeroHidden = isZeroPriceHidden(modelKey, price);
+              const zeroHidden = isZeroPriceHidden(fullKey, price);
               const existingScoped = modelMap[fullKey];
               const existingBare = modelMap[modelKey];
 

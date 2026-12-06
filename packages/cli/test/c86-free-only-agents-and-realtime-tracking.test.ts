@@ -557,6 +557,11 @@ describe('C86 Wave 2: Free-Only AI Agent Guardrails & Zero-Token Real-Time Track
         if (url.includes('models.dev/api.json')) {
           return new Response(
             JSON.stringify({
+              openrouter: {
+                models: {
+                  free: { cost: { input: 0, output: 0 } },
+                },
+              },
               opencode: {
                 models: {
                   'beam-free': { status: 'deprecated', cost: { input: 0, output: 0 } },
@@ -803,6 +808,10 @@ describe('C86 Wave 2: Free-Only AI Agent Guardrails & Zero-Token Real-Time Track
                   id: 'scaledown/toolcall:free',
                   pricing: { prompt: '0', completion: '0' },
                 },
+                {
+                  id: 'openrouter/free',
+                  pricing: { prompt: '0', completion: '0' },
+                },
               ],
             }),
             { status: 200 }
@@ -811,6 +820,11 @@ describe('C86 Wave 2: Free-Only AI Agent Guardrails & Zero-Token Real-Time Track
         if (url.includes('models.dev/api.json')) {
           return new Response(
             JSON.stringify({
+              openrouter: {
+                models: {
+                  free: { cost: { input: 0, output: 0 } },
+                },
+              },
               opencode: {
                 models: {
                   'beam-free': { status: 'deprecated', cost: { input: 0, output: 0 } },
@@ -855,13 +869,19 @@ describe('C86 Wave 2: Free-Only AI Agent Guardrails & Zero-Token Real-Time Track
 
       const verifyStatus = JSON.parse(
         fs.readFileSync(path.join(stateDir, 'verify-status.json'), 'utf8')
-      ) as { records: Array<{ fullStep: string; label: string }> };
+      ) as {
+        records: Array<{ fullStep: string; label: string; l2: { isZeroPriceHidden: boolean } }>;
+        proposals: Array<{ fullStep: string; pricing?: { free?: boolean; isZeroPriceHidden?: boolean } }>;
+      };
       expect(verifyStatus.records.find((r) => r.fullStep === 'oc/beam-free')?.label).toBe(
         'ĐÃ-XÁC-NHẬN-NGỪNG'
       );
       expect(verifyStatus.records.find((r) => r.fullStep === 'ocz/glm-5.3-flash-free')?.label).toBe(
         'ĐÃ-XÁC-NHẬN-NGỪNG'
       );
+      const orFreeProp = verifyStatus.proposals.find((p) => p.fullStep === 'openrouter/openrouter/free');
+      expect(orFreeProp?.pricing?.isZeroPriceHidden).toBe(false);
+      expect(orFreeProp?.pricing?.free).toBe(true);
 
       const tickPlan = JSON.parse(
         fs.readFileSync(path.join(plansDir, 'tick-plan.json'), 'utf8')
