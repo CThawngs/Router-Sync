@@ -19,7 +19,10 @@ export type VerificationLabel =
 export interface L2ModelEntry {
   id: string;
   provider?: string | undefined;
+  status?: string | undefined;
   price: number | null;
+  inputPrice?: number | null | undefined;
+  outputPrice?: number | null | undefined;
   isZeroPriceHidden: boolean; // Flag `ẨN-GIÁ-0`: price is 0 but model id lacks -free/:free suffix
   contextLength?: number | undefined;
   source: 'openrouter' | 'models.dev' | 'both';
@@ -34,6 +37,7 @@ export interface L2ScanState {
   etagModelsDev?: string | null | undefined;
   hashOpenRouter?: string | undefined;
   hashModelsDev?: string | undefined;
+  modelsDevProviders?: string[] | undefined;
   models: Record<string, L2ModelEntry>;
 }
 

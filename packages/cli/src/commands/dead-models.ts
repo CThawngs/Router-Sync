@@ -48,6 +48,10 @@ export const EXTERNAL_ALIAS: Readonly<Record<string, string>> = {
   'hf-hub': 'huggingface',
   'huggingface-hub': 'huggingface',
   gemini: 'google',
+  oc: 'opencode',
+  ocz: 'opencode',
+  'opencode-zen': 'opencode',
+  ocg: 'opencode-go',
 };
 
 /**
@@ -520,6 +524,8 @@ export async function runDeadModelsCommand(options: {
   let orIds = new Set<string>();
   let mdProviders = new Set<string>();
   const mdByProvider = new Map<string, Set<string>>();
+  const mdDeprecatedByProvider = new Map<string, Set<string>>();
+  const mdFreeByProvider = new Map<string, Set<string>>();
   const orPrice = new Map<string, string>();
   let mdTotal = 0;
   try {
@@ -529,8 +535,30 @@ export async function runDeadModelsCommand(options: {
       const lp = p.toLowerCase();
       mdProviders.add(lp);
       const s = mdByProvider.get(lp) ?? new Set<string>();
-      for (const k of Object.keys(info.models ?? {})) { mdIds.add(k); s.add(k); }
+      const depSet = mdDeprecatedByProvider.get(lp) ?? new Set<string>();
+      const freeSet = mdFreeByProvider.get(lp) ?? new Set<string>();
+      for (const [k, rawVal] of Object.entries(info.models ?? {})) {
+        const mObj = (rawVal && typeof rawVal === 'object' ? rawVal : {}) as Record<string, unknown>;
+        const status = typeof mObj['status'] === 'string' ? mObj['status'].trim().toLowerCase() : '';
+        if (status === 'deprecated') {
+          depSet.add(k);
+          continue;
+        }
+        mdIds.add(k);
+        s.add(k);
+        const costObj = mObj['cost'] as Record<string, unknown> | undefined;
+        if (
+          costObj &&
+          Number(costObj['input'] ?? NaN) === 0 &&
+          Number(costObj['output'] ?? NaN) === 0 &&
+          (k.toLowerCase().endsWith('-free') || k.toLowerCase().endsWith(':free'))
+        ) {
+          freeSet.add(k);
+        }
+      }
       mdByProvider.set(lp, s);
+      mdDeprecatedByProvider.set(lp, depSet);
+      mdFreeByProvider.set(lp, freeSet);
     }
   } catch { /* UNCONFIRMED */ }
   try {
@@ -567,13 +595,19 @@ export async function runDeadModelsCommand(options: {
     const e = latest.get(`${router}:${pref}`) ?? null;
     const set = e?.s ?? null;
     const label = stepExistsLabel(e?.st, set, step, model);
-    if (label !== 'ABSENT-UNCONFIRMED') continue;
     const extPref = EXTERNAL_ALIAS[pref.toLowerCase()] ?? pref.toLowerCase();
+    const isModelsDevDeprecatedOpenCode =
+      (extPref === 'opencode' || extPref === 'opencode-go') &&
+      Boolean(mdDeprecatedByProvider.get(extPref)?.has(model));
+    if (label !== 'ABSENT-UNCONFIRMED' && !isModelsDevDeprecatedOpenCode) continue;
     const covers = mdProviders.has(pref.toLowerCase()) || mdProviders.has(extPref) || pref === 'openrouter';
     // C3o O2(b): khớp= chỉ in bản ghi ngoài thực sự khớp (models-dev:/openrouter:), không in id bước.
     const matched = matchedExternalRecord(pref, model, step, mdByProvider, orIds) ?? 'none';
     const finalLabel = externalLabel(matched === 'none' ? null : matched, covers);
-    const hints = set ? suggestReplacements(model, [...set]) : [];
+    const fallbackHints = isModelsDevDeprecatedOpenCode
+      ? [...(mdFreeByProvider.get(extPref) ?? [])]
+      : [];
+    const hints = set ? suggestReplacements(model, [...set]) : suggestReplacements(model, fallbackHints);
     // C3m M2: chỉ free/:free/sale/preview mới TIER-BIẾN-THỂ; còn lại PHIÊN-BẢN-GẦN.
     const isTier = /(-free|:free|-sale|-preview)$/.test(model);
     const loai = !hints.length ? 'KHÔNG-CÓ' : (isTier ? 'TIER-BIẾN-THỂ (có thể đổi giá, không tự thay)' : 'PHIÊN-BẢN-GẦN');

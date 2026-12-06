@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto';
 import { startDaemonServer, createScheduler, setPaused, isPaused, runScanJob, runHealthJob, buildDigest, runCleanupJob, acquireLock, releaseLock, readRouterCombos } from '@routersync/daemon';
-import { fetchModelList, keySourceLabel, type ProviderTarget } from '../sync/providers.js';
+import { fetchModelList, keySourceLabel, withProviderTargetRouter, type ProviderTarget } from '../sync/providers.js';
 import { loadConfigFile } from '../config/loader.js';
 import { buildViews } from './sync/sync-plan.js';
 import { generatePlansForConfig, isPlanSuspect } from './plan.js';
@@ -153,7 +153,7 @@ export async function runDaemonCommand(options: DaemonCommandOptions): Promise<v
       for (const t of view.targets) {
         if (seen.has(t.prefix)) continue;
         seen.add(t.prefix);
-        targets.push({ ...t, router: view.name });
+        targets.push(withProviderTargetRouter(t, view.name));
       }
     }
     const scan = await runScanJob({
@@ -214,7 +214,7 @@ export async function runDaemonCommand(options: DaemonCommandOptions): Promise<v
         for (const t of view.targets) {
           if (seen.has(t.prefix)) continue; // same prefix + host scanned once, 9Router first
           seen.add(t.prefix);
-          targets.push({ ...t, router: view.name });
+          targets.push(withProviderTargetRouter(t, view.name));
         }
       }
       const scan = await runScanJob({

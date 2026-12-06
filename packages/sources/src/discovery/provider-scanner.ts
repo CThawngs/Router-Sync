@@ -26,6 +26,84 @@ export interface ScanResult {
   latencyMs: number;
 }
 
+const INFERENCE_PATH_RE =
+  /(?:^|\/)(chat|completions|embeddings|responses|messages|images|audio|generate|predict|infer)(?:$|\/|\?)/i;
+
+function normalizeScannerModelsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    const rawPathAndQuery = `${parsed.pathname}${parsed.search}`;
+    if (INFERENCE_PATH_RE.test(parsed.pathname) || INFERENCE_PATH_RE.test(rawPathAndQuery)) {
+      return `${trimmed.replace(/\/+$/, '')}/models`;
+    }
+    parsed.search = '';
+    parsed.hash = '';
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (
+      parsed.hostname.toLowerCase() === 'api.groq.com' &&
+      (cleanPath === '' || cleanPath === '/v1' || cleanPath === '/openai')
+    ) {
+      parsed.pathname = '/openai/v1/models';
+      return parsed.toString();
+    }
+    parsed.pathname = cleanPath.endsWith('/models') ? cleanPath : `${cleanPath}/models`;
+    return parsed.toString();
+  } catch {
+    return `${trimmed.replace(/\/+$/, '')}/models`;
+  }
+}
+
+function sanitizeBearerApiKey(rawKey: string | undefined): string | undefined {
+  if (typeof rawKey !== 'string') return undefined;
+  let cleaned = rawKey.trim();
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2)
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (/^bearer\s+/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^bearer\s+/i, '').trim();
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+/**
+ * Scrubs any known candidate API keys, `Bearer <token>` headers, and API-key-shaped
+ * substrings (`sk-...`, `gsk_...`, `AIza...`, `ghp_...`, `xai-...`) from error or diagnostic text.
+ */
+export function redactCandidateKeysAndBearers(
+  rawText: string,
+  candidateKeys: ReadonlyArray<string | undefined> = []
+): string {
+  if (!rawText) return '';
+  let out = rawText;
+
+  const exactSecrets = new Set<string>();
+  for (const raw of candidateKeys) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (trimmed.length >= 4) exactSecrets.add(trimmed);
+    const cleaned = sanitizeBearerApiKey(raw);
+    if (cleaned && cleaned.length >= 4) exactSecrets.add(cleaned);
+  }
+
+  const orderedSecrets = [...exactSecrets].sort((a, b) => b.length - a.length);
+  for (const secret of orderedSecrets) {
+    out = out.split(secret).join('[REDACTED_KEY]');
+  }
+
+  out = out.replace(/Bearer\s+[^\s"',;)\]}]+/gi, 'Bearer [REDACTED_KEY]');
+  out = out.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bgsk_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bAIza[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bgh[pousr]_[A-Za-z0-9_]{12,}\b/g, '[REDACTED_KEY]');
+  out = out.replace(/\bxai-[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_KEY]');
+
+  return out;
+}
+
 /**
  * Scans an OpenAI-compatible /v1/models endpoint strictly using zero-token GET.
  */
@@ -37,13 +115,15 @@ export async function scanOpenAiCompatibleModels(
   const timeoutMs = options?.timeoutMs ?? 10_000;
   const start = Date.now();
 
-  const url = baseUrl.replace(/\/+$/, '') + '/models';
+  const url = normalizeScannerModelsUrl(baseUrl);
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
 
-  if (options?.apiKey) {
-    headers['Authorization'] = `Bearer ${options.apiKey}`;
+  const cleanKey = sanitizeBearerApiKey(options?.apiKey);
+  const knownSecrets = [options?.apiKey, cleanKey];
+  if (cleanKey) {
+    headers['Authorization'] = `Bearer ${cleanKey}`;
   }
 
   try {
@@ -56,10 +136,11 @@ export async function scanOpenAiCompatibleModels(
     const latencyMs = Date.now() - start;
 
     if (!res.ok) {
+      const safeStatusText = redactCandidateKeysAndBearers(res.statusText || '', knownSecrets).trim();
       return {
         ok: false,
         models: [],
-        error: `HTTP ${res.status} ${res.statusText}`,
+        error: safeStatusText ? `HTTP ${res.status} ${safeStatusText}` : `HTTP ${res.status}`,
         latencyMs,
       };
     }
@@ -88,10 +169,11 @@ export async function scanOpenAiCompatibleModels(
       latencyMs,
     };
   } catch (err: unknown) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
       models: [],
-      error: err instanceof Error ? err.message : String(err),
+      error: redactCandidateKeysAndBearers(rawMsg, knownSecrets),
       latencyMs: Date.now() - start,
     };
   }

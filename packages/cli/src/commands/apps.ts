@@ -20,7 +20,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { maskHomePath } from '@routersync/adapter-sdk';
-import type { AgentAppInspection, HarnessCatalogInput, HarnessModelPlan } from '@routersync/adapter-sdk';
+import type {
+  AgentAppInspection,
+  HarnessCatalogInput,
+  HarnessModelPlan,
+  HarnessModelPriceInfo,
+} from '@routersync/adapter-sdk';
 import {
   ConsentValidationError,
   atomicWriteFileSync,
@@ -69,7 +74,7 @@ import {
   loadCatalogState,
   resolveCatalogPresence,
 } from './tick.js';
-import { loadL2Cache } from '../verify/l2-scanner.js';
+import { loadL2Cache, PROVIDER_ALIASES as L2_PROVIDER_ALIASES } from '../verify/l2-scanner.js';
 import { loadL3Cache } from '../verify/l3-scanner.js';
 import { enforceTargetShrinkCap, evaluateAbsentStable, isUnverifiableScanState } from '../verify/verifier.js';
 
@@ -249,6 +254,73 @@ interface NormalizedCatalogBundle {
   catalog: HarnessCatalogInput;
   blockedCatalog: HarnessCatalogInput;
   hasBlockedCandidates: boolean;
+}
+
+function parseOptionalFinitePrice(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  return Number.isFinite(num) ? num : undefined;
+}
+
+function buildL2ModelPricingForProvider(
+  provId: string,
+  liveModels: readonly string[],
+  l2Models: ReturnType<typeof loadL2Cache>['models']
+): Record<string, HarnessModelPriceInfo> | undefined {
+  if (!l2Models || Object.keys(l2Models).length === 0 || liveModels.length === 0) {
+    return undefined;
+  }
+  const canonProv = canonicalizeResearchProvider(provId);
+  const aliasProv = L2_PROVIDER_ALIASES[provId.toLowerCase()];
+  const candidateProvs = new Set<string>([
+    provId,
+    provId.toLowerCase(),
+    canonProv,
+    ...(aliasProv ? [aliasProv] : []),
+    ...equivalentProviderKeys(provId),
+  ]);
+  const out: Record<string, HarnessModelPriceInfo> = {};
+  let hasAny = false;
+
+  for (const modelId of liveModels) {
+    let matched: (typeof l2Models)[string] | undefined;
+    for (const cp of candidateProvs) {
+      const scoped = l2Models[`${cp}/${modelId}`];
+      if (scoped) {
+        matched = scoped;
+        break;
+      }
+    }
+    if (!matched) {
+      const bare = l2Models[modelId];
+      if (
+        bare &&
+        (!bare.provider ||
+          candidateProvs.has(bare.provider.toLowerCase()) ||
+          canonicalizeResearchProvider(bare.provider) === canonProv)
+      ) {
+        matched = bare;
+      }
+    }
+    if (!matched) continue;
+
+    const rawPricing = matched.rawPricing;
+    const prompt = parseOptionalFinitePrice(
+      rawPricing?.['prompt'] ?? rawPricing?.['input'] ?? matched.inputPrice
+    );
+    const completion = parseOptionalFinitePrice(
+      rawPricing?.['completion'] ?? rawPricing?.['output'] ?? matched.outputPrice
+    );
+    out[modelId] = {
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(completion !== undefined ? { completion } : {}),
+      price: matched.price,
+      isZeroPriceHidden: matched.isZeroPriceHidden,
+    };
+    hasAny = true;
+  }
+
+  return hasAny ? out : undefined;
 }
 
 function normalizeCatalogObject(
@@ -684,13 +756,16 @@ function normalizeCatalogObject(
         if (blockedSet.size > 0) {
           hasBlockedCandidates = true;
         }
+        const modelPricing = buildL2ModelPricingForProvider(provId, liveModels, l2Models);
         out[provId] = {
           liveModels,
           deprecatedModels: [...deprecatedSet],
+          ...(modelPricing ? { modelPricing } : {}),
         };
         blockedOut[provId] = {
           liveModels,
           deprecatedModels: [...blockedSet],
+          ...(modelPricing ? { modelPricing } : {}),
         };
       }
     }

@@ -7,7 +7,12 @@
  * Invariant B-0: NEVER calls completions or paid token endpoints (/v1/messages).
  */
 
-import type { DiscoveredModel, ScannerOptions, ScanResult } from './provider-scanner.js';
+import {
+  redactCandidateKeysAndBearers,
+  type DiscoveredModel,
+  type ScannerOptions,
+  type ScanResult,
+} from './provider-scanner.js';
 
 export interface AnthropicScannerOptions extends ScannerOptions {
   anthropicVersion?: string | undefined;
@@ -44,10 +49,11 @@ export async function scanAnthropicModels(
     const latencyMs = Date.now() - start;
 
     if (!res.ok) {
+      const safeStatusText = redactCandidateKeysAndBearers(res.statusText || '', [apiKey]).trim();
       return {
         ok: false,
         models: [],
-        error: `HTTP ${res.status} ${res.statusText}`,
+        error: safeStatusText ? `HTTP ${res.status} ${safeStatusText}` : `HTTP ${res.status}`,
         latencyMs,
       };
     }
@@ -79,10 +85,11 @@ export async function scanAnthropicModels(
       latencyMs,
     };
   } catch (err: unknown) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
       models: [],
-      error: err instanceof Error ? err.message : String(err),
+      error: redactCandidateKeysAndBearers(rawMsg, [apiKey]),
       latencyMs: Date.now() - start,
     };
   }

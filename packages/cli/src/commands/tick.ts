@@ -41,6 +41,7 @@ import {
   assertControlledWriteSandbox,
   assertEligibleForAutoSafe,
   atomicWriteFileSync,
+  canonicalProviderId,
   canonicalizeResearchProvider,
   computeCanonicalTickPlanHash,
   equivalentProviderKeys,
@@ -89,10 +90,11 @@ import { createAdapterForRouter } from '../adapters.js';
 import {
   HARNESS_WRITE_ADAPTERS,
   inspectTierAHarnessForTick,
+  isEligibleFreeHarnessModelAddition,
   resolveEffectiveHarnessHomeDir,
 } from '../apps/write-adapter.js';
 import { buildViews } from './sync/sync-plan.js';
-import { canonicalPrefix, fetchModelList, type ProviderTarget } from '../sync/providers.js';
+import { canonicalPrefix, fetchModelList, withProviderTargetRouter, type ProviderTarget } from '../sync/providers.js';
 import { loadRouterDisabledModels, resolveModelTier } from '../sync/model-tier.js';
 
 export { loadRouterDisabledModels, resolveModelTier };
@@ -1173,7 +1175,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       for (const t of view.targets) {
         if (seen.has(t.prefix)) continue;
         seen.add(t.prefix);
-        targets.push({ ...t, router: view.name });
+        targets.push(withProviderTargetRouter(t, view.name));
       }
     }
 
@@ -2341,6 +2343,43 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     const l3Res = await runL3Scan({ stateDir: sDir, nowMs, fetchFn: strictAccounting.fetchFn });
     let totalRequests = requests + l2Res.requests + l3Res.requests;
 
+    const resolveTickOpenCodeMdProv = (prefix: string): 'opencode' | 'opencode-go' | null => {
+      const canon = canonicalProviderId(prefix);
+      if (canon === 'opencode') return 'opencode';
+      if (canon === 'opencode-go') return 'opencode-go';
+      return null;
+    };
+    const hasOpenCodeMdCatalog = (mdProv: 'opencode' | 'opencode-go'): boolean => {
+      if (Array.isArray(l2Res.state.modelsDevProviders)) {
+        return l2Res.state.modelsDevProviders.includes(mdProv);
+      }
+      const pref = `${mdProv}/`;
+      return Object.keys(l2Res.state.models).some((k) => k.toLowerCase().startsWith(pref));
+    };
+    const lookupTickL2Entry = (prefix: string, modelId: string) => {
+      const aliasProv = PROVIDER_ALIASES[prefix.toLowerCase()];
+      const candidates = [
+        `${prefix}/${modelId}`,
+        ...(aliasProv ? [`${aliasProv}/${modelId}`] : []),
+        ...equivalentProviderKeys(prefix).map((eq) => `${eq}/${modelId}`),
+      ];
+      for (const ck of candidates) {
+        const found = l2Res.state.models[ck];
+        if (found) return found;
+      }
+      const bare = l2Res.state.models[modelId];
+      if (
+        bare &&
+        (!bare.provider ||
+          canonicalProviderId(bare.provider) === canonicalProviderId(prefix) ||
+          bare.source === 'openrouter' ||
+          bare.source === 'both')
+      ) {
+        return bare;
+      }
+      return undefined;
+    };
+
     // C45-WP3 §3.1: Join research-evidence.json with L1/L2/L3 verification
     const matchedEvidenceRecordIds = new Set<string>();
 
@@ -2675,7 +2714,27 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             provEntry.skipReason !== '304_NOT_MODIFIED'
         );
 
-      // §4.3 Hard UNVERIFIABLE != ABSENT guard
+      // §4.3 Hard UNVERIFIABLE != ABSENT guard (with safe L2 `models.dev` status="deprecated"
+      // bridge for OpenCode aliases `oc`/`ocz`/`opencode` whose L1 scan is SKIPPED)
+      const ocMdProv = resolveTickOpenCodeMdProv(prefix);
+      if (
+        !opts.explicitUnverifiable &&
+        ocMdProv !== null &&
+        hasOpenCodeMdCatalog(ocMdProv) &&
+        ev.official?.verdict !== 'active'
+      ) {
+        const ocL2 = l2Res.state.models[`${ocMdProv}/${modelId}`];
+        if (ocL2?.status === 'deprecated') {
+          return {
+            eligible: true,
+            reason: 'L2_MODELS_DEV_DEPRECATED (https://models.dev/api.json)',
+            sourcePublishedAt: null,
+            sourceFirstChangedAt: lookupModelRecordValue(provEntry?.firstAbsentAt, modelId) ?? nowIso,
+            replacementModelId: null,
+          };
+        }
+      }
+
       if (providerScanUnverifiable) {
         return {
           eligible: false,
@@ -2952,14 +3011,29 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           .filter(Boolean)
       );
       for (const prefix of prefixesInCombo) {
-        const addedSet = lookupByProviderAlias(addedByPrefix, prefix);
-        if (!addedSet || addedSet.size === 0) continue;
+        const l1AddedSet = lookupByProviderAlias(addedByPrefix, prefix);
+        const ocMdProv = resolveTickOpenCodeMdProv(prefix);
+        const l2OpenCodeFreeIds: string[] = [];
+        if (ocMdProv !== null && hasOpenCodeMdCatalog(ocMdProv)) {
+          const scopedPref = `${ocMdProv}/`;
+          for (const [k, entry] of Object.entries(l2Res.state.models)) {
+            if (!k.toLowerCase().startsWith(scopedPref)) continue;
+            if (entry.status === 'deprecated') continue;
+            if (entry.price !== 0 || entry.isZeroPriceHidden) continue;
+            l2OpenCodeFreeIds.push(entry.id);
+          }
+        }
+        const mergedAdded = new Set<string>([
+          ...(l1AddedSet ?? []),
+          ...l2OpenCodeFreeIds,
+        ]);
+        if (mergedAdded.size === 0) continue;
         const provEntry =
           lookupByProviderAlias(catalogState.providers, prefix) ??
           catalogState.providers[canonicalPrefix(prefix)];
         const rState = getRouterStateFor(combo.router);
 
-        for (const addedId of addedSet) {
+        for (const addedId of mergedAdded) {
           const fullStep = `${prefix}/${addedId}`;
           if (combo.models.includes(fullStep)) continue;
           if (
@@ -2976,8 +3050,14 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           ) {
             continue;
           }
+          const isFromL2OpenCode = l2OpenCodeFreeIds.includes(addedId) && !l1AddedSet?.has(addedId);
           const tier = resolveModelTier(prefix, addedId, usedSteps, disabledModels, rState);
-          if (tier === 'A' || tier === 'UNKNOWN') continue;
+          if (isFromL2OpenCode) {
+            if (usedSteps.has(fullStep)) continue;
+            if (rState?.classify(prefix, addedId).inconsistent) continue;
+          } else {
+            if (tier === 'A' || tier === 'UNKNOWN') continue;
+          }
 
           const ev = findEvidenceForModel(prefix, addedId);
           const sourcePublishedAt = ev.official?.publishedAt ?? null;
@@ -2992,7 +3072,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             modelId: addedId,
             fullStep,
             action: actionKind,
-            reason: `Discovered in L1 scan (${tier === 'B' ? 'Tier B disabled' : 'Tier C new'})`,
+            reason: isFromL2OpenCode
+              ? `Discovered $0 free model in L2 models.dev (${tier === 'B' ? 'Tier B disabled' : 'Tier C new'})`
+              : `Discovered in L1 scan (${tier === 'B' ? 'Tier B disabled' : 'Tier C new'})`,
             sourcePublishedAt,
             sourceFirstChangedAt,
             planCreatedAt: nowIso,
@@ -3002,6 +3084,26 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               sourceFirstChangedAt,
             }),
           });
+          if (isFromL2OpenCode) {
+            const label = tier === 'B' ? 'ENABLE-CANDIDATE' : 'NEW-CANDIDATE';
+            const idPrefix = tier === 'B' ? 'enable-candidate-combo' : 'new-candidate-combo';
+            const candInboxId = `${idPrefix}-${combo.name}-${prefix}-${addedId}`;
+            if (!newInboxCandidates.some((item) => item.id === candInboxId)) {
+              newInboxCandidates.push({
+                id: candInboxId,
+                title: `[${label}] ${tier === 'B' ? 'Kích hoạt' : 'Thêm'} ${fullStep} vào combo ${combo.name}`,
+                type: 'proposal',
+                timestamp: nowIso,
+                body: `Model $0 miễn phí ${fullStep} từ L2 models.dev; đề xuất ${actionKind} cho combo ${combo.name} ở vị trí ${combo.models.length + 1}.`,
+                provider: prefix,
+                modelId: addedId,
+                action: actionKind,
+                targetTier: 'A',
+                label,
+                proposed_by: { kind: 'system', source: 'tick' },
+              });
+            }
+          }
         }
       }
     }
@@ -3186,6 +3288,30 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 verifyRec?.label === 'SẮP-NGỪNG' ||
                 verifyRec?.label === 'ĐÃ-XÁC-NHẬN-NGỪNG' ||
                 verifyRec?.label === 'QUOTA'
+              ) {
+                continue;
+              }
+              const l2ForHarness = lookupTickL2Entry(hp.providerId, addedId);
+              const l2PricingMap = l2ForHarness
+                ? {
+                    [addedId]: {
+                      price: l2ForHarness.price,
+                      prompt: l2ForHarness.inputPrice ?? undefined,
+                      completion: l2ForHarness.outputPrice ?? undefined,
+                      isZeroPriceHidden: l2ForHarness.isZeroPriceHidden,
+                    },
+                  }
+                : undefined;
+              if (
+                !isEligibleFreeHarnessModelAddition({
+                  providerId: hp.providerId,
+                  model: addedId,
+                  providerCatalog: {
+                    liveModels: [addedId],
+                    deprecatedModels: [],
+                    ...(l2PricingMap ? { modelPricing: l2PricingMap } : {}),
+                  },
+                })
               ) {
                 continue;
               }
