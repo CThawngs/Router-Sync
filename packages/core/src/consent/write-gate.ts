@@ -253,7 +253,11 @@ export function issueInteractiveApprovalToken(options: {
     options.ttlMs ?? 300_000,
     targets,
     Date.now(),
-    { issuedVia: 'interactive-tty', sandboxOnly: false }
+    {
+      issuedVia: 'interactive-tty',
+      sandboxOnly: false,
+      allowedTargetPaths: options.targetPaths,
+    }
   );
 }
 
@@ -294,6 +298,7 @@ export function issueSandboxTestApprovalToken(options: {
     {
       issuedVia: options.verifiedOrigin === true ? 'interactive-tty' : 'sandbox-test',
       sandboxOnly: true,
+      allowedTargetPaths: options.targetPaths,
     }
   );
 }
@@ -359,7 +364,11 @@ export function issueStandingConsentApprovalToken(options: {
     options.ttlMs ?? 60_000,
     targets,
     Date.now(),
-    { issuedVia: 'standing-consent', sandboxOnly: allInTmp }
+    {
+      issuedVia: 'standing-consent',
+      sandboxOnly: allInTmp,
+      allowedTargetPaths: options.targetPaths,
+    }
   );
 }
 
@@ -406,7 +415,11 @@ export function issueGrantBackedApprovalToken(options: {
     options.ttlMs ?? 60_000,
     targets,
     Date.now(),
-    { issuedVia: 'legacy-grant', sandboxOnly: allInTmp }
+    {
+      issuedVia: 'legacy-grant',
+      sandboxOnly: allInTmp,
+      allowedTargetPaths: options.targetPaths,
+    }
   );
 }
 
@@ -428,7 +441,9 @@ export function consumeAndMintScopedBatchTokens(options: {
     stateDir,
     options.daemonToken.trim(),
     options.planHash.trim(),
-    normalizedTargets
+    normalizedTargets,
+    Date.now(),
+    options.targetPaths
   );
   if (!consumed.valid) {
     return { valid: false, reason: consumed.reason ?? 'invalid_signature' };
@@ -452,7 +467,11 @@ export function consumeAndMintScopedBatchTokens(options: {
       60_000,
       [t],
       Date.now(),
-      { issuedVia: origin, sandboxOnly: consumed.sandboxOnly ?? allInTmp }
+      {
+        issuedVia: origin,
+        sandboxOnly: consumed.sandboxOnly ?? allInTmp,
+        allowedTargetPaths: options.targetPaths,
+      }
     );
     perTargetTokens.set(t, sub.token);
   }
@@ -487,7 +506,11 @@ export function mintInternalEmergencyRollbackAudit(
     60_000,
     normalizedTargets,
     Date.now(),
-    { issuedVia: 'interactive-tty', sandboxOnly: allInTmp }
+    {
+      issuedVia: 'interactive-tty',
+      sandboxOnly: allInTmp,
+      allowedTargetPaths: targetPaths,
+    }
   );
   return {
     ...ctx,
@@ -548,12 +571,14 @@ function verifyAndEnterGate(params: {
     );
   }
 
-  // Enforce single-use HMAC ApprovalToken bound to (planHash, targets)
+  // Enforce single-use HMAC ApprovalToken bound to (planHash, targets, targetPaths)
   const tokRes = verifyAndConsumePersistentApprovalTokenDetailed(
     ctx.stateDir,
     ctx.approvalToken,
     ctx.planHash,
-    normalizedTargets
+    normalizedTargets,
+    Date.now(),
+    params.targetPaths
   );
   if (!tokRes.valid) {
     throw new ConsentValidationError(

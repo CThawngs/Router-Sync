@@ -46,6 +46,7 @@ import {
   runUndoCommand,
   runSyncStatusCommand,
   runOmniRouteBackfillCliCommand,
+  runApplyPlanCommand,
 } from './commands/sync/index.js';
 import { runRankCommand } from './commands/rank.js';
 import { installWatchdog } from './watchdog.js';
@@ -1161,6 +1162,36 @@ export function createCliProgram(): Command {
     .action(async (opts: { router?: string; backup?: string; apply?: boolean; json?: boolean }) => {
       await runUndoCommand(opts);
     });
+
+  program
+    .command('apply-plan')
+    .allowUnknownOption(false)
+    .description('Preview (read-only default) or apply (--apply) a hash-locked static combo removal plan')
+    .requiredOption('--file <path>', 'Path to static removal plan JSON file (schemaVersion: 1)')
+    .requiredOption('--expected-plan-hash <hash>', 'Expected 64-character SHA-256 hex digest of canonical plan body')
+    .option('--apply', 'Execute backup + gated narrow SQLite write on an interactive TTY')
+    .option('-c, --config <path>', 'Optional path to routersync configuration file')
+    .option('--state-dir <dir>', 'Optional explicit control-plane state directory')
+    .option('--json', 'Output preview or execution summary as JSON')
+    .action(
+      async (opts: {
+        file: string;
+        expectedPlanHash: string;
+        apply?: boolean;
+        config?: string;
+        stateDir?: string;
+        json?: boolean;
+      }) => {
+        await runApplyPlanCommand({
+          filePath: opts.file,
+          expectedPlanHash: opts.expectedPlanHash,
+          apply: Boolean(opts.apply),
+          configPath: opts.config,
+          stateDir: opts.stateDir,
+          json: Boolean(opts.json),
+        });
+      }
+    );
 
   program
     .command('sync-status')

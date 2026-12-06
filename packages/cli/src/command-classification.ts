@@ -70,6 +70,7 @@ export const COMMAND_CLASSES: Record<string, CommandClass> = {
   'maintain create': 'interactive',
   sync: 'interactive',
   undo: 'interactive',
+  'apply-plan': 'interactive',
   'sync-status': 'short',
   'backfill-omniroute-names': 'interactive',
   rank: 'interactive',
