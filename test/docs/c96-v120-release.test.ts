@@ -589,10 +589,11 @@ describe('C96 Wave 2: v1.2.0 Release Preparation, Dynamic MCP Version & Honest R
     }
   });
 
-  it('T-V120-6: configures ci.yml push and pull_request triggers for stacked release PRs while passing validate-workflows.mjs', () => {
+  it('T-V120-6: configures ci.yml single pull_request trigger for stacked release PRs without duplicate push runs while passing validate-workflows.mjs', () => {
     const ciYml = readRel('.github', 'workflows', 'ci.yml');
-    expect(ciYml).toContain('chore/release-**');
-    expect(ciYml).toContain('feat/**');
+    expect(ciYml).toMatch(/pull_request:\s*\r?\n\s*branches:\s*\[main,\s*master,\s*'feat\/\*\*'\s*\]/);
+    expect(ciYml).toMatch(/push:\s*\r?\n\s*branches:\s*\[main,\s*master\]/);
+    expect(ciYml).not.toContain('chore/release-**');
 
     const res = spawnSync(
       process.execPath,
@@ -604,5 +605,81 @@ describe('C96 Wave 2: v1.2.0 Release Preparation, Dynamic MCP Version & Honest R
       }
     );
     expect(res.status, `validate-workflows failed: ${res.stdout}\n${res.stderr}`).toBe(0);
+  });
+
+  it('T-V120-7: exempts standard POSIX CI runner username ("runner") in validate-workflows.mjs while still rejecting real personal usernames', () => {
+    const validateScriptUrl = pathToFileURL(
+      path.join(REPO_ROOT, 'tools', 'ci', 'validate-workflows.mjs')
+    ).href;
+    const inlineHarness = [
+      "import os from 'node:os';",
+      'const origUserInfo = os.userInfo.bind(os);',
+      'os.userInfo = () => ({ ...origUserInfo(), username: process.env.MOCK_OS_USERNAME ?? origUserInfo().username });',
+      'if (process.env.TARGET_WORKFLOW_DIR) {',
+      "  process.argv = [process.argv[0], 'validate-workflows.mjs', process.env.TARGET_WORKFLOW_DIR];",
+      '} else {',
+      "  process.argv = [process.argv[0], 'validate-workflows.mjs'];",
+      '}',
+      `await import(${JSON.stringify(validateScriptUrl)});`,
+    ].join('\n');
+
+    // 1. Simulated POSIX GitHub Actions runner (`os.userInfo().username === 'runner'`) against real `.github/workflows`
+    const runnerRes = spawnSync(process.execPath, ['--input-type=module', '-e', inlineHarness], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        USERPROFILE: path.join(os.tmpdir(), 'rs-mock-ci-home'),
+        MOCK_OS_USERNAME: 'runner',
+      },
+    });
+    expect(
+      runnerRes.status,
+      `Expected validate-workflows.mjs to pass under POSIX username 'runner', got: ${runnerRes.stdout}\n${runnerRes.stderr}`
+    ).toBe(0);
+    expect(runnerRes.stdout).toContain('OK: 2 workflow files validated');
+
+    // 2. Non-exempt personal OS username MUST still be rejected (`exitCode = 1`)
+    const tmpWfDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c96-wf-personal-'));
+    try {
+      fs.writeFileSync(
+        path.join(tmpWfDir, 'ci.yml'),
+        [
+          'name: ci',
+          'on: push',
+          'jobs:',
+          '  verify:',
+          '    runs-on: ubuntu-latest',
+          '    timeout-minutes: 10',
+          '    steps:',
+          '      - uses: actions/checkout@v7.0.1',
+          '      - run: echo personal_dev_acct_leak',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+
+      const personalRes = spawnSync(
+        process.execPath,
+        ['--input-type=module', '-e', inlineHarness],
+        {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          windowsHide: true,
+          env: {
+            ...process.env,
+            MOCK_OS_USERNAME: 'personal_dev_acct_leak',
+            TARGET_WORKFLOW_DIR: tmpWfDir,
+          },
+        }
+      );
+      expect(personalRes.status).toBe(1);
+      expect(`${personalRes.stdout}\n${personalRes.stderr}`).toContain(
+        'contains a personal path or the machine user name'
+      );
+    } finally {
+      fs.rmSync(tmpWfDir, { recursive: true, force: true });
+    }
   });
 });
