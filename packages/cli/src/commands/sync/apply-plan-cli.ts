@@ -11,7 +11,7 @@
  *  3. Global WAL-safe `mode=ro` pre-flight across all routers before prompting,
  *     minting tokens, or creating backups (`T2c`, `T3d`).
  *  4. `R5` exact integer gate (`> 60` total removals or `> 25%` per-combo shrink)
- *     enforced before `"chay"` (`exitCode = 2`, `0` writes on mismatch — `T6f`, `PRA-M10..M12`, `PRA-M17`).
+ *     enforced before `"chay"` (`exitCode = 2`, `0` writes on mismatch — `T6f`, `T-NONCHAT-1`, `T-LOWCTX-1`, `PRA-M10..M12`, `PRA-M17`).
  *  5. Single write path exclusively via `WriteAuditContext` + path-bound `ApprovalToken`
  *     + `applyStepRemovals` + ordered post-write read-back + automatic backup compensation.
  *  6. All output lines and thrown error messages pass through `sanitizeUntrustedString` (`T5`, `PRA-M13`).
@@ -190,7 +190,7 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
     // 4. Global WAL-safe mode=ro pre-flight across ALL routers before prompting or backing up
     const preflightDbPaths = verifyStaticPlanAgainstLiveDbs(validatedPlan);
 
-    // 5. Render preview summary (`PU | PAID | ABS | DUP | EOL-410 | NON-CHAT`)
+    // 5. Render preview summary (`PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | LOW-CTX`)
     if (!options.apply) {
       if (options.json) {
         const jsonPayload = buildStaticPlanPreviewJson(validatedPlan, 'preview');

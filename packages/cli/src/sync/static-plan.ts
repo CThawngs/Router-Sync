@@ -4,7 +4,7 @@
  * Strict `schemaVersion: 1` static combo-removal plan validator, `planHash`
  * double-verifier (including optional `provenance` hash-lock), WAL-safe
  * `mode=ro` live SQLite pre-flight verifier, `R5` exact integer gate predicate,
- * and `EOL-410` & `NON-CHAT` separated summary formatters (`ADR-PR-A-APPLY-PLAN`).
+ * and `EOL-410`, `NON-CHAT` & `LOW-CTX` separated summary formatters (`ADR-PR-A-APPLY-PLAN`).
  *
  * Guarantees:
  *  - Zero network calls, zero HTTP probes, zero pricing inference.
@@ -34,6 +34,7 @@ export const STATIC_PLAN_REASONS = [
   'DUP',
   'EOL-410',
   'NON-CHAT',
+  'LOW-CTX',
 ] as const;
 export type StaticPlanReason = (typeof STATIC_PLAN_REASONS)[number];
 
@@ -43,6 +44,7 @@ export type StaticPlanErrorCode =
   | 'STATIC_PLAN_SCHEMA_INVALID'
   | 'EOL_410_EVIDENCE_INVALID'
   | 'NON_CHAT_EVIDENCE_INVALID'
+  | 'LOW_CTX_EVIDENCE_INVALID'
   | 'MIN_STEPS_VIOLATION'
   | 'EXCLUDED_TEST_COMBO'
   | 'IMMUTABLE_URI_FORBIDDEN'
@@ -122,6 +124,13 @@ export const NonChatEvidenceSchema = z
   })
   .strict();
 
+export const LowCtxEvidenceSchema = z
+  .object({
+    contextLength: z.number().int().positive().max(127_999),
+    source: z.string().trim().min(1).max(300),
+  })
+  .strict();
+
 export const NonEolRemovalItemSchema = z
   .object({
     indexBefore: z.number().int().nonnegative(),
@@ -148,10 +157,20 @@ export const NonChatRemovalItemSchema = z
   })
   .strict();
 
+export const LowCtxRemovalItemSchema = z
+  .object({
+    indexBefore: z.number().int().nonnegative(),
+    modelId: z.string().trim().min(1),
+    reason: z.literal('LOW-CTX'),
+    evidence: LowCtxEvidenceSchema,
+  })
+  .strict();
+
 export const StaticPlanRemovalItemSchema = z.discriminatedUnion('reason', [
   NonEolRemovalItemSchema,
   Eol410RemovalItemSchema,
   NonChatRemovalItemSchema,
+  LowCtxRemovalItemSchema,
 ]);
 
 export const StaticPlanComboSchema = z
@@ -193,10 +212,7 @@ export const StaticPlanFileSchema = z
 
 export type Eol410Evidence = z.infer<typeof Eol410EvidenceSchema>;
 export type NonChatEvidence = z.infer<typeof NonChatEvidenceSchema>;
-export interface LowCtxEvidence {
-  contextLength: number;
-  source: string;
-}
+export type LowCtxEvidence = z.infer<typeof LowCtxEvidenceSchema>;
 export type StaticPlanProvenance = z.infer<typeof StaticPlanProvenanceSchema>;
 export type StaticPlanRemovalItem = z.infer<typeof StaticPlanRemovalItemSchema>;
 export type StaticPlanCombo = z.infer<typeof StaticPlanComboSchema>;
@@ -241,6 +257,7 @@ function emptyReasonCounts(): Record<StaticPlanReason, number> {
     DUP: 0,
     'EOL-410': 0,
     'NON-CHAT': 0,
+    'LOW-CTX': 0,
   };
 }
 
@@ -277,6 +294,14 @@ function preInspectRawReasonEvidence(rawObj: Record<string, unknown>): void {
           throw new StaticPlanValidationError(
             'NON_CHAT_EVIDENCE_INVALID',
             `combos[${cIdx}].removals[${rIdx}] with reason "NON-CHAT" requires strict evidence { modality, source, note } (${ncRes.error.issues.map((i) => i.message).join('; ')})`
+          );
+        }
+      } else if (rec['reason'] === 'LOW-CTX') {
+        const lcRes = LowCtxRemovalItemSchema.safeParse(rec);
+        if (!lcRes.success) {
+          throw new StaticPlanValidationError(
+            'LOW_CTX_EVIDENCE_INVALID',
+            `combos[${cIdx}].removals[${rIdx}] with reason "LOW-CTX" requires strict evidence { contextLength: 1..127999, source } (${lcRes.error.issues.map((i) => i.message).join('; ')})`
           );
         }
       }
@@ -325,15 +350,22 @@ export function validateAndVerifyStaticPlan(
   }
   const parsed = parsedResult.data;
 
-  // Cross-combo per-ID EOL-410 & NON-CHAT consistency check (C93 §2.2 & C94 §3.2)
+  // Cross-combo per-ID EOL-410, NON-CHAT & LOW-CTX consistency check (C93 §2.2, C94 §3.2 & C95 §3.1)
   const eolEvidenceByModelId = new Map<string, { httpStatus: 410; eolDate: string }>();
   const nonChatEvidenceByModelId = new Map<
     string,
     { modality: NonChatModality; source: string; note: string }
   >();
+  const lowCtxEvidenceByModelId = new Map<string, { contextLength: number; source: string }>();
   for (const combo of parsed.combos) {
     for (const item of combo.removals) {
       if (item.reason === 'EOL-410') {
+        if (lowCtxEvidenceByModelId.has(item.modelId)) {
+          throw new StaticPlanValidationError(
+            'LOW_CTX_EVIDENCE_INVALID',
+            `Conflicting LOW-CTX and EOL-410 reasons across combos for model "${item.modelId}".`
+          );
+        }
         if (nonChatEvidenceByModelId.has(item.modelId)) {
           throw new StaticPlanValidationError(
             'NON_CHAT_EVIDENCE_INVALID',
@@ -353,6 +385,12 @@ export function validateAndVerifyStaticPlan(
           eolDate: normalizedDate,
         });
       } else if (item.reason === 'NON-CHAT') {
+        if (lowCtxEvidenceByModelId.has(item.modelId)) {
+          throw new StaticPlanValidationError(
+            'LOW_CTX_EVIDENCE_INVALID',
+            `Conflicting LOW-CTX and NON-CHAT reasons across combos for model "${item.modelId}".`
+          );
+        }
         if (eolEvidenceByModelId.has(item.modelId)) {
           throw new StaticPlanValidationError(
             'NON_CHAT_EVIDENCE_INVALID',
@@ -377,6 +415,29 @@ export function validateAndVerifyStaticPlan(
           );
         }
         nonChatEvidenceByModelId.set(item.modelId, normalizedEv);
+      } else if (item.reason === 'LOW-CTX') {
+        if (eolEvidenceByModelId.has(item.modelId) || nonChatEvidenceByModelId.has(item.modelId)) {
+          throw new StaticPlanValidationError(
+            'LOW_CTX_EVIDENCE_INVALID',
+            `Conflicting LOW-CTX and EOL-410/NON-CHAT reasons across combos for model "${item.modelId}".`
+          );
+        }
+        const normalizedLc = {
+          contextLength: item.evidence.contextLength,
+          source: item.evidence.source.trim(),
+        };
+        const prevLc = lowCtxEvidenceByModelId.get(item.modelId);
+        if (
+          prevLc &&
+          (prevLc.contextLength !== normalizedLc.contextLength ||
+            prevLc.source !== normalizedLc.source)
+        ) {
+          throw new StaticPlanValidationError(
+            'LOW_CTX_EVIDENCE_INVALID',
+            `Inconsistent LOW-CTX evidence across combos for model "${item.modelId}" (contextLength ${prevLc.contextLength} vs ${normalizedLc.contextLength}, source "${prevLc.source}" vs "${normalizedLc.source}").`
+          );
+        }
+        lowCtxEvidenceByModelId.set(item.modelId, normalizedLc);
       }
     }
   }
@@ -645,17 +706,17 @@ export function formatStaticPlanPreviewTables(plan: ValidatedStaticPlan): string
     );
   }
   lines.push(
-    'Reason Breakdown (EOL-410 & NON-CHAT separated):',
-    `  PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | TOTAL`,
-    `  ${rc.PU} | ${rc.PAID} | ${rc.ABS} | ${rc.DUP} | ${rc['EOL-410']} | ${rc['NON-CHAT']} | ${plan.totalRemovals}`,
+    'Reason Breakdown (EOL-410, NON-CHAT & LOW-CTX separated):',
+    '  PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | LOW-CTX | TOTAL',
+    `  ${rc.PU} | ${rc.PAID} | ${rc.ABS} | ${rc.DUP} | ${rc['EOL-410']} | ${rc['NON-CHAT']} | ${rc['LOW-CTX']} | ${plan.totalRemovals}`,
     'Per-Combo Breakdown:',
-    '  router/comboName | before -> after | removed | shrinkPct (%) | PU | PAID | ABS | DUP | EOL-410 | NON-CHAT'
+    '  router/comboName | before -> after | removed | shrinkPct (%) | PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | LOW-CTX'
   );
 
   for (const cs of plan.comboSummaries) {
     const crc = cs.reasonCounts;
     lines.push(
-      `  ${cs.router}/${cs.comboName} | ${cs.stepsBeforeCount} -> ${cs.stepsAfterCount} | -${cs.removedCount} | ${cs.shrinkPct.toFixed(2)}% | ${crc.PU} | ${crc.PAID} | ${crc.ABS} | ${crc.DUP} | ${crc['EOL-410']} | ${crc['NON-CHAT']}`
+      `  ${cs.router}/${cs.comboName} | ${cs.stepsBeforeCount} -> ${cs.stepsAfterCount} | -${cs.removedCount} | ${cs.shrinkPct.toFixed(2)}% | ${crc.PU} | ${crc.PAID} | ${crc.ABS} | ${crc.DUP} | ${crc['EOL-410']} | ${crc['NON-CHAT']} | ${crc['LOW-CTX']}`
     );
   }
 
@@ -696,6 +757,7 @@ export function buildStaticPlanPreviewJson(
       DUP: plan.reasonCounts.DUP,
       'EOL-410': plan.reasonCounts['EOL-410'],
       'NON-CHAT': plan.reasonCounts['NON-CHAT'],
+      'LOW-CTX': plan.reasonCounts['LOW-CTX'],
     },
     combos: plan.comboSummaries.map((c) => ({
       router: c.router,
@@ -712,6 +774,7 @@ export function buildStaticPlanPreviewJson(
         DUP: c.reasonCounts.DUP,
         'EOL-410': c.reasonCounts['EOL-410'],
         'NON-CHAT': c.reasonCounts['NON-CHAT'],
+        'LOW-CTX': c.reasonCounts['LOW-CTX'],
       },
     })),
   };
