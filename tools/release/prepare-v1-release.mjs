@@ -17,7 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const ALLOWED_TARGETS = ['1.0.0', '1.0.0-rc.1', '1.1.0'];
+export const ALLOWED_TARGETS = ['1.0.0', '1.0.0-rc.1', '1.1.0', '1.2.0-rc.1', '1.2.0'];
 
 export const WORKSPACE_MANIFESTS = [
   { relPath: 'package.json', publishable: false },
@@ -57,7 +57,9 @@ export function parseArgs(argv) {
     } else if (arg === '--target') {
       const next = argv[i + 1];
       if (!next) {
-        throw new Error('Missing value for --target (expected 1.0.0, 1.0.0-rc.1, or 1.1.0).');
+        throw new Error(
+          `Missing value for --target (expected one of: ${ALLOWED_TARGETS.join(', ')}).`
+        );
       }
       opts.target = next;
       i += 1;
@@ -162,7 +164,7 @@ function printUsage() {
       'Usage: node tools/release/prepare-v1-release.mjs [options]',
       '',
       'Options:',
-      '  --target <1.0.0|1.0.0-rc.1|1.1.0> Target release version (default: 1.0.0)',
+      `  --target <${ALLOWED_TARGETS.join('|')}> Target release version (default: 1.0.0)`,
       '  --dry-run                     Preview version updates without modifying files (default)',
       '  --write, --apply-version      Write target version to workspace package.json files',
       '  --root <dir>                  Override repository root directory (for isolated tests)',

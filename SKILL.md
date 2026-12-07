@@ -6,7 +6,7 @@ source: https://github.com/CThawngs/Router-Sync
 
 # RouterSync — Universal AI Agent & Operator Skill
 
-RouterSync (`v1.0.0`) keeps LLM router model lists (`9Router`, `OmniRoute`, `LiteLLM`) and local AI coding agent configurations (`Hermes`, `OpenCode`, `DeepSeek Harness`, `OpenMausBot`, `Claude Code`, `Codex`, `Antigravity`, `Cursor`, `OpenClaw`, `Grok Build`) synchronized, ranked, and pruned of deprecated/dead models using **0 inference tokens** (`GET /models` + public catalogs + official deprecation notices only).
+RouterSync (`v1.2.0`) keeps LLM router model lists (`9Router`, `OmniRoute`, `LiteLLM`) and local AI coding agent configurations (`Hermes`, `OpenCode`, `DeepSeek Harness`, `OpenMausBot`, `Claude Code`, `Codex`, `Antigravity`, `Cursor`, `OpenClaw`, `Grok Build`) synchronized, ranked, and pruned of deprecated/dead models using **0 inference tokens** (`GET /models` + public catalogs + official deprecation notices only).
 
 ## Hard Safety Invariants (Mandatory for Every AI Agent)
 

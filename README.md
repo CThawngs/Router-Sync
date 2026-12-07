@@ -7,13 +7,13 @@
 [![CI](https://github.com/CThawngs/Router-Sync/actions/workflows/ci.yml/badge.svg)](https://github.com/CThawngs/Router-Sync/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node: >=22.12](https://img.shields.io/badge/Node-%3E%3D22.12-3fa66f.svg)](https://nodejs.org)
-[![Version: 1.0.0](https://img.shields.io/badge/Version-1.0.0-brightgreen.svg)](CHANGELOG.md)
+[![Version: 1.2.0](https://img.shields.io/badge/Version-1.2.0-brightgreen.svg)](CHANGELOG.md)
 
 > Keeps model lists and combos in sync across LLM routers, agent harnesses and
 > providers. Local-first, human-approved, zero inference tokens.
 
 > [!NOTE]
-> **`1.0.0`.** 100% of routine discovery, verification, planning, ranking, syncing,
+> **`1.2.0`.** Every routine discovery, verification, planning, ranking, syncing,
 > scheduled `tick`, `daemon`, `doctor`, `status`, `field-report`, `live-check`, and all 29 MCP tools
 > spend **0 inference tokens** (enforced by `@routersync/core` outbound guard; only explicit opt-in
 > `routersync combos probe --yes-spend-tokens` or `routersync router watch --combo <name>` sends live probes).
@@ -293,6 +293,7 @@ use samples live in [`examples/schedule/`](examples/schedule/):
 | [`docs/runbook/`](docs/runbook/) | Runbooks for the first apply |
 | [`docs/security/`](docs/security/) | Daemon threat model |
 | [`examples/schedule/`](examples/schedule/) | Ready-to-use schedule samples |
+| [`docs/RELEASE-NOTES-v1.2.0.md`](docs/RELEASE-NOTES-v1.2.0.md) | `v1.2.0` release scope and known operational boundaries |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release notes |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute |
 
@@ -592,6 +593,7 @@ Các mẫu dùng ngay nằm ở [`examples/schedule/`](examples/schedule/):
 | [`docs/runbook/`](docs/runbook/) | Runbook cho lần ghi đầu tiên |
 | [`docs/security/`](docs/security/) | Mô hình đe doạ của daemon |
 | [`examples/schedule/`](examples/schedule/) | Mẫu lịch chạy dùng ngay |
+| [`docs/RELEASE-NOTES-v1.2.0.md`](docs/RELEASE-NOTES-v1.2.0.md) | Phạm vi phát hành `v1.2.0` và các giới hạn vận hành đã biết |
 | [`CHANGELOG.md`](CHANGELOG.md) | Ghi chú phát hành |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Cách đóng góp |
 

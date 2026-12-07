@@ -1,6 +1,6 @@
 {
   "name": "@routersync/adapter-omniroute",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Tier 3 SQLite and Health Adapter for OmniRoute",
   "license": "MIT",
   "author": "CThawngs",

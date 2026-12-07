@@ -268,6 +268,50 @@ function matchSubmittedEvidenceForModel(
   });
 }
 
+/**
+ * Reads the exact version string from `packages/mcp-server/package.json`
+ * (`../package.json` from both `src/` and `dist/`) so the MCP initialize
+ * handshake and `WriteAuditContext.build` provenance never drift from the
+ * published package manifest. Falls back to `'0.0.0'` only if the manifest
+ * is unreadable or malformed.
+ */
+export function readMcpServerPackageVersion(
+  manifestUrl: string | URL = new URL('../package.json', import.meta.url)
+): string {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(manifestUrl, 'utf8')) as {
+      version?: unknown;
+    };
+    return typeof parsed.version === 'string' && parsed.version.trim().length > 0
+      ? parsed.version.trim()
+      : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+export function mcpServerBuildIdentifier(
+  manifestUrl: string | URL = new URL('../package.json', import.meta.url)
+): string {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(manifestUrl, 'utf8')) as {
+      name?: unknown;
+      version?: unknown;
+    };
+    const name =
+      typeof parsed.name === 'string' && parsed.name.trim().length > 0
+        ? parsed.name.trim()
+        : '@routersync/mcp-server';
+    const version =
+      typeof parsed.version === 'string' && parsed.version.trim().length > 0
+        ? parsed.version.trim()
+        : '0.0.0';
+    return `${name}@${version}`;
+  } catch {
+    return '@routersync/mcp-server@0.0.0';
+  }
+}
+
 export function createRouterSyncMcpServer(options: ServerOptions = {}): McpServer {
   const resolveNowMs = (): number =>
     typeof options.nowMs === 'function' ? options.nowMs() : (options.nowMs ?? Date.now());
@@ -301,7 +345,7 @@ export function createRouterSyncMcpServer(options: ServerOptions = {}): McpServe
 
   const server = new McpServer({
     name: 'routersync-mcp',
-    version: '1.0.0',
+    version: readMcpServerPackageVersion(),
   });
 
   const omniCfg = parsedConfig?.routers?.find((r) => r.adapter === 'omniroute');

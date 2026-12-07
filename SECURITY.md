@@ -4,6 +4,7 @@
 
 | Version | Supported | Default Posture |
 |---|---|---|
+| `1.2.x` / `1.1.x` | Yes | Read-only by default (`scan`, `plan`, `status`, `doctor`, `verify`, `tick`, `combos stale`, `apps inspect`, `apps drift`, `live-check`, `field-report`, `apply-plan` without `--apply`, loopback daemon, and 27 read-only MCP tools out of 29 total). All write paths fail closed without explicit human TTY authorization (`R5` integer confirmation + `chạy`) or HMAC-validated standing consent / path-bound `ApprovalToken` (`propose` / `auto-safe`) and respect the instant `freeze` kill-switch. |
 | `1.0.0` | Yes | Read-only by default (`scan`, `plan`, `status`, `doctor`, `verify`, `tick`, `combos stale`, `apps inspect`, `apps drift`, `live-check`, `field-report`, loopback daemon, and 27 read-only MCP tools out of 29 total). All write paths fail closed without explicit human authorization or cryptographically verified standing consent (`propose` / `auto-safe`) and respect the instant `freeze` kill-switch. |
 | `0.1.0` | Unreleased diagnostic snapshot | Read-only diagnostic baseline (`< 1.0.0`, superseded by `1.0.0`). |
 

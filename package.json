@@ -1,6 +1,6 @@
 {
   "name": "routersync",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Keeps model lists and combos in sync across LLM routers, agent tools, and providers",
   "license": "MIT",
   "author": "CThawngs",

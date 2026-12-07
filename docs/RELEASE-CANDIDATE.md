@@ -118,3 +118,50 @@ done
 1. Xác nhận/tạo tổ chức hoặc scope `@routersync` trên npm trước khi phát hành `1.0.0-rc.1` hoặc `1.0.0`.
 2. Chọn mục tiêu thí điểm thật cho `WP9` (1 combo router + 1 tệp cấu hình harness), chạy `routersync live-check`, và tự thực hiện sổ tay `docs/runbook/LIVE-E2E-v2.md` khi đội báo trạng thái "sẵn sàng chạy thật".
 3. Quyết định đi thẳng `1.0.0` hay xuất bản `1.0.0-rc.1` lên dist-tag `next` trước, rồi trực tiếp chạy các lệnh gắn tag và `publish` ở Mục 4.
+
+---
+
+## 6. Lộ trình Cắt Bản Hậu Soak `v1.2.0-rc.1` / `v1.2.0` (Pre-release)
+
+Tài liệu ghi chú phát hành chi tiết và 3 giới hạn vận hành trung thực được lưu tại [`docs/RELEASE-NOTES-v1.2.0.md`](RELEASE-NOTES-v1.2.0.md) (`docs/RELEASE-NOTES-v1.2.0.md`).
+
+### 6.1. Chuẩn bị phiên bản `1.2.0-rc.1` và `1.2.0` bằng `prepare-v1-release.mjs`
+
+```sh
+# Xem trước chỉ đọc (--dry-run) cho ứng viên 1.2.0-rc.1 (dist-tag next) và bản 1.2.0 (dist-tag latest)
+node tools/release/prepare-v1-release.mjs --target 1.2.0-rc.1 --dry-run
+node tools/release/prepare-v1-release.mjs --target 1.2.0 --dry-run
+
+# Áp nâng phiên bản đồng bộ trên nhánh phát hành cô lập
+node tools/release/prepare-v1-release.mjs --target 1.2.0 --write
+```
+
+### 6.2. Xem trước chỉ đọc kế hoạch tĩnh `apply-plan` và trình tự cắt bản hậu Soak `72-hour`
+
+Cửa sổ Soak `v1.1.0` kéo dài `72-hour` (`2026-12-06 15:57:57 UTC+7 -> 2026-12-09 16:00:00 UTC+7`). Trước mốc đánh giá `2026-12-09 16:00:00 UTC+7`, mọi nhánh chuẩn bị phát hành giữ trạng thái Draft PR, không hợp nhất sớm, không gỡ cờ `pre-release` trên `v1.1.0`, và chỉ chạy xem trước chỉ đọc:
+
+```sh
+# Xem trước chỉ đọc kế hoạch tĩnh (0 ghi CSDL, 0 tạo bản sao lưu)
+routersync apply-plan --file <plan.json> --expected-plan-hash <64-hex>
+```
+
+Trình tự thực hiện bởi chủ dự án sau khi cửa sổ Soak `72-hour` kết thúc đạt yêu cầu tại `2026-12-09 16:00:00 UTC+7`:
+
+1. Gỡ cờ `pre-release` trên bản phát hành GitHub `v1.1.0`.
+2. Hợp nhất PR tính năng `apply-plan` và PR chuẩn bị phát hành `v1.2.0` vào `main`.
+3. Chờ `tick.lock` không tồn tại, chạy một lượt `pnpm build` duy nhất và kiểm tra đóng gói.
+4. Gắn và đẩy từng tag đơn lẻ tường minh để cắt bản `v1.2.0` ở chế độ GitHub `pre-release`:
+   ```sh
+   # Tùy chọn ứng viên phát hành (dist-tag next)
+   git tag -a v1.2.0-rc.1 -m "Release v1.2.0-rc.1"
+   git push origin v1.2.0-rc.1
+
+   # Phát hành tag v1.2.0 đơn lẻ tường minh
+   git tag -a v1.2.0 -m "Release v1.2.0"
+   git push origin v1.2.0
+   ```
+5. Chủ dự án trực tiếp chạy lệnh tương tác trên TTY thật (nhập số nguyên tổng bước gỡ theo cổng `R5` và từ khóa `"chay"`):
+   ```sh
+   routersync apply-plan --file <plan.json> --expected-plan-hash <64-hex> --apply
+   ```
+6. Theo dõi ổn định 24 giờ hậu áp kế hoạch trước khi chuyển `v1.2.0` sang bản chính thức (GA) và xuất bản npm.
