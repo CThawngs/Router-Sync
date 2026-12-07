@@ -155,7 +155,7 @@ describe('C45-WP0: docs/RELEASE-CANDIDATE.md, CHANGELOG.md & tools/release/prepa
     expect(changelog).toContain('Read-only diagnostic snapshot');
   });
 
-  it('runs prepare-v1-release.mjs in --dry-run mode cleanly without modifying workspace 1.0.0 versions', () => {
+  it('runs prepare-v1-release.mjs in --dry-run mode cleanly without modifying workspace 1.2.0 versions', () => {
     expect(fs.existsSync(scriptPath)).toBe(true);
 
     const res = spawnSync(
@@ -184,7 +184,7 @@ describe('C45-WP0: docs/RELEASE-CANDIDATE.md, CHANGELOG.md & tools/release/prepa
     expect(report.entries.every((e) => e.written === false)).toBe(true);
 
     const cliPkg = JSON.parse(readRel('packages', 'cli', 'package.json')) as { version: string };
-    expect(cliPkg.version).toBe('1.0.0');
+    expect(cliPkg.version).toBe('1.2.0');
   });
 
   it('applies 1.0.0-rc.1 version bump cleanly on an isolated os.tmpdir() copy and rejects invalid targets', () => {
@@ -254,6 +254,36 @@ describe('C45-WP0: docs/RELEASE-CANDIDATE.md, CHANGELOG.md & tools/release/prepa
       expect(v110Report.target).toBe('1.1.0');
       expect(v110Report.distTag).toBe('latest');
       expect(v110Report.explicitTagPushCommand).toBe('git push origin v1.1.0');
+
+      const v120RcRes = spawnSync(
+        process.execPath,
+        [scriptPath, '--target', '1.2.0-rc.1', '--write', '--root', tmpDir, '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true }
+      );
+      expect(v120RcRes.status, `1.2.0-rc.1 write on tmpDir failed: ${v120RcRes.stderr}`).toBe(0);
+      const v120RcReport = JSON.parse(v120RcRes.stdout) as {
+        target: string;
+        distTag: string;
+        explicitTagPushCommand: string;
+      };
+      expect(v120RcReport.target).toBe('1.2.0-rc.1');
+      expect(v120RcReport.distTag).toBe('next');
+      expect(v120RcReport.explicitTagPushCommand).toBe('git push origin v1.2.0-rc.1');
+
+      const v120Res = spawnSync(
+        process.execPath,
+        [scriptPath, '--target', '1.2.0', '--write', '--root', tmpDir, '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true }
+      );
+      expect(v120Res.status, `1.2.0 write on tmpDir failed: ${v120Res.stderr}`).toBe(0);
+      const v120Report = JSON.parse(v120Res.stdout) as {
+        target: string;
+        distTag: string;
+        explicitTagPushCommand: string;
+      };
+      expect(v120Report.target).toBe('1.2.0');
+      expect(v120Report.distTag).toBe('latest');
+      expect(v120Report.explicitTagPushCommand).toBe('git push origin v1.2.0');
 
       const badRes = spawnSync(
         process.execPath,
