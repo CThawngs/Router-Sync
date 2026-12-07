@@ -193,6 +193,10 @@ export const StaticPlanFileSchema = z
 
 export type Eol410Evidence = z.infer<typeof Eol410EvidenceSchema>;
 export type NonChatEvidence = z.infer<typeof NonChatEvidenceSchema>;
+export interface LowCtxEvidence {
+  contextLength: number;
+  source: string;
+}
 export type StaticPlanProvenance = z.infer<typeof StaticPlanProvenanceSchema>;
 export type StaticPlanRemovalItem = z.infer<typeof StaticPlanRemovalItemSchema>;
 export type StaticPlanCombo = z.infer<typeof StaticPlanComboSchema>;

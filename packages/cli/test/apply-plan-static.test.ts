@@ -24,7 +24,10 @@
  *  - T2d (1/2): C94 §2.2 cross-router rollback restoring router 1 to exact `preComboSha256` and raw JSON
  *    when router 2 fails during `BEGIN IMMEDIATE` write or post-write read-back (kills PRA-M18)
  *  - T-NONCHAT (1/2/3): C94 §3.2 & §3.3 strict `NON-CHAT` modality evidence, `provenance` hash-lock,
- *    `781`-step `R5` integer gate (`"780"` / `"782"` rejected), and 6-column preview/JSON breakdown (kills PRA-M19)
+ *    `781`-step `R5` integer gate (`"780"` / `"782"` rejected), and 7-column preview/JSON breakdown (kills PRA-M19)
+ *  - T-LOWCTX (1/2/3): C95 §3.1 strict `LOW-CTX` `< 128k` `contextLength` evidence (`1..127999`),
+ *    `789`-step `R5` integer gate (`"788"` / `"790"` rejected; `"789"` + `"chay"` -> `44, 44, 43, 42`),
+ *    and 7-column preview/JSON breakdown (kills PRA-M20)
  *  - T-INV-1/2/3: read-only preview zero-mutation, `MIN_STEPS = 2`, and `/^test-\d+$/i` exclusion
  */
 
@@ -59,6 +62,7 @@ import {
 import {
   openWalSafeReadOnlySqlite,
   validateAndVerifyStaticPlan,
+  type LowCtxEvidence,
   type NonChatEvidence,
   type StaticPlanCombo,
   type StaticPlanFile,
@@ -307,6 +311,12 @@ type TestPlanRemovalItem =
       modelId: string;
       reason: 'NON-CHAT';
       evidence: NonChatEvidence;
+    }
+  | {
+      indexBefore: number;
+      modelId: string;
+      reason: 'LOW-CTX';
+      evidence: LowCtxEvidence;
     };
 
 function buildPlanCombo(params: {
@@ -2469,6 +2479,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         DUP: 10,
         'EOL-410': 72,
         'NON-CHAT': 0,
+        'LOW-CTX': 0,
       });
       assertZeroMutations(fx);
 
@@ -2995,6 +3006,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         DUP: 10,
         'EOL-410': 72,
         'NON-CHAT': 16,
+        'LOW-CTX': 0,
       });
 
       // Tampering NON-CHAT evidence.note without updating expectedPlanHash -> PLAN_HASH_MISMATCH
@@ -3454,11 +3466,11 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       const textOut = textLines.join('\n');
       expect(textOut).toContain('Plan Provenance:');
       expect(textOut).toContain('expiryRule=invalidate-on-any-preComboSha256-drift');
-      expect(textOut).toContain('Reason Breakdown (EOL-410 & NON-CHAT separated):');
-      expect(textOut).toContain('PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | TOTAL');
-      expect(textOut).toContain('1 | 1 | 1 | 1 | 1 | 2 | 7');
+      expect(textOut).toContain('Reason Breakdown (EOL-410, NON-CHAT & LOW-CTX separated):');
+      expect(textOut).toContain('PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | LOW-CTX | TOTAL');
+      expect(textOut).toContain('1 | 1 | 1 | 1 | 1 | 2 | 0 | 7');
       expect(textOut).toContain(
-        'router/comboName | before -> after | removed | shrinkPct (%) | PU | PAID | ABS | DUP | EOL-410 | NON-CHAT'
+        'router/comboName | before -> after | removed | shrinkPct (%) | PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | LOW-CTX'
       );
 
       const jsonLines: string[] = [];
@@ -3491,6 +3503,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         DUP: 1,
         'EOL-410': 1,
         'NON-CHAT': 2,
+        'LOW-CTX': 0,
       });
       expect(parsedJson.combos[0]?.reasonCounts).toEqual({
         PU: 1,
@@ -3499,6 +3512,772 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         DUP: 1,
         'EOL-410': 1,
         'NON-CHAT': 2,
+        'LOW-CTX': 0,
+      });
+
+      assertZeroMutations(fx);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // T-LOWCTX-1..3: C95 §3.1 LOW-CTX (<128k) Evidence, 789-Step R5 Gate & 7-Column Preview
+  // ---------------------------------------------------------------------------
+  describe('T-LOWCTX-1..3: strict LOW-CTX (<128k) contextLength evidence, 789-step R5 gate, and 7-column preview', () => {
+    it('T-LOWCTX-1: validates LOW-CTX (<128k) evidence, hash-locking, and 789-step R5 exact integer gate ("788"/"790" exit 2; "789" + "chay" -> 44, 44, 43, 42)', async () => {
+      const detectorEvidence: NonChatEvidence = {
+        modality: 'detector',
+        source: 'c94-dataai-modality-audit',
+        note: 'Synthetic video detector NIM endpoint; non-chat modality',
+      };
+      const speechEvidence: NonChatEvidence = {
+        modality: 'speech',
+        source: 'c94-dataai-modality-audit',
+        note: 'Audio/voice streaming or TTS endpoint; incompatible with chat completions',
+      };
+      const translationEvidence: NonChatEvidence = {
+        modality: 'translation',
+        source: 'c94-dataai-modality-audit',
+        note: 'Dedicated single-task machine translation specialist; out-of-scope for chat/agent combos',
+      };
+      const ayaLowCtxEvidence: LowCtxEvidence = {
+        contextLength: 16000,
+        source: 'c95-dataai-lowctx-audit',
+      };
+      const allamLowCtxEvidence: LowCtxEvidence = {
+        contextLength: 4096,
+        source: 'c95-dataai-lowctx-audit',
+      };
+
+      const omniNonChat7: Array<{ modelId: string; evidence: NonChatEvidence }> = [
+        { modelId: 'gemini/models/gemini-3.8-live', evidence: speechEvidence },
+        { modelId: 'gemini/models/gemini-3.8-live-extended-thinking', evidence: speechEvidence },
+        { modelId: 'groq/canopylabs/orpheus-arabic-saudi', evidence: speechEvidence },
+        { modelId: 'groq/canopylabs/orpheus-v1-english', evidence: speechEvidence },
+        { modelId: 'cohere/command-a-translate-08-2025', evidence: translationEvidence },
+        { modelId: 'nvidia/nvidia/ai-synthetic-video-detector', evidence: detectorEvidence },
+        { modelId: 'nvidia/nvidia/riva-translate-4b-instruct-v2', evidence: translationEvidence },
+      ];
+      const nineNonChat1: Array<{ modelId: string; evidence: NonChatEvidence }> = [
+        { modelId: 'cohere/command-a-translate-08-2025', evidence: translationEvidence },
+      ];
+      const lowCtxPair: Array<{ modelId: string; evidence: LowCtxEvidence }> = [
+        { modelId: 'cohere/c4ai-aya-vision-32b', evidence: ayaLowCtxEvidence },
+        { modelId: 'groq/allam-2-7b', evidence: allamLowCtxEvidence },
+      ];
+
+      const makeC95Combo = (params: {
+        router: '9router' | 'omniroute';
+        id: string;
+        name: string;
+        total: number;
+        pu: number;
+        paid: number;
+        abs: number;
+        dup: number;
+        eol: number;
+        nonChatItems: Array<{ modelId: string; evidence: NonChatEvidence }>;
+        lowCtxItems: Array<{ modelId: string; evidence: LowCtxEvidence }>;
+      }): { stepsBefore: string[]; combo: StaticPlanCombo } => {
+        const dropTotal =
+          params.pu +
+          params.paid +
+          params.abs +
+          params.dup +
+          params.eol +
+          params.nonChatItems.length +
+          params.lowCtxItems.length;
+        const keepTotal = params.total - dropTotal;
+        const steps: string[] = [];
+        const removals: TestPlanRemovalItem[] = [];
+
+        for (let i = 0; i < keepTotal; i += 1) {
+          if (i < params.dup) {
+            steps.push(`groq/dup-c95-${i}`);
+          } else {
+            steps.push(`groq/keep-${params.id}-${i}`);
+          }
+        }
+
+        let idx = keepTotal;
+        for (let i = 0; i < params.pu; i += 1, idx += 1) {
+          const m = `openrouter/pu-${params.id}-${i}`;
+          steps.push(m);
+          removals.push({ indexBefore: idx, modelId: m, reason: 'PU' });
+        }
+        for (let i = 0; i < params.paid; i += 1, idx += 1) {
+          const m = `openai/paid-${params.id}-${i}`;
+          steps.push(m);
+          removals.push({ indexBefore: idx, modelId: m, reason: 'PAID' });
+        }
+        for (let i = 0; i < params.abs; i += 1, idx += 1) {
+          const m = `mistral/abs-${params.id}-${i}`;
+          steps.push(m);
+          removals.push({ indexBefore: idx, modelId: m, reason: 'ABS' });
+        }
+        for (let i = 0; i < params.dup; i += 1, idx += 1) {
+          const m = `groq/dup-c95-${i}`;
+          steps.push(m);
+          removals.push({ indexBefore: idx, modelId: m, reason: 'DUP' });
+        }
+        for (let i = 0; i < params.eol; i += 1, idx += 1) {
+          const m = `nvidia/eol-410-c95-${i}`;
+          steps.push(m);
+          removals.push({
+            indexBefore: idx,
+            modelId: m,
+            reason: 'EOL-410',
+            evidence: { httpStatus: 410, eolDate: '2026-11-24' },
+          });
+        }
+        for (const nc of params.nonChatItems) {
+          steps.push(nc.modelId);
+          removals.push({
+            indexBefore: idx,
+            modelId: nc.modelId,
+            reason: 'NON-CHAT',
+            evidence: nc.evidence,
+          });
+          idx += 1;
+        }
+        for (const lc of params.lowCtxItems) {
+          steps.push(lc.modelId);
+          removals.push({
+            indexBefore: idx,
+            modelId: lc.modelId,
+            reason: 'LOW-CTX',
+            evidence: lc.evidence,
+          });
+          idx += 1;
+        }
+
+        return {
+          stepsBefore: steps,
+          combo: buildPlanCombo({
+            router: params.router,
+            comboId: params.id,
+            comboName: params.name,
+            stepsBefore: steps,
+            removals,
+          }),
+        };
+      };
+
+      // Exact C95 topology: 962 -> 173 (-789: 525 PU + 126 PAID + 32 ABS + 10 DUP + 72 EOL-410 + 16 NON-CHAT + 8 LOW-CTX)
+      const orDev = makeC95Combo({
+        router: 'omniroute',
+        id: 'or-dev-789',
+        name: 'OmniRoute-Dev',
+        total: 251,
+        pu: 106,
+        paid: 59,
+        abs: 8,
+        dup: 5,
+        eol: 20,
+        nonChatItems: omniNonChat7,
+        lowCtxItems: lowCtxPair,
+      });
+      const orAg = makeC95Combo({
+        router: 'omniroute',
+        id: 'or-ag-789',
+        name: 'OmniRoute-Agent',
+        total: 251,
+        pu: 106,
+        paid: 59,
+        abs: 8,
+        dup: 5,
+        eol: 20,
+        nonChatItems: omniNonChat7,
+        lowCtxItems: lowCtxPair,
+      });
+      const nrAg = makeC95Combo({
+        router: '9router',
+        id: '9r-ag-789',
+        name: '9Router-Agent',
+        total: 230,
+        pu: 156,
+        paid: 4,
+        abs: 8,
+        dup: 0,
+        eol: 16,
+        nonChatItems: nineNonChat1,
+        lowCtxItems: lowCtxPair,
+      });
+      const nrDev = makeC95Combo({
+        router: '9router',
+        id: '9r-dev-789',
+        name: '9Router-Dev',
+        total: 230,
+        pu: 157,
+        paid: 4,
+        abs: 8,
+        dup: 0,
+        eol: 16,
+        nonChatItems: nineNonChat1,
+        lowCtxItems: lowCtxPair,
+      });
+
+      const provenance: StaticPlanProvenance = {
+        generatedAt: '2026-12-07T00:15:00.000Z',
+        generatorCommand: 'node c95-handoffs/generate-c95-static-plan.mjs --mode c95-789',
+        expiryRule: 'invalidate-on-any-preComboSha256-drift',
+        baselineRefs: [
+          'v2b:79c6f4ac2da6b7cfb6bfaa54993af6b7f8489b4ab090243c00c8bf7bab6f9620',
+          'nvidia-eol-410:c93-s5-72-steps',
+          'non-chat:c94-dataai-s3.2-16-steps',
+          'low-ctx:c95-dataai-s3.1-8-steps',
+        ],
+      };
+
+      const plan789 = finalizeStaticPlan(
+        [orDev.combo, orAg.combo, nrAg.combo, nrDev.combo],
+        provenance
+      );
+      const rawPlan789Text = writePlanJson(fx.planFilePath, plan789);
+
+      const validated = validateAndVerifyStaticPlan(rawPlan789Text, plan789.planHash);
+      expect(validated.totalBefore).toBe(962);
+      expect(validated.totalAfter).toBe(173);
+      expect(validated.totalRemovals).toBe(789);
+      expect(validated.reasonCounts).toEqual({
+        PU: 525,
+        PAID: 126,
+        ABS: 32,
+        DUP: 10,
+        'EOL-410': 72,
+        'NON-CHAT': 16,
+        'LOW-CTX': 8,
+      });
+
+      // Tampering LOW-CTX evidence.contextLength (16000 -> 32000) without updating expectedPlanHash -> PLAN_HASH_MISMATCH
+      const tamperedCtx = JSON.parse(rawPlan789Text) as Record<string, unknown>;
+      for (const c of tamperedCtx['combos'] as Array<{ removals: Array<Record<string, unknown>> }>) {
+        for (const r of c.removals) {
+          if (r['modelId'] === 'cohere/c4ai-aya-vision-32b') {
+            (r['evidence'] as Record<string, unknown>)['contextLength'] = 32000;
+          }
+        }
+      }
+      expect(() =>
+        validateAndVerifyStaticPlan(JSON.stringify(tamperedCtx), plan789.planHash)
+      ).toThrow(/PLAN_HASH_MISMATCH/);
+
+      // Tampering LOW-CTX evidence.source without updating expectedPlanHash -> PLAN_HASH_MISMATCH
+      const tamperedSrc = JSON.parse(rawPlan789Text) as Record<string, unknown>;
+      for (const c of tamperedSrc['combos'] as Array<{ removals: Array<Record<string, unknown>> }>) {
+        for (const r of c.removals) {
+          if (r['modelId'] === 'groq/allam-2-7b') {
+            (r['evidence'] as Record<string, unknown>)['source'] = 'tampered-lowctx-source';
+          }
+        }
+      }
+      expect(() =>
+        validateAndVerifyStaticPlan(JSON.stringify(tamperedSrc), plan789.planHash)
+      ).toThrow(/PLAN_HASH_MISMATCH/);
+
+      // Seed both DBs with the 962-step topology and verify R5 exact integer gate for "789"
+      fs.rmSync(fx.nineDbPath, { force: true });
+      fs.rmSync(fx.omniDbPath, { force: true });
+      initNineRouterDb(fx.nineDbPath, [
+        { id: '9r-ag-789', name: '9Router-Agent', modelsJson: JSON.stringify(nrAg.stepsBefore) },
+        { id: '9r-dev-789', name: '9Router-Dev', modelsJson: JSON.stringify(nrDev.stepsBefore) },
+      ]);
+      initOmniRouteDb(fx.omniDbPath, [
+        {
+          id: 'or-dev-789',
+          name: 'OmniRoute-Dev',
+          dataJson: JSON.stringify({ name: 'OmniRoute-Dev', models: orDev.stepsBefore }),
+        },
+        {
+          id: 'or-ag-789',
+          name: 'OmniRoute-Agent',
+          dataJson: JSON.stringify({ name: 'OmniRoute-Agent', models: orAg.stepsBefore }),
+        },
+      ]);
+      refreshFixtureBaselineHashes(fx);
+
+      // R5 off-by-one rejections: "788" and "790" MUST exit 2 after 1 prompt with 0 DB writes and 0 backups
+      for (const offByOne of ['788', '790']) {
+        process.exitCode = 0;
+        const feeder = makePromptFeeder([offByOne, 'chay']);
+        await runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan789.planHash,
+          apply: true,
+          stateDir: fx.stateDir,
+          promptLine: feeder.promptLine,
+        });
+        expect(process.exitCode).toBe(2);
+        expect(feeder.promptsSeen).toHaveLength(1);
+        assertZeroMutations(fx);
+      }
+
+      // Exact "789" + "chay" succeeds (962 -> 173: 44, 44, 43, 42) with valid HMAC receipts
+      process.exitCode = 0;
+      const okFeeder = makePromptFeeder(['789', 'chay']);
+      await runApplyPlanCommand({
+        filePath: fx.planFilePath,
+        expectedPlanHash: plan789.planHash,
+        apply: true,
+        stateDir: fx.stateDir,
+        promptLine: okFeeder.promptLine,
+      });
+      expect(process.exitCode).toBe(0);
+      expect(okFeeder.promptsSeen).toHaveLength(2);
+
+      const ro9 = openWalSafeReadOnlySqlite(fx.nineDbPath);
+      const roOr = openWalSafeReadOnlySqlite(fx.omniDbPath);
+      try {
+        const rOrDv = roOr.prepare('SELECT data FROM combos WHERE id = ?').get('or-dev-789') as {
+          data: string;
+        };
+        const rOrAg = roOr.prepare('SELECT data FROM combos WHERE id = ?').get('or-ag-789') as {
+          data: string;
+        };
+        const r9Ag = ro9.prepare('SELECT models FROM combos WHERE id = ?').get('9r-ag-789') as {
+          models: string;
+        };
+        const r9Dv = ro9.prepare('SELECT models FROM combos WHERE id = ?').get('9r-dev-789') as {
+          models: string;
+        };
+
+        expect(extractOrderedComboSteps(rOrDv.data)).toEqual(orDev.combo.stepsAfter);
+        expect(extractOrderedComboSteps(rOrDv.data)).toHaveLength(44);
+        expect(extractOrderedComboSteps(rOrAg.data)).toEqual(orAg.combo.stepsAfter);
+        expect(extractOrderedComboSteps(rOrAg.data)).toHaveLength(44);
+        expect(extractOrderedComboSteps(r9Ag.models)).toEqual(nrAg.combo.stepsAfter);
+        expect(extractOrderedComboSteps(r9Ag.models)).toHaveLength(43);
+        expect(extractOrderedComboSteps(r9Dv.models)).toEqual(nrDev.combo.stepsAfter);
+        expect(extractOrderedComboSteps(r9Dv.models)).toHaveLength(42);
+      } finally {
+        ro9.close();
+        roOr.close();
+      }
+
+      const history = readApplyHistory(fx.stateDir);
+      expect(history.valid).toBe(true);
+      expect(history.receipts.length).toBeGreaterThanOrEqual(4);
+    });
+
+    it('T-LOWCTX-2: rejects missing, >=128000, non-positive, non-integer, empty-source, non-strict, cross-combo inconsistent, or cross-reason conflicting LOW-CTX evidence (LOW_CTX_EVIDENCE_INVALID, kills PRA-M20)', () => {
+      const steps = ['groq/a', 'groq/b', 'groq/allam-2-7b'];
+      const pre9 = computeComboContentHash({
+        router: '9router',
+        name: '9Router-Dev',
+        models: steps,
+      });
+      const post9 = computeComboContentHash({
+        router: '9router',
+        name: '9Router-Dev',
+        models: ['groq/a', 'groq/b'],
+      });
+
+      // Positive boundary checks: contextLength 1 and 127_999 ARE valid (< 128_000)
+      for (const validBoundaryCtx of [1, 127_999]) {
+        const okPlan = finalizeStaticPlan([
+          buildPlanCombo({
+            router: '9router',
+            comboId: `9r-lc-ok-${validBoundaryCtx}`,
+            comboName: '9Router-Dev',
+            stepsBefore: steps,
+            removals: [
+              {
+                indexBefore: 2,
+                modelId: 'groq/allam-2-7b',
+                reason: 'LOW-CTX',
+                evidence: { contextLength: validBoundaryCtx, source: 'boundary-audit' },
+              },
+            ],
+          }),
+        ]);
+        const validatedOk = validateAndVerifyStaticPlan(JSON.stringify(okPlan), okPlan.planHash);
+        expect(validatedOk.reasonCounts['LOW-CTX']).toBe(1);
+      }
+
+      const invalidLowCtxVariants: Array<Record<string, unknown>> = [
+        // (a) missing evidence
+        { indexBefore: 2, modelId: 'groq/allam-2-7b', reason: 'LOW-CTX' },
+        // (b) boundary contextLength >= 128_000 (128_000 Cohere decimal 128k, 131_072 binary 128KiB, 200_000)
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 128_000, source: 'audit' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 131_072, source: 'audit' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 200_000, source: 'audit' },
+        },
+        // (c) non-positive or non-integer contextLength
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 0, source: 'audit' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: -4096, source: 'audit' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 4096.5, source: 'audit' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: '4096', source: 'audit' },
+        },
+        // (d) missing, empty, whitespace-only, or > 300-char source
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 4096 },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 4096, source: '' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 4096, source: '   ' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 4096, source: 'x'.repeat(301) },
+        },
+        // (e) strictness violations: extra key inside evidence, wrong evidence shape, extra key on item
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 4096, source: 'audit', note: 'extra' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { modality: 'detector', source: 's', note: 'n' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { httpStatus: 410, eolDate: '2026-11-24' },
+        },
+        {
+          indexBefore: 2,
+          modelId: 'groq/allam-2-7b',
+          reason: 'LOW-CTX',
+          evidence: { contextLength: 4096, source: 'audit' },
+          extraField: true,
+        },
+      ];
+
+      for (const badRemoval of invalidLowCtxVariants) {
+        const body = {
+          schemaVersion: 1,
+          combos: [
+            {
+              router: '9router',
+              comboId: '9r-lc-bad',
+              comboName: '9Router-Dev',
+              preComboSha256: pre9,
+              postComboSha256: post9,
+              stepsBefore: steps,
+              stepsAfter: ['groq/a', 'groq/b'],
+              removals: [badRemoval],
+            },
+          ],
+        };
+        const h = sha256Hex(canonicalJsonStringify(body));
+        expect(() =>
+          validateAndVerifyStaticPlan(JSON.stringify({ ...body, planHash: h }), h)
+        ).toThrow(/LOW_CTX_EVIDENCE_INVALID/);
+      }
+
+      // (f) Cross-combo inconsistency for the same modelId (contextLength or source mismatch)
+      const inconsistentPairs: Array<[LowCtxEvidence, LowCtxEvidence]> = [
+        [
+          { contextLength: 16000, source: 's1' },
+          { contextLength: 8192, source: 's1' },
+        ],
+        [
+          { contextLength: 16000, source: 's1' },
+          { contextLength: 16000, source: 's2' },
+        ],
+      ];
+
+      for (const [ev1, ev2] of inconsistentPairs) {
+        const inconsistentPlan = finalizeStaticPlan([
+          buildPlanCombo({
+            router: '9router',
+            comboId: '9r-lc-c1',
+            comboName: '9Router-Dev',
+            stepsBefore: steps,
+            removals: [{ indexBefore: 2, modelId: 'groq/allam-2-7b', reason: 'LOW-CTX', evidence: ev1 }],
+          }),
+          buildPlanCombo({
+            router: 'omniroute',
+            comboId: 'or-lc-c2',
+            comboName: 'OmniRoute-Dev',
+            stepsBefore: steps,
+            removals: [{ indexBefore: 2, modelId: 'groq/allam-2-7b', reason: 'LOW-CTX', evidence: ev2 }],
+          }),
+        ]);
+        expect(() =>
+          validateAndVerifyStaticPlan(JSON.stringify(inconsistentPlan), inconsistentPlan.planHash)
+        ).toThrow(/LOW_CTX_EVIDENCE_INVALID/);
+      }
+
+      // (g) 3-way cross-reason conflict on the same modelId in BOTH combo orders (4 pairs)
+      const eolItem: TestPlanRemovalItem = {
+        indexBefore: 2,
+        modelId: 'groq/allam-2-7b',
+        reason: 'EOL-410',
+        evidence: { httpStatus: 410, eolDate: '2026-11-24' },
+      };
+      const nonChatItem: TestPlanRemovalItem = {
+        indexBefore: 2,
+        modelId: 'groq/allam-2-7b',
+        reason: 'NON-CHAT',
+        evidence: { modality: 'detector', source: 's1', note: 'n1' },
+      };
+      const lowCtxItem: TestPlanRemovalItem = {
+        indexBefore: 2,
+        modelId: 'groq/allam-2-7b',
+        reason: 'LOW-CTX',
+        evidence: { contextLength: 4096, source: 's1' },
+      };
+
+      const crossReasonPairs: Array<[TestPlanRemovalItem, TestPlanRemovalItem]> = [
+        [eolItem, lowCtxItem],
+        [lowCtxItem, eolItem],
+        [nonChatItem, lowCtxItem],
+        [lowCtxItem, nonChatItem],
+      ];
+
+      for (const [item1, item2] of crossReasonPairs) {
+        const conflictPlan = finalizeStaticPlan([
+          buildPlanCombo({
+            router: '9router',
+            comboId: '9r-conflict-1',
+            comboName: '9Router-Dev',
+            stepsBefore: steps,
+            removals: [item1],
+          }),
+          buildPlanCombo({
+            router: 'omniroute',
+            comboId: 'or-conflict-2',
+            comboName: 'OmniRoute-Dev',
+            stepsBefore: steps,
+            removals: [item2],
+          }),
+        ]);
+        expect(() =>
+          validateAndVerifyStaticPlan(JSON.stringify(conflictPlan), conflictPlan.planHash)
+        ).toThrow(/LOW_CTX_EVIDENCE_INVALID/);
+      }
+
+      // Attaching LOW-CTX evidence to PU, PAID, ABS, or DUP -> STATIC_PLAN_SCHEMA_INVALID
+      for (const nonEvidenceReason of ['PU', 'PAID', 'ABS', 'DUP']) {
+        const body = {
+          schemaVersion: 1,
+          combos: [
+            {
+              router: '9router',
+              comboId: '9r-lc-misplaced',
+              comboName: '9Router-Dev',
+              preComboSha256: pre9,
+              postComboSha256: post9,
+              stepsBefore: steps,
+              stepsAfter: ['groq/a', 'groq/b'],
+              removals: [
+                {
+                  indexBefore: 2,
+                  modelId: 'groq/allam-2-7b',
+                  reason: nonEvidenceReason,
+                  evidence: { contextLength: 4096, source: 'audit' },
+                },
+              ],
+            },
+          ],
+        };
+        const h = sha256Hex(canonicalJsonStringify(body));
+        expect(() =>
+          validateAndVerifyStaticPlan(JSON.stringify({ ...body, planHash: h }), h)
+        ).toThrow(/STATIC_PLAN_SCHEMA_INVALID/);
+      }
+
+      assertZeroMutations(fx);
+    });
+
+    it('T-LOWCTX-3: renders LOW-CTX as the 7th distinct reason column/key in preview text and --json without mutating DBs (kills PRA-M20)', async () => {
+      const omniSteps = [
+        'groq/keep-chat-1',
+        'groq/keep-chat-2',
+        'openrouter/drop-pu',
+        'openai/drop-paid',
+        'mistral/drop-abs',
+        'groq/keep-chat-1',
+        'nvidia/drop-eol-410',
+        'nvidia/nvidia/ai-synthetic-video-detector',
+        'cohere/c4ai-aya-vision-32b',
+        'groq/allam-2-7b',
+      ];
+      initOmniRouteDb(fx.omniDbPath, [
+        {
+          id: 'or-preview-lc',
+          name: 'OmniRoute-Dev',
+          dataJson: JSON.stringify({ name: 'OmniRoute-Dev', models: omniSteps }),
+        },
+      ]);
+      refreshFixtureBaselineHashes(fx);
+
+      const provenance: StaticPlanProvenance = {
+        generatedAt: '2026-12-07T00:18:00.000Z',
+        generatorCommand: 'node c95-handoffs/generate-c95-static-plan.mjs --mode c95-789',
+        expiryRule: 'invalidate-on-any-preComboSha256-drift',
+        baselineRefs: ['c95-preview-fixture'],
+      };
+
+      const plan = finalizeStaticPlan(
+        [
+          buildPlanCombo({
+            router: 'omniroute',
+            comboId: 'or-preview-lc',
+            comboName: 'OmniRoute-Dev',
+            stepsBefore: omniSteps,
+            removals: [
+              { indexBefore: 2, modelId: 'openrouter/drop-pu', reason: 'PU' },
+              { indexBefore: 3, modelId: 'openai/drop-paid', reason: 'PAID' },
+              { indexBefore: 4, modelId: 'mistral/drop-abs', reason: 'ABS' },
+              { indexBefore: 5, modelId: 'groq/keep-chat-1', reason: 'DUP' },
+              {
+                indexBefore: 6,
+                modelId: 'nvidia/drop-eol-410',
+                reason: 'EOL-410',
+                evidence: { httpStatus: 410, eolDate: '2026-11-24' },
+              },
+              {
+                indexBefore: 7,
+                modelId: 'nvidia/nvidia/ai-synthetic-video-detector',
+                reason: 'NON-CHAT',
+                evidence: {
+                  modality: 'detector',
+                  source: 'c94-dataai-modality-audit',
+                  note: 'Synthetic video detector NIM endpoint',
+                },
+              },
+              {
+                indexBefore: 8,
+                modelId: 'cohere/c4ai-aya-vision-32b',
+                reason: 'LOW-CTX',
+                evidence: {
+                  contextLength: 16000,
+                  source: 'c95-dataai-lowctx-audit',
+                },
+              },
+              {
+                indexBefore: 9,
+                modelId: 'groq/allam-2-7b',
+                reason: 'LOW-CTX',
+                evidence: {
+                  contextLength: 4096,
+                  source: 'c95-dataai-lowctx-audit',
+                },
+              },
+            ],
+          }),
+        ],
+        provenance
+      );
+      writePlanJson(fx.planFilePath, plan);
+
+      const textLines: string[] = [];
+      const textSpy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => {
+        textLines.push(a.map(String).join(' '));
+      });
+      try {
+        await runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan.planHash,
+          apply: false,
+          stateDir: fx.stateDir,
+        });
+      } finally {
+        textSpy.mockRestore();
+      }
+      const textOut = textLines.join('\n');
+      expect(textOut).toContain('Reason Breakdown (EOL-410, NON-CHAT & LOW-CTX separated):');
+      expect(textOut).toContain('PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | LOW-CTX | TOTAL');
+      expect(textOut).toContain('1 | 1 | 1 | 1 | 1 | 1 | 2 | 8');
+      expect(textOut).toContain(
+        'router/comboName | before -> after | removed | shrinkPct (%) | PU | PAID | ABS | DUP | EOL-410 | NON-CHAT | LOW-CTX'
+      );
+      expect(textOut).toContain('| 1 | 1 | 1 | 1 | 1 | 1 | 2');
+
+      const jsonLines: string[] = [];
+      const jsonSpy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => {
+        jsonLines.push(a.map(String).join(' '));
+      });
+      try {
+        await runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan.planHash,
+          apply: false,
+          json: true,
+          stateDir: fx.stateDir,
+        });
+      } finally {
+        jsonSpy.mockRestore();
+      }
+      const parsedJson = JSON.parse(jsonLines.join('\n')) as {
+        totalRemovals: number;
+        provenance?: StaticPlanProvenance;
+        reasonCounts: Record<string, number>;
+        combos: Array<{ reasonCounts: Record<string, number> }>;
+      };
+      expect(parsedJson.totalRemovals).toBe(8);
+      expect(parsedJson.reasonCounts['LOW-CTX']).toBe(2);
+      expect(parsedJson.reasonCounts['ABS']).toBe(1);
+      expect(parsedJson.reasonCounts).toEqual({
+        PU: 1,
+        PAID: 1,
+        ABS: 1,
+        DUP: 1,
+        'EOL-410': 1,
+        'NON-CHAT': 1,
+        'LOW-CTX': 2,
+      });
+      expect(parsedJson.combos[0]?.reasonCounts['LOW-CTX']).toBe(2);
+      expect(parsedJson.combos[0]?.reasonCounts).toEqual({
+        PU: 1,
+        PAID: 1,
+        ABS: 1,
+        DUP: 1,
+        'EOL-410': 1,
+        'NON-CHAT': 1,
+        'LOW-CTX': 2,
       });
 
       assertZeroMutations(fx);
