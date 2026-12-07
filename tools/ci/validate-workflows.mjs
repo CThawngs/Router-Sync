@@ -39,6 +39,19 @@ try {
 
 const dir = process.argv[2] ?? '.github/workflows';
 const home = process.env.USERPROFILE ?? os.homedir();
+const CI_SYSTEM_USERS = new Set([
+  'root',
+  'runner',
+  'runneradmin',
+  'tester',
+  'circleci',
+  'appveyor',
+  'administrator',
+  'system',
+]);
+const rawUsername = os.userInfo()?.username ?? '';
+const checkUsername =
+  rawUsername.length > 0 && !CI_SYSTEM_USERS.has(rawUsername.toLowerCase());
 
 // Actions allowed to float on a major tag. Everything else must be pinned to a
 // full commit sha or an exact version tag.
@@ -50,7 +63,7 @@ const files = fs.readdirSync(dir).filter((f) => f.endsWith('.yml') || f.endsWith
 for (const file of files) {
   const full = path.join(dir, file);
   const text = fs.readFileSync(full, 'utf8');
-  if (text.includes(home) || text.includes(os.userInfo().username)) {
+  if ((home && text.includes(home)) || (checkUsername && text.includes(rawUsername))) {
     problems.push(`${file}: contains a personal path or the machine user name`);
   }
 

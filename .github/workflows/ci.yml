@@ -2,18 +2,18 @@ name: CI
 
 on:
   push:
-    branches: [main, master, 'chore/release-**']
+    branches: [main, master]
   pull_request:
     branches: [main, master, 'feat/**']
 
 permissions:
   contents: read
 
-# Cancel superseded runs on non-main branches and pull requests. A push to main
-# is the record of a merged commit, so it must always finish.
+# Cancel superseded runs only for pull requests. A push to main is the record
+# of a merged commit, so it must always finish.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
