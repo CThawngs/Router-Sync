@@ -21,7 +21,12 @@ import { createHash } from 'node:crypto';
 import { NINEROUTER_SCHEMA } from '@routersync/adapter-9router';
 import { OMNIROUTE_SCHEMA, OmniRouteAdapter } from '@routersync/adapter-omniroute';
 import type { ComboDefinition, Plan, Snapshot, WriteAuditContext } from '@routersync/adapter-sdk';
-import { fingerprintDb, type Opener as FenceOpener } from '@routersync/daemon';
+import {
+  KNOWN_HOT_TABLES,
+  fingerprintDb,
+  isNeverHotConfigTable,
+  type Opener as FenceOpener,
+} from '@routersync/daemon';
 
 export type RouterName = '9router' | 'omniroute';
 export type { WriteAuditContext };
@@ -896,8 +901,32 @@ export function backupRouterDb(router: RouterName): RouterBackup {
  * Content fence: digest over every table EXCEPT combos + hot write-heavy
  * tables (excluded so live traffic doesn't mask real changes).
  */
-const HOT_TABLES = new Set(['usageHistory','requestDetails','call_logs','usage_history','usageDaily','request_details','provider_quota_state','quota_snapshots','combo_adaptation_state']);
-export function tableFenceAtPath(dbPath: string): { digest: string; tables: number } {
+export const HOT_TABLES: ReadonlySet<string> = KNOWN_HOT_TABLES;
+
+export function detectDynamicNoisyTables(
+  snapBefore: readonly { table: string; count: number; hash: string }[],
+  snapAfter: readonly { table: string; count: number; hash: string }[]
+): Set<string> {
+  const beforeMap = new Map(snapBefore.map((t) => [t.table, t]));
+  const noisy = new Set<string>();
+  for (const afterRow of snapAfter) {
+    if (isNeverHotConfigTable(afterRow.table)) continue;
+    const beforeRow = beforeMap.get(afterRow.table);
+    if (!beforeRow) continue;
+    if (
+      afterRow.count >= beforeRow.count &&
+      (afterRow.hash !== beforeRow.hash || afterRow.count !== beforeRow.count)
+    ) {
+      noisy.add(afterRow.table);
+    }
+  }
+  return noisy;
+}
+
+export function tableFenceAtPath(
+  dbPath: string,
+  hotTables: ReadonlySet<string> = HOT_TABLES
+): { digest: string; tables: number } {
   const db = openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 5000 });
   try {
     const rows = db.prepare(
@@ -907,7 +936,7 @@ export function tableFenceAtPath(dbPath: string): { digest: string; tables: numb
     const parts: string[] = [];
     for (const row of rows) {
       const name = String(row['name'] ?? '');
-      if (name === 'combos' || HOT_TABLES.has(name)) continue;
+      if (name === 'combos' || (!isNeverHotConfigTable(name) && hotTables.has(name))) continue;
       const count = db.prepare(`SELECT COUNT(*) AS n FROM "${name.replace(/"/g, '""')}"`).get() as
         | Record<string, unknown>
         | undefined;
@@ -933,10 +962,17 @@ export function tableFence(router: RouterName): { digest: string; tables: number
  * `combos` is included on purpose: it is the table a sync write touches, and
  * its change must be visible as an expected per-table DIFF.
  */
-export function tableFenceDetail(router: RouterName): Array<{ table: string; count: number; hash: string }> {
+export function tableFenceDetail(
+  router: RouterName,
+  additionalHotTables?: ReadonlySet<string>
+): Array<{ table: string; count: number; hash: string }> {
   const opener = ((p: string) =>
     openBetterSqlite3(p, { readOnly: true, busyTimeoutMs: 5000 })) as unknown as FenceOpener;
-  const fp = fingerprintDb(locateRouterDb(router), opener);
+  const effectiveHotTables =
+    additionalHotTables && additionalHotTables.size > 0
+      ? new Set<string>([...HOT_TABLES, ...additionalHotTables])
+      : HOT_TABLES;
+  const fp = fingerprintDb(locateRouterDb(router), opener, effectiveHotTables);
   return fp.tables.map((t) => ({ table: t.table, count: t.count, hash: t.hash }));
 }
 
@@ -953,14 +989,14 @@ export interface FenceTableDiff {
 
 /**
  * G4: compare two per-table fingerprints. `combos` is the only table a sync
- * apply is allowed to change, so any other DIFF is "unexpected" and makes the
- * verdict REVIEW instead of PASS. Tables missing on one side count as DIFF
- * (a table appearing or disappearing is never expected).
+ * apply is allowed to change freely; known/detected hot log tables must exist
+ * on both sides with `countAfter >= countBefore`; every other table must stay SAME.
  */
 export function diffFenceTables(
   before: readonly { table: string; count: number; hash: string }[],
   after: readonly { table: string; count: number; hash: string }[],
-  expectedTables: ReadonlySet<string> = new Set(['combos'])
+  expectedTables: ReadonlySet<string> = new Set(['combos']),
+  hotTables: ReadonlySet<string> = HOT_TABLES
 ): { rows: FenceTableDiff[]; unexpectedDiff: number; verdict: 'PASS' | 'REVIEW' } {
   const beforeMap = new Map(before.map((t) => [t.table, t]));
   const afterMap = new Map(after.map((t) => [t.table, t]));
@@ -971,7 +1007,12 @@ export function diffFenceTables(
     const b = beforeMap.get(table);
     const a = afterMap.get(table);
     const status = b && a && b.hash === a.hash && b.count === a.count ? 'SAME' : 'DIFF';
-    const expected = expectedTables.has(table);
+    const isHotOrNoisy = !isNeverHotConfigTable(table) && hotTables.has(table);
+    const expected = expectedTables.has(table)
+      ? true
+      : isHotOrNoisy
+        ? Boolean(b !== undefined && a !== undefined && a.count >= b.count)
+        : false;
     if (status === 'DIFF' && !expected) unexpectedDiff += 1;
     rows.push({
       table,

@@ -30,11 +30,13 @@ import {
 } from '@routersync/core';
 import { clearInstalledRouterDbPaths, loadConfigFile } from '../../config/loader.js';
 import {
+  HOT_TABLES,
   applyStepRemovals,
   assertWriteTargetMatchesPlan,
   backupSqliteDbAtPath,
   backupsDirectory,
   cliBuildIdentifier,
+  detectDynamicNoisyTables,
   diffFenceTables,
   grantLiveWriteToken,
   mintCliHumanConfirmedToken,
@@ -73,6 +75,12 @@ export interface ApplyPlanCommandOptions {
   afterRouterWriteBeforeVerifyHook?:
     | ((router: '9router' | 'omniroute', dbPath: string) => void)
     | undefined;
+}
+
+const PRE_WRITE_BACKGROUND_SAMPLE_MS = 2000;
+
+function waitBackgroundSampleWindow(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function logSanitized(line: string): void {
@@ -250,6 +258,30 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
     const completedRouters: CompletedRouterWrite[] = [];
     let crossRouterCompensated = false;
 
+    const routersToWrite = affectedRouters.filter((router) =>
+      validatedPlan.combos.some((c) => c.router === router && c.removals.length > 0)
+    );
+    for (const router of routersToWrite) {
+      assertWriteTargetMatchesPlan(router, preflightDbPaths[router]);
+    }
+
+    const bgSnapBeforeByRouter = new Map<
+      RouterName,
+      Array<{ table: string; count: number; hash: string }>
+    >();
+    for (const router of routersToWrite) {
+      bgSnapBeforeByRouter.set(router, tableFenceDetail(router));
+    }
+    if (routersToWrite.length > 0) {
+      await waitBackgroundSampleWindow(PRE_WRITE_BACKGROUND_SAMPLE_MS);
+    }
+    const dynamicNoisyByRouter = new Map<RouterName, Set<string>>();
+    for (const router of routersToWrite) {
+      const snapBefore = bgSnapBeforeByRouter.get(router) ?? [];
+      const snapAfter = tableFenceDetail(router);
+      dynamicNoisyByRouter.set(router, detectDynamicNoisyTables(snapBefore, snapAfter));
+    }
+
     try {
       for (const router of affectedRouters) {
         const combosForRouter = validatedPlan.combos.filter(
@@ -271,8 +303,10 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
           );
         }
 
-        const fenceBefore = tableFenceAtPath(dbPath);
-        const fenceDetailBefore = tableFenceDetail(router);
+        const dynamicNoisy = dynamicNoisyByRouter.get(router) ?? new Set<string>();
+        const effectiveHotTables = new Set<string>([...HOT_TABLES, ...dynamicNoisy]);
+        const fenceBefore = tableFenceAtPath(dbPath, effectiveHotTables);
+        const fenceDetailBefore = tableFenceDetail(router, dynamicNoisy);
         const changes: ComboChange[] = combosForRouter.map((c) => ({
           id: c.comboId,
           name: c.comboName,
@@ -311,8 +345,13 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
 
         options.afterRouterWriteBeforeVerifyHook?.(router, dbPath);
 
-        const fenceDetailAfter = tableFenceDetail(router);
-        const fenceDiff = diffFenceTables(fenceDetailBefore, fenceDetailAfter);
+        const fenceDetailAfter = tableFenceDetail(router, dynamicNoisy);
+        const fenceDiff = diffFenceTables(
+          fenceDetailBefore,
+          fenceDetailAfter,
+          new Set(['combos']),
+          effectiveHotTables
+        );
         const orderedOk =
           outcome.errors.length === 0 && verifyOrderedStepsReadBack(router, changes, dbPath);
 
