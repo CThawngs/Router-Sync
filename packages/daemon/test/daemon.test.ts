@@ -3,7 +3,16 @@ import { CAPABILITIES, AUTOMATION_LEVELS, generateCapabilityMatrix } from '../sr
 import { acquireLock, releaseLock, parseLockContent, isPidAlive } from '../src/single-instance.js';
 import { buildScheduleArtifacts } from '../../cli/src/commands/schedule.js';
 import { createScheduler, jitteredDelay, backoffDelay, readJobLog, setPaused, isPaused } from '../src/scheduler.js';
-import { compareFingerprints, verdictAgainstBaseline, hashRows, canonicalRow, type DbFingerprint } from '../src/fence.js';
+import {
+  compareFingerprints,
+  verdictAgainstBaseline,
+  hashRows,
+  canonicalRow,
+  fingerprintDb,
+  runFence,
+  type DbFingerprint,
+  type Opener,
+} from '../src/fence.js';
 import { createDaemonServer, checkBearerToken, tokenFileGuidance } from '../src/server.js';
 import { createApprovalToken, verifyAndConsumeApprovalToken, resetTokenRegistry } from '../src/security/approval-token.js';
 import { FastLoop, type FastLoopOptions } from '../src/loop/fast-loop.js';
@@ -145,6 +154,89 @@ describe('W4 daemon/schedule/capability', () => {
     const r2 = canonicalRow('provider_connections', { id: '1', lastTested: 'y', name: 'a' });
     expect(r1).toBe(r2);
     expect(hashRows('t', [{ id: '1' }]).count).toBe(1);
+  });
+
+  it('runFence preserves c4cc476c legacy rows = [] fallback when SELECT * throws database is locked', async () => {
+    const emptyProxyHash = hashRows('proxy_logs', []).hash;
+    const oneProxyRow = [{ id: 1, route: '/v1/chat/completions' }];
+    const oneProxyHash = hashRows('proxy_logs', oneProxyRow).hash;
+    const combosRows = [{ id: 'c1', name: 'Primary' }];
+    const combosHash = hashRows('combos', combosRows).hash;
+
+    let proxySelectAttempt = 0;
+    const transientLockOpener: Opener = () => ({
+      prepare: (sql: string) => ({
+        all: () => {
+          if (/sqlite_master/i.test(sql)) {
+            return [{ name: 'combos' }, { name: 'proxy_logs' }];
+          }
+          if (/"proxy_logs"/i.test(sql)) {
+            proxySelectAttempt += 1;
+            if (proxySelectAttempt === 1) {
+              throw new Error('database is locked');
+            }
+            return oneProxyRow;
+          }
+          return combosRows;
+        },
+        get: () => ({ n: 1 }),
+      }),
+      close: () => {},
+    });
+
+    const transientReport = await runFence({
+      opener: transientLockOpener,
+      dbPaths: ['/synthetic/9router.sqlite'],
+      idleGapMs: 0,
+      wait: async () => {},
+    });
+    expect(transientReport.ok).toBe(true);
+    expect(transientReport.status).toBe('PASS');
+    const combosLine = transientReport.lines.find((l) => l.table === 'combos');
+    expect(combosLine).toMatchObject({ status: 'SAME', hot: false });
+    const proxyLine = transientReport.lines.find((l) => l.table === 'proxy_logs');
+    expect(proxyLine).toMatchObject({
+      status: 'DIFF',
+      hot: true,
+      before: emptyProxyHash,
+      after: oneProxyHash,
+    });
+
+    const persistentLockOpener: Opener = () => ({
+      prepare: (sql: string) => ({
+        all: () => {
+          if (/sqlite_master/i.test(sql)) {
+            return [{ name: 'combos' }, { name: 'proxy_logs' }];
+          }
+          if (/"proxy_logs"/i.test(sql)) {
+            throw new Error('database is locked');
+          }
+          return combosRows;
+        },
+        get: () => ({ n: 1 }),
+      }),
+      close: () => {},
+    });
+
+    const persistentReport = await runFence({
+      opener: persistentLockOpener,
+      dbPaths: ['/synthetic/9router.sqlite'],
+      idleGapMs: 0,
+      wait: async () => {},
+    });
+    expect(persistentReport.ok).toBe(true);
+    expect(persistentReport.status).toBe('PASS');
+    expect(persistentReport.hotTables).toEqual([]);
+    expect(persistentReport.lines).toEqual([
+      { dbPath: '/synthetic/9router.sqlite', table: 'combos', status: 'SAME', hot: false },
+      { dbPath: '/synthetic/9router.sqlite', table: 'proxy_logs', status: 'SAME', hot: false },
+    ]);
+
+    const directTwoArg = fingerprintDb('/synthetic/9router.sqlite', persistentLockOpener);
+    expect(directTwoArg.tables).toEqual([
+      { table: 'combos', count: 1, hash: combosHash },
+      { table: 'proxy_logs', count: 0, hash: emptyProxyHash },
+    ]);
   });
 
   it('HTTP: 401 missing token, 403 foreign Origin, OPTIONS no CORS, loopback only', async () => {

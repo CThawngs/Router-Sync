@@ -5233,5 +5233,107 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       expect(tableFenceAtPath(fx.nineDbPath).digest).not.toBe(defaultFenceBefore.digest);
       expect(tableFenceAtPath(fx.nineDbPath, HOT_TABLES).digest).toBe(applyPlanFenceBefore.digest);
     });
+
+    it('T-FENCE-LEGACY-2ARG-LOCK-FALLBACK: 2-arg fingerprintDb(path, opener) preserves c4cc476c rows = [] fallback on non-no-such-table SELECT * errors', () => {
+      seedHotLogTables(fx.nineDbPath, fx.omniDbPath, 3);
+
+      const makeLockedSelectOpener = (lockedTable: string): FenceOpener => {
+        return (p: string) => {
+          const raw = openBetterSqlite3(p, { readOnly: true, busyTimeoutMs: 5000 });
+          return {
+            prepare: (sql: string) => {
+              const stmt = raw.prepare(sql);
+              return {
+                all: (...params: unknown[]) => {
+                  if (new RegExp(`SELECT\\s+\\*\\s+FROM\\s+"${lockedTable}"`, 'i').test(sql)) {
+                    throw new Error('database is locked');
+                  }
+                  return stmt.all(...params) as Record<string, unknown>[];
+                },
+                get: (...params: unknown[]) =>
+                  stmt.get(...params) as Record<string, unknown> | undefined,
+              };
+            },
+            close: () => raw.close(),
+          };
+        };
+      };
+
+      const fpTwoArg = fingerprintDb(fx.nineDbPath, makeLockedSelectOpener('settings'));
+      const settingsEntry = fpTwoArg.tables.find((t) => t.table === 'settings');
+      expect(settingsEntry).toEqual({
+        table: 'settings',
+        count: 0,
+        hash: hashRows('settings', []).hash,
+      });
+
+      const combosEntry = fpTwoArg.tables.find((t) => t.table === 'combos');
+      expect(combosEntry?.count).toBe(1);
+
+      const fpUndefinedThirdArg = fingerprintDb(
+        fx.nineDbPath,
+        makeLockedSelectOpener('proxy_logs'),
+        undefined
+      );
+      const proxyEntry = fpUndefinedThirdArg.tables.find((t) => t.table === 'proxy_logs');
+      expect(proxyEntry).toEqual({
+        table: 'proxy_logs',
+        count: 0,
+        hash: hashRows('proxy_logs', []).hash,
+      });
+    });
+
+    it('T-FENCE-STRICT-3ARG-LOCK-THROWS: 3-arg fingerprintDb(path, opener, hotTables) rethrows non-no-such-table SELECT * errors while keeping rows = [] on no such table', () => {
+      seedHotLogTables(fx.nineDbPath, fx.omniDbPath, 3);
+
+      const makeErrorSelectOpener = (targetTable: string, errorMessage: string): FenceOpener => {
+        return (p: string) => {
+          const raw = openBetterSqlite3(p, { readOnly: true, busyTimeoutMs: 5000 });
+          return {
+            prepare: (sql: string) => {
+              const stmt = raw.prepare(sql);
+              return {
+                all: (...params: unknown[]) => {
+                  if (new RegExp(`SELECT\\s+\\*\\s+FROM\\s+"${targetTable}"`, 'i').test(sql)) {
+                    throw new Error(errorMessage);
+                  }
+                  return stmt.all(...params) as Record<string, unknown>[];
+                },
+                get: (...params: unknown[]) =>
+                  stmt.get(...params) as Record<string, unknown> | undefined,
+              };
+            },
+            close: () => raw.close(),
+          };
+        };
+      };
+
+      expect(() =>
+        fingerprintDb(
+          fx.nineDbPath,
+          makeErrorSelectOpener('settings', 'database is locked'),
+          HOT_TABLES
+        )
+      ).toThrow(/database is locked/);
+
+      expect(() =>
+        fingerprintDb(
+          fx.nineDbPath,
+          makeErrorSelectOpener('settings', 'database is locked'),
+          new Set<string>()
+        )
+      ).toThrow(/database is locked/);
+
+      const vanishedFp = fingerprintDb(
+        fx.nineDbPath,
+        makeErrorSelectOpener('settings', 'no such table: settings'),
+        HOT_TABLES
+      );
+      expect(vanishedFp.tables.find((t) => t.table === 'settings')).toEqual({
+        table: 'settings',
+        count: 0,
+        hash: hashRows('settings', []).hash,
+      });
+    });
   });
 });
