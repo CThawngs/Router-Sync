@@ -270,7 +270,7 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
       Array<{ table: string; count: number; hash: string }>
     >();
     for (const router of routersToWrite) {
-      bgSnapBeforeByRouter.set(router, tableFenceDetail(router));
+      bgSnapBeforeByRouter.set(router, tableFenceDetail(router, HOT_TABLES));
     }
     if (routersToWrite.length > 0) {
       await waitBackgroundSampleWindow(PRE_WRITE_BACKGROUND_SAMPLE_MS);
@@ -278,7 +278,7 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
     const dynamicNoisyByRouter = new Map<RouterName, Set<string>>();
     for (const router of routersToWrite) {
       const snapBefore = bgSnapBeforeByRouter.get(router) ?? [];
-      const snapAfter = tableFenceDetail(router);
+      const snapAfter = tableFenceDetail(router, HOT_TABLES);
       dynamicNoisyByRouter.set(router, detectDynamicNoisyTables(snapBefore, snapAfter));
     }
 
@@ -306,7 +306,7 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
         const dynamicNoisy = dynamicNoisyByRouter.get(router) ?? new Set<string>();
         const effectiveHotTables = new Set<string>([...HOT_TABLES, ...dynamicNoisy]);
         const fenceBefore = tableFenceAtPath(dbPath, effectiveHotTables);
-        const fenceDetailBefore = tableFenceDetail(router, dynamicNoisy);
+        const fenceDetailBefore = tableFenceDetail(router, effectiveHotTables);
         const changes: ComboChange[] = combosForRouter.map((c) => ({
           id: c.comboId,
           name: c.comboName,
@@ -345,7 +345,7 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
 
         options.afterRouterWriteBeforeVerifyHook?.(router, dbPath);
 
-        const fenceDetailAfter = tableFenceDetail(router, dynamicNoisy);
+        const fenceDetailAfter = tableFenceDetail(router, effectiveHotTables);
         const fenceDiff = diffFenceTables(
           fenceDetailBefore,
           fenceDetailAfter,

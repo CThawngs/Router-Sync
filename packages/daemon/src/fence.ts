@@ -141,7 +141,7 @@ export function listTables(opener: Opener, dbPath: string): string[] {
 export function fingerprintDb(
   dbPath: string,
   opener: Opener,
-  hotTables: ReadonlySet<string> = KNOWN_HOT_TABLES
+  hotTables?: ReadonlySet<string>
 ): DbFingerprint {
   const tables = listTables(opener, dbPath);
   const db = opener(dbPath);
@@ -149,7 +149,7 @@ export function fingerprintDb(
     const fps: TableFingerprint[] = [];
     for (const table of tables) {
       const quoted = '"' + table.replace(/"/g, '""') + '"';
-      if (!isNeverHotConfigTable(table) && hotTables.has(table)) {
+      if (hotTables && !isNeverHotConfigTable(table) && hotTables.has(table)) {
         const countRow = db.prepare(`SELECT COUNT(*) AS n FROM ${quoted}`).get();
         const rawCount = countRow?.['n'];
         const count = typeof rawCount === 'bigint' ? Number(rawCount) : Number(rawCount ?? 0);
