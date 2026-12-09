@@ -165,7 +165,7 @@ export function fingerprintDb(
         rows = db.prepare(`SELECT * FROM ${quoted}`).all();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (!/no such table/i.test(msg)) {
+        if (hotTables !== undefined && !/no such table/i.test(msg)) {
           throw err;
         }
         rows = [];
