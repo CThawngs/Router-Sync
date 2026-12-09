@@ -41,6 +41,48 @@ export const CONNECTION_TABLES: ReadonlySet<string> = new Set([
   'provider_runtime_state',
 ]);
 
+export const NEVER_HOT_CONFIG_TABLES: ReadonlySet<string> = new Set([
+  'combos',
+  ...[...CONNECTION_TABLES].map((t) => t.toLowerCase()),
+  'providernodes',
+  'provider_nodes',
+  'settings',
+  'app_settings',
+  'router_settings',
+  'config',
+  'configurations',
+  'apikeys',
+  'api_keys',
+  'keys',
+  'tokens',
+  'users',
+  'accounts',
+  'models',
+  'model_aliases',
+  'aliases',
+  'pricing',
+  'routes',
+]);
+
+export function isNeverHotConfigTable(table: string): boolean {
+  return NEVER_HOT_CONFIG_TABLES.has(table.toLowerCase());
+}
+
+export const KNOWN_HOT_TABLES: ReadonlySet<string> = new Set([
+  'usageHistory',
+  'requestDetails',
+  'call_logs',
+  'usage_history',
+  'usageDaily',
+  'request_details',
+  'provider_quota_state',
+  'quota_snapshots',
+  'combo_adaptation_state',
+  'job_runs',
+  'proxy_logs',
+  'model_capabilities',
+]);
+
 export interface TableFingerprint {
   table: string;
   count: number;
@@ -97,17 +139,36 @@ export function listTables(opener: Opener, dbPath: string): string[] {
   }
 }
 
-export function fingerprintDb(dbPath: string, opener: Opener): DbFingerprint {
+export function fingerprintDb(
+  dbPath: string,
+  opener: Opener,
+  hotTables?: ReadonlySet<string>
+): DbFingerprint {
   const tables = listTables(opener, dbPath);
   const db = opener(dbPath);
   try {
     const fps: TableFingerprint[] = [];
     for (const table of tables) {
       const quoted = '"' + table.replace(/"/g, '""') + '"';
+      if (hotTables && !isNeverHotConfigTable(table) && hotTables.has(table)) {
+        const countRow = db.prepare(`SELECT COUNT(*) AS n FROM ${quoted}`).get();
+        const rawCount = countRow?.['n'];
+        const count = typeof rawCount === 'bigint' ? Number(rawCount) : Number(rawCount ?? 0);
+        const hash = crypto
+          .createHash('sha256')
+          .update(`hot-table-count:${table}:${count}`)
+          .digest('hex');
+        fps.push({ table, count, hash });
+        continue;
+      }
       let rows: Record<string, unknown>[] = [];
       try {
         rows = db.prepare(`SELECT * FROM ${quoted}`).all();
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (hotTables !== undefined && !/no such table/i.test(msg)) {
+          throw err;
+        }
         rows = [];
       }
       const { count, hash } = hashRows(table, rows);

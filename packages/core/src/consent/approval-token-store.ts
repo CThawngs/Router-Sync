@@ -27,23 +27,43 @@ import {
   type PersistentTokenVerifyResult,
   resolveControlStateDir,
 } from './types.js';
+import { resolveDeepCanonicalPath } from './sandbox-guard.js';
 
 export const APPROVAL_TOKENS_FILENAME = 'approval-tokens.json';
 const HEX_64_RE = /^[0-9a-f]{64}$/i;
 const MAX_STORED_TOKENS = 250;
+
+export function normalizeCanonicalTargetPaths(
+  targetPaths?: readonly string[] | undefined
+): string[] | undefined {
+  if (!targetPaths || targetPaths.length === 0) return undefined;
+  const foldCase = process.platform === 'win32' || process.platform === 'darwin';
+  const normalized = new Set<string>();
+  for (const raw of targetPaths) {
+    if (typeof raw !== 'string' || raw.trim().length === 0) continue;
+    const deep = resolveDeepCanonicalPath(raw.trim());
+    normalized.add(foldCase ? deep.toLowerCase() : deep);
+  }
+  return normalized.size > 0 ? [...normalized].sort() : undefined;
+}
 
 export function computePersistentTokenPayload(
   nonceHex: string,
   planHash: string,
   createdAt: number,
   expiresAt: number,
-  allowedTargets?: string[] | undefined
+  allowedTargets?: string[] | undefined,
+  allowedTargetPaths?: string[] | undefined
 ): string {
   const targetsSuffix =
     allowedTargets && allowedTargets.length > 0
       ? `:${[...allowedTargets].sort().join(',')}`
       : '';
-  return `${nonceHex}:${planHash}:${createdAt}:${expiresAt}${targetsSuffix}`;
+  const pathsSuffix =
+    allowedTargetPaths && allowedTargetPaths.length > 0
+      ? `|paths=${[...allowedTargetPaths].sort().join(',')}`
+      : '';
+  return `${nonceHex}:${planHash}:${createdAt}:${expiresAt}${targetsSuffix}${pathsSuffix}`;
 }
 
 function readTokenStoreEntries(stateDir: string, signingKey: Buffer): PersistentApprovalTokenEntry[] | null {
@@ -109,6 +129,7 @@ export interface IssuedPersistentApprovalToken {
   token: string;
   planHash: string;
   allowedTargets?: string[] | undefined;
+  allowedTargetPaths?: string[] | undefined;
   sandboxOnly?: boolean | undefined;
   issuedVia?: ApprovalTokenOrigin | undefined;
   createdAt: number;
@@ -119,6 +140,7 @@ export interface IssuedPersistentApprovalToken {
 export interface IssuePersistentApprovalTokenMeta {
   issuedVia?: ApprovalTokenOrigin | undefined;
   sandboxOnly?: boolean | undefined;
+  allowedTargetPaths?: readonly string[] | undefined;
 }
 
 export function issuePersistentApprovalToken(
@@ -138,13 +160,15 @@ export function issuePersistentApprovalToken(
     allowedTargets && allowedTargets.length > 0
       ? [...new Set(allowedTargets.map((t) => t.trim()).filter((t) => t.length > 0))].sort()
       : undefined;
+  const normalizedPaths = normalizeCanonicalTargetPaths(meta?.allowedTargetPaths);
 
   const payload = computePersistentTokenPayload(
     nonceHex,
     planHash,
     createdAt,
     expiresAt,
-    normalizedTargets
+    normalizedTargets,
+    normalizedPaths
   );
   const sigHex = crypto.createHmac('sha256', signingKey).update(payload, 'utf8').digest('hex');
 
@@ -154,6 +178,7 @@ export function issuePersistentApprovalToken(
     sigHex,
     planHash,
     ...(normalizedTargets ? { allowedTargets: normalizedTargets } : {}),
+    ...(normalizedPaths ? { allowedTargetPaths: normalizedPaths } : {}),
     ...(meta?.sandboxOnly !== undefined ? { sandboxOnly: meta.sandboxOnly } : {}),
     ...(meta?.issuedVia !== undefined ? { issuedVia: meta.issuedVia } : {}),
     createdAt,
@@ -166,6 +191,7 @@ export function issuePersistentApprovalToken(
     token: `${nonceHex}.${sigHex}`,
     planHash,
     ...(normalizedTargets ? { allowedTargets: normalizedTargets } : {}),
+    ...(normalizedPaths ? { allowedTargetPaths: normalizedPaths } : {}),
     ...(meta?.sandboxOnly !== undefined ? { sandboxOnly: meta.sandboxOnly } : {}),
     ...(meta?.issuedVia !== undefined ? { issuedVia: meta.issuedVia } : {}),
     createdAt,
@@ -180,7 +206,8 @@ function verifyPersistentApprovalTokenInternal(
   planHash: string,
   requestedTargets: string[] | undefined,
   nowMs: number,
-  consume: boolean
+  consume: boolean,
+  requestedTargetPaths?: readonly string[] | undefined
 ): PersistentTokenVerifyDetailedResult {
   if (typeof token !== 'string' || !token.includes('.')) {
     return { valid: false, reason: 'token_not_found' };
@@ -222,7 +249,8 @@ function verifyPersistentApprovalTokenInternal(
     record.planHash,
     record.createdAt,
     record.expiresAt,
-    record.allowedTargets
+    record.allowedTargets,
+    record.allowedTargetPaths
   );
   const expectedSigBuf = crypto.createHmac('sha256', signingKey).update(expectedPayload, 'utf8').digest();
   if (
@@ -255,6 +283,19 @@ function verifyPersistentApprovalTokenInternal(
     for (const reqTarget of normalizedReqTargets) {
       if (!allowedSet.has(reqTarget)) {
         return { valid: false, reason: 'target_scope_mismatch' };
+      }
+    }
+  }
+
+  if (record.allowedTargetPaths && record.allowedTargetPaths.length > 0) {
+    const reqPaths = normalizeCanonicalTargetPaths(requestedTargetPaths);
+    if (!reqPaths || reqPaths.length === 0) {
+      return { valid: false, reason: 'target_path_mismatch' };
+    }
+    const allowedPathSet = new Set(record.allowedTargetPaths);
+    for (const rp of reqPaths) {
+      if (!allowedPathSet.has(rp)) {
+        return { valid: false, reason: 'target_path_mismatch' };
       }
     }
   }
@@ -297,6 +338,7 @@ function verifyPersistentApprovalTokenInternal(
     issuedVia: record.issuedVia,
     sandboxOnly: Boolean(record.sandboxOnly),
     allowedTargets: record.allowedTargets,
+    ...(record.allowedTargetPaths ? { allowedTargetPaths: record.allowedTargetPaths } : {}),
   };
 }
 
@@ -305,7 +347,8 @@ export function verifyPersistentApprovalToken(
   token: string,
   planHash: string,
   requestedTargets?: string[] | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  requestedTargetPaths?: readonly string[] | undefined
 ): PersistentTokenVerifyResult {
   const res = verifyPersistentApprovalTokenInternal(
     explicitStateDir,
@@ -313,7 +356,8 @@ export function verifyPersistentApprovalToken(
     planHash,
     requestedTargets,
     nowMs,
-    false
+    false,
+    requestedTargetPaths
   );
   return res.valid ? { valid: true } : { valid: false, reason: res.reason };
 }
@@ -323,7 +367,8 @@ export function verifyAndConsumePersistentApprovalToken(
   token: string,
   planHash: string,
   requestedTargets?: string[] | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  requestedTargetPaths?: readonly string[] | undefined
 ): PersistentTokenVerifyResult {
   const res = verifyPersistentApprovalTokenInternal(
     explicitStateDir,
@@ -331,7 +376,8 @@ export function verifyAndConsumePersistentApprovalToken(
     planHash,
     requestedTargets,
     nowMs,
-    true
+    true,
+    requestedTargetPaths
   );
   return res.valid ? { valid: true } : { valid: false, reason: res.reason };
 }
@@ -341,7 +387,8 @@ export function verifyPersistentApprovalTokenDetailed(
   token: string,
   planHash: string,
   requestedTargets?: string[] | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  requestedTargetPaths?: readonly string[] | undefined
 ): PersistentTokenVerifyDetailedResult {
   return verifyPersistentApprovalTokenInternal(
     explicitStateDir,
@@ -349,7 +396,8 @@ export function verifyPersistentApprovalTokenDetailed(
     planHash,
     requestedTargets,
     nowMs,
-    false
+    false,
+    requestedTargetPaths
   );
 }
 
@@ -358,7 +406,8 @@ export function verifyAndConsumePersistentApprovalTokenDetailed(
   token: string,
   planHash: string,
   requestedTargets?: string[] | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  requestedTargetPaths?: readonly string[] | undefined
 ): PersistentTokenVerifyDetailedResult {
   return verifyPersistentApprovalTokenInternal(
     explicitStateDir,
@@ -366,6 +415,7 @@ export function verifyAndConsumePersistentApprovalTokenDetailed(
     planHash,
     requestedTargets,
     nowMs,
-    true
+    true,
+    requestedTargetPaths
   );
 }

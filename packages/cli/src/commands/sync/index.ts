@@ -15,6 +15,10 @@ export {
   type UndoCommandOptions,
 } from './sync-cli.js';
 export {
+  runApplyPlanCommand,
+  type ApplyPlanCommandOptions,
+} from './apply-plan-cli.js';
+export {
   scanAll,
   buildProviderLive,
 } from './sync-scan.js';

@@ -21,7 +21,12 @@ import { createHash } from 'node:crypto';
 import { NINEROUTER_SCHEMA } from '@routersync/adapter-9router';
 import { OMNIROUTE_SCHEMA, OmniRouteAdapter } from '@routersync/adapter-omniroute';
 import type { ComboDefinition, Plan, Snapshot, WriteAuditContext } from '@routersync/adapter-sdk';
-import { fingerprintDb, type Opener as FenceOpener } from '@routersync/daemon';
+import {
+  KNOWN_HOT_TABLES,
+  fingerprintDb,
+  isNeverHotConfigTable,
+  type Opener as FenceOpener,
+} from '@routersync/daemon';
 
 export type RouterName = '9router' | 'omniroute';
 export type { WriteAuditContext };
@@ -41,6 +46,12 @@ import {
   revokeLiveWriteToken,
   type SqliteDriver,
 } from '@routersync/core';
+import {
+  computeComboContentHash,
+  computeRouterCombosDigest,
+  extractOrderedComboSteps,
+  type ComboContentInput,
+} from './combo-content-hash.js';
 
 // The live-write token and the write-path guard live in @routersync/core so the
 // adapters can use them without a cli<->adapter cycle; re-exported here because
@@ -92,6 +103,7 @@ export function mintCliHumanConfirmedToken(params: {
   if (process.stdin.isTTY === true && process.stdout.isTTY === true) {
     return issueInteractiveApprovalToken({
       stateDir: params.stateDir,
+      targetPaths: params.targetPaths,
       planHash: params.planHash,
       targets: params.targets,
     }).token;
@@ -141,8 +153,78 @@ export function assertWriteTargetMatchesPlan(
 export interface ComboChange {
   id: string;
   name: string;
-  /** Exact step strings to drop. Position is never used as an identifier. */
+  /** Exact step strings to drop. */
   remove: string[];
+  /**
+   * Optional 0-based indices into stepsBefore for positional static-plan removal (PR-A).
+   * Must be strictly ascending and 1-to-1 aligned with `remove`.
+   */
+  removeIndices?: readonly number[] | undefined;
+  /** Expected 64-hex computeComboContentHash before write (verified inside BEGIN IMMEDIATE). */
+  expectedPreComboSha256?: string | undefined;
+  /** Expected 64-hex computeComboContentHash after write (verified after DB close in mode=ro). */
+  expectedPostComboSha256?: string | undefined;
+  /** Expected ordered step IDs after write (verified element-by-element after DB close). */
+  expectedStepsAfter?: readonly string[] | undefined;
+}
+
+export function verifyOrderedStepsReadBack(
+  router: RouterName,
+  changes: readonly ComboChange[],
+  explicitDbPath?: string
+): boolean {
+  const dbPath = explicitDbPath ?? locateRouterDb(router);
+  if (!dbPath || !fs.existsSync(dbPath)) return false;
+
+  const db = openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 5000 });
+  try {
+    const col = router === '9router' ? 'models' : 'data';
+    const rows = db
+      .prepare(`SELECT id, name, ${col} AS rawPayload FROM combos`)
+      .all() as Array<Record<string, unknown>>;
+    const byName = new Map<string, { id: string; rawPayload: string }>();
+    for (const r of rows) {
+      const name = String(r['name'] ?? '').trim();
+      if (!name) continue;
+      byName.set(name, {
+        id: String(r['id'] ?? ''),
+        rawPayload: String(r['rawPayload'] ?? (router === '9router' ? '[]' : '{}')),
+      });
+    }
+
+    for (const change of changes) {
+      const found = byName.get(change.name);
+      if (!found || found.id !== change.id) {
+        return false;
+      }
+      const actualSteps = extractOrderedComboSteps(found.rawPayload);
+      if (change.expectedStepsAfter !== undefined) {
+        if (actualSteps.length !== change.expectedStepsAfter.length) {
+          return false;
+        }
+        for (let i = 0; i < actualSteps.length; i += 1) {
+          if (actualSteps[i] !== change.expectedStepsAfter[i]) {
+            return false;
+          }
+        }
+      }
+      if (change.expectedPostComboSha256 !== undefined) {
+        const actualHash = computeComboContentHash({
+          router,
+          name: change.name,
+          models: found.rawPayload,
+        });
+        if (actualHash !== change.expectedPostComboSha256.toLowerCase()) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    db.close();
+  }
 }
 
 export interface ComboReorderChange {
@@ -163,6 +245,7 @@ export interface ApplyOutcome {
   before: Record<string, number>;
   after: Record<string, number>;
   errors: string[];
+  receiptIds?: string[] | undefined;
 }
 
 export interface ReorderOutcome {
@@ -818,8 +901,44 @@ export function backupRouterDb(router: RouterName): RouterBackup {
  * Content fence: digest over every table EXCEPT combos + hot write-heavy
  * tables (excluded so live traffic doesn't mask real changes).
  */
-const HOT_TABLES = new Set(['usageHistory','requestDetails','call_logs','usage_history','usageDaily','request_details','provider_quota_state','quota_snapshots','combo_adaptation_state']);
-export function tableFenceAtPath(dbPath: string): { digest: string; tables: number } {
+const LEGACY_HOT_TABLES: ReadonlySet<string> = new Set([
+  'usageHistory',
+  'requestDetails',
+  'call_logs',
+  'usage_history',
+  'usageDaily',
+  'request_details',
+  'provider_quota_state',
+  'quota_snapshots',
+  'combo_adaptation_state',
+]);
+
+export const HOT_TABLES: ReadonlySet<string> = KNOWN_HOT_TABLES;
+
+export function detectDynamicNoisyTables(
+  snapBefore: readonly { table: string; count: number; hash: string }[],
+  snapAfter: readonly { table: string; count: number; hash: string }[]
+): Set<string> {
+  const beforeMap = new Map(snapBefore.map((t) => [t.table, t]));
+  const noisy = new Set<string>();
+  for (const afterRow of snapAfter) {
+    if (isNeverHotConfigTable(afterRow.table)) continue;
+    const beforeRow = beforeMap.get(afterRow.table);
+    if (!beforeRow) continue;
+    if (
+      !(beforeRow.count > 0 && afterRow.count === 0) &&
+      (afterRow.hash !== beforeRow.hash || afterRow.count !== beforeRow.count)
+    ) {
+      noisy.add(afterRow.table);
+    }
+  }
+  return noisy;
+}
+
+export function tableFenceAtPath(
+  dbPath: string,
+  hotTables: ReadonlySet<string> = LEGACY_HOT_TABLES
+): { digest: string; tables: number } {
   const db = openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 5000 });
   try {
     const rows = db.prepare(
@@ -829,7 +948,7 @@ export function tableFenceAtPath(dbPath: string): { digest: string; tables: numb
     const parts: string[] = [];
     for (const row of rows) {
       const name = String(row['name'] ?? '');
-      if (name === 'combos' || HOT_TABLES.has(name)) continue;
+      if (name === 'combos' || (!isNeverHotConfigTable(name) && hotTables.has(name))) continue;
       const count = db.prepare(`SELECT COUNT(*) AS n FROM "${name.replace(/"/g, '""')}"`).get() as
         | Record<string, unknown>
         | undefined;
@@ -855,10 +974,16 @@ export function tableFence(router: RouterName): { digest: string; tables: number
  * `combos` is included on purpose: it is the table a sync write touches, and
  * its change must be visible as an expected per-table DIFF.
  */
-export function tableFenceDetail(router: RouterName): Array<{ table: string; count: number; hash: string }> {
+export function tableFenceDetail(
+  router: RouterName,
+  hotTables?: ReadonlySet<string>
+): Array<{ table: string; count: number; hash: string }> {
   const opener = ((p: string) =>
     openBetterSqlite3(p, { readOnly: true, busyTimeoutMs: 5000 })) as unknown as FenceOpener;
-  const fp = fingerprintDb(locateRouterDb(router), opener);
+  const fp =
+    hotTables === undefined
+      ? fingerprintDb(locateRouterDb(router), opener)
+      : fingerprintDb(locateRouterDb(router), opener, hotTables);
   return fp.tables.map((t) => ({ table: t.table, count: t.count, hash: t.hash }));
 }
 
@@ -874,15 +999,16 @@ export interface FenceTableDiff {
 }
 
 /**
- * G4: compare two per-table fingerprints. `combos` is the only table a sync
- * apply is allowed to change, so any other DIFF is "unexpected" and makes the
- * verdict REVIEW instead of PASS. Tables missing on one side count as DIFF
- * (a table appearing or disappearing is never expected).
+ * G4: compare two per-table fingerprints. When `hotTables` is omitted, only
+ * `expectedTables` (default `combos`) may change. When `hotTables` is explicitly
+ * provided (e.g. `apply-plan`), known/detected hot log tables must exist on both
+ * sides and must not drop from > 0 rows to 0 rows; every other table must stay SAME.
  */
 export function diffFenceTables(
   before: readonly { table: string; count: number; hash: string }[],
   after: readonly { table: string; count: number; hash: string }[],
-  expectedTables: ReadonlySet<string> = new Set(['combos'])
+  expectedTables: ReadonlySet<string> = new Set(['combos']),
+  hotTables?: ReadonlySet<string>
 ): { rows: FenceTableDiff[]; unexpectedDiff: number; verdict: 'PASS' | 'REVIEW' } {
   const beforeMap = new Map(before.map((t) => [t.table, t]));
   const afterMap = new Map(after.map((t) => [t.table, t]));
@@ -893,7 +1019,14 @@ export function diffFenceTables(
     const b = beforeMap.get(table);
     const a = afterMap.get(table);
     const status = b && a && b.hash === a.hash && b.count === a.count ? 'SAME' : 'DIFF';
-    const expected = expectedTables.has(table);
+    const isHotOrNoisy = Boolean(
+      hotTables && !isNeverHotConfigTable(table) && hotTables.has(table)
+    );
+    const expected = expectedTables.has(table)
+      ? true
+      : isHotOrNoisy
+        ? Boolean(b !== undefined && a !== undefined && !(b.count > 0 && a.count === 0))
+        : false;
     if (status === 'DIFF' && !expected) unexpectedDiff += 1;
     rows.push({
       table,
@@ -1110,7 +1243,7 @@ export function applyStepRemovals(
   const dbPath = locateRouterDb(router);
   const targets = changes.map((c) => `router:${router}/${c.name}`);
 
-  executeGuardedRouterWriteSync({
+  const writeRes = executeGuardedRouterWriteSync({
     fnName: `applyStepRemovals(${router})`,
     dbPath,
     audit,
@@ -1120,6 +1253,8 @@ export function applyStepRemovals(
 
       db.transaction(() => {
         for (const change of changes) {
+          const isStaticStrict =
+            change.removeIndices !== undefined || change.expectedPreComboSha256 !== undefined;
           const removeSet = new Set(change.remove);
 
           if (router === '9router') {
@@ -1127,11 +1262,54 @@ export function applyStepRemovals(
               .prepare('SELECT id, name, models FROM combos WHERE id = ? AND name = ?')
               .get(change.id, change.name) as Record<string, unknown> | undefined;
             if (!row) {
+              if (isStaticStrict) {
+                throw new Error(
+                  `COMBO_ID_MISMATCH: no-match router=${router} id=${change.id} name=${change.name}`
+                );
+              }
               outcome.errors.push(`no-match id=${change.id} name=${change.name}`);
               continue;
             }
-            const models = JSON.parse(String(row['models'] ?? '[]')) as string[];
-            const kept = models.filter((m) => !removeSet.has(m));
+            const rawColumnString = String(row['models'] ?? '[]');
+            if (change.expectedPreComboSha256 !== undefined) {
+              const inTxHash = computeComboContentHash({
+                router,
+                name: change.name,
+                models: rawColumnString,
+              });
+              if (inTxHash !== change.expectedPreComboSha256.toLowerCase()) {
+                throw new Error(
+                  `COMBO_CONTENT_DRIFT_TOCTOU: router=${router} combo=${change.name} expected=${change.expectedPreComboSha256} actual=${inTxHash}`
+                );
+              }
+            }
+
+            const models = JSON.parse(rawColumnString) as unknown[];
+            let kept: unknown[];
+            if (change.removeIndices !== undefined) {
+              if (change.removeIndices.length !== change.remove.length) {
+                throw new Error(
+                  `STATIC_PLAN_SCHEMA_INVALID: removeIndices length mismatch for ${router}/${change.name}`
+                );
+              }
+              for (let k = 0; k < change.removeIndices.length; k += 1) {
+                const idx = change.removeIndices[k]!;
+                const stepAtIdx =
+                  idx >= 0 && idx < models.length
+                    ? extractOrderedComboSteps([models[idx]])[0]
+                    : undefined;
+                if (idx < 0 || idx >= models.length || stepAtIdx !== change.remove[k]) {
+                  throw new Error(
+                    `MISSING_TARGET_STEP: router=${router} combo=${change.name} index=${idx} expected=${change.remove[k]} actual=${stepAtIdx ?? '<missing>'}`
+                  );
+                }
+              }
+              const removeIdxSet = new Set(change.removeIndices);
+              kept = models.filter((_, idx) => !removeIdxSet.has(idx));
+            } else {
+              kept = models.filter((m) => typeof m !== 'string' || !removeSet.has(m));
+            }
+
             outcome.before[change.name] = models.length;
             outcome.after[change.name] = kept.length;
             db.prepare('UPDATE combos SET models = ?, updatedAt = ? WHERE id = ? AND name = ?').run(
@@ -1145,17 +1323,58 @@ export function applyStepRemovals(
               .prepare('SELECT id, name, data FROM combos WHERE id = ? AND name = ?')
               .get(change.id, change.name) as Record<string, unknown> | undefined;
             if (!row) {
+              if (isStaticStrict) {
+                throw new Error(
+                  `COMBO_ID_MISMATCH: no-match router=${router} id=${change.id} name=${change.name}`
+                );
+              }
               outcome.errors.push(`no-match id=${change.id} name=${change.name}`);
               continue;
             }
-            const data = JSON.parse(String(row['data'] ?? '{}')) as Record<string, unknown>;
+            const rawColumnString = String(row['data'] ?? '{}');
+            if (change.expectedPreComboSha256 !== undefined) {
+              const inTxHash = computeComboContentHash({
+                router,
+                name: change.name,
+                models: rawColumnString,
+              });
+              if (inTxHash !== change.expectedPreComboSha256.toLowerCase()) {
+                throw new Error(
+                  `COMBO_CONTENT_DRIFT_TOCTOU: router=${router} combo=${change.name} expected=${change.expectedPreComboSha256} actual=${inTxHash}`
+                );
+              }
+            }
+
+            const data = JSON.parse(rawColumnString) as Record<string, unknown>;
             const raw = Array.isArray(data['models']) ? data['models'] : [];
-            const stepOf = (m: unknown): string | undefined =>
-              typeof m === 'string' ? m : (m as { model?: string })?.model;
-            const kept = raw.filter((m) => {
-              const step = stepOf(m);
-              return step === undefined || !removeSet.has(step);
-            });
+            let kept: unknown[];
+            if (change.removeIndices !== undefined) {
+              if (change.removeIndices.length !== change.remove.length) {
+                throw new Error(
+                  `STATIC_PLAN_SCHEMA_INVALID: removeIndices length mismatch for ${router}/${change.name}`
+                );
+              }
+              for (let k = 0; k < change.removeIndices.length; k += 1) {
+                const idx = change.removeIndices[k]!;
+                const stepAtIdx =
+                  idx >= 0 && idx < raw.length ? extractOrderedComboSteps([raw[idx]])[0] : undefined;
+                if (idx < 0 || idx >= raw.length || stepAtIdx !== change.remove[k]) {
+                  throw new Error(
+                    `MISSING_TARGET_STEP: router=${router} combo=${change.name} index=${idx} expected=${change.remove[k]} actual=${stepAtIdx ?? '<missing>'}`
+                  );
+                }
+              }
+              const removeIdxSet = new Set(change.removeIndices);
+              kept = raw.filter((_, idx) => !removeIdxSet.has(idx));
+            } else {
+              const stepOf = (m: unknown): string | undefined =>
+                typeof m === 'string' ? m : (m as { model?: string })?.model;
+              kept = raw.filter((m) => {
+                const step = stepOf(m);
+                return step === undefined || !removeSet.has(step);
+              });
+            }
+
             outcome.before[change.name] = raw.length;
             outcome.after[change.name] = kept.length;
             data['name'] = change.name;
@@ -1172,15 +1391,37 @@ export function applyStepRemovals(
       });
     },
     verifyAfterClose: () => {
-      const readBackVerified = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
+      const hasOrderedExpectation = changes.some(
+        (c) => c.expectedStepsAfter !== undefined || c.expectedPostComboSha256 !== undefined
+      );
+      const countOk = outcome.errors.length === 0 && verifyReadBack(router, outcome.after);
+      const orderedOk = !hasOrderedExpectation || verifyOrderedStepsReadBack(router, changes, dbPath);
+      const readBackVerified = countOk && orderedOk;
+
+      let postDigest: string | undefined;
+      try {
+        const metaMap = readCombosWithMetadata(router, dbPath);
+        const digestInputs: ComboContentInput[] = [];
+        for (const [comboName, detail] of metaMap.entries()) {
+          digestInputs.push({ router, name: comboName, models: detail.rawPayload });
+        }
+        if (digestInputs.length > 0) {
+          postDigest = computeRouterCombosDigest(digestInputs);
+        }
+      } catch {
+        postDigest = undefined;
+      }
+
       return {
-        success: outcome.errors.length === 0,
+        success: outcome.errors.length === 0 && orderedOk,
         readBackVerified,
         readBackLevel: readBackVerified ? 'db-real' : 'db-only',
+        ...(postDigest ? { postDigest } : {}),
       };
     },
   });
 
+  outcome.receiptIds = writeRes.receiptIds;
   return outcome;
 }
 
@@ -1291,7 +1532,7 @@ export function restoreCombosFromBackup(
   const dbPath = locateRouterDb(router);
 
   const backup = openBetterSqlite3(backupPath, { readOnly: true, busyTimeoutMs: 5000 });
-  let saved: Map<string, { id: string; models: string[]; data?: string }>;
+  let saved: Map<string, { id: string; models: string[]; rawModels?: string; data?: string }>;
   try {
     saved = new Map();
     if (router === '9router') {
@@ -1299,10 +1540,12 @@ export function restoreCombosFromBackup(
         Record<string, unknown>
       >;
       for (const row of rows) {
-        const parsed: unknown = JSON.parse(String(row['models'] ?? '[]'));
+        const rawModels = String(row['models'] ?? '[]');
+        const parsed: unknown = JSON.parse(rawModels);
         saved.set(String(row['name'] ?? ''), {
           id: String(row['id'] ?? ''),
           models: Array.isArray(parsed) ? parsed.filter((m): m is string => typeof m === 'string') : [],
+          rawModels,
         });
       }
     } else {
@@ -1350,7 +1593,7 @@ export function restoreCombosFromBackup(
             outcome.before[name] = current.length;
             outcome.after[name] = entry.models.length;
             db.prepare('UPDATE combos SET models = ?, updatedAt = ? WHERE id = ? AND name = ?').run(
-              JSON.stringify(entry.models),
+              entry.rawModels ?? JSON.stringify(entry.models),
               now,
               entry.id,
               name

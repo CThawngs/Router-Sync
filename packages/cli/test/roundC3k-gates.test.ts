@@ -69,11 +69,36 @@ describe('K1 write-gate bypass is test-only', () => {
     expect(fs.existsSync(getGrantFilePath(stateDir))).toBe(false);
     errSpy.mockRestore();
   });
+
+  it('apply-plan --apply: non-TTY + env set -> refuses interactive TTY, no writes', async () => {
+    setStdinTTY(false);
+    delete process.env['VITEST'];
+    process.env['ROUTERSYNC_TEST_FAST'] = '1';
+    process.env['ROUTERSYNC_TEST_CONFIRM'] = 'chay';
+    process.env['ROUTERSYNC_CONFIRM'] = 'chay';
+    process.env['CI'] = '1';
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs_k1_pra_'));
+    try {
+      const { runApplyPlanCommand } = await import('../src/commands/sync/apply-plan-cli.js');
+      await expect(
+        runApplyPlanCommand({
+          filePath: path.join(tmpDir, 'missing-plan.json'),
+          expectedPlanHash: 'a'.repeat(64),
+          apply: true,
+          stateDir: path.join(tmpDir, 'state'),
+        })
+      ).rejects.toThrow(/interactive.*TTY/i);
+    } finally {
+      delete process.env['ROUTERSYNC_CONFIRM'];
+      delete process.env['CI'];
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('K1b daemon/mcp-server write-import ban (working tree, untracked-aware)', () => {
   it('packages/daemon/src and packages/mcp-server/src import no write modules', () => {
-    const banned = /sync\/write|applyStepRemovals|restoreCombosFromBackup|writeCombos|adapter\.(write|rollback)/;
+    const banned = /sync\/write|static-plan|apply-plan-cli|runApplyPlanCommand|applyStepRemovals|restoreCombosFromBackup|writeCombos|adapter\.(write|rollback)/;
     const offenders: string[] = [];
     const root = path.resolve(import.meta.dirname, '..', '..', '..');
     for (const dir of ['packages/daemon/src', 'packages/mcp-server/src'].map((d) => path.join(root, d))) {
