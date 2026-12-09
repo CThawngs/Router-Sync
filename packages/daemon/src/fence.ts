@@ -80,6 +80,7 @@ export const KNOWN_HOT_TABLES: ReadonlySet<string> = new Set([
   'combo_adaptation_state',
   'job_runs',
   'proxy_logs',
+  'model_capabilities',
 ]);
 
 export interface TableFingerprint {
