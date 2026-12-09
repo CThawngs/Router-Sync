@@ -1,6 +1,6 @@
 {
   "name": "@routersync/mcp-server",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "MCP server for RouterSync diagnostics, zero-token verification, official-domain research, and ApprovalToken-gated plan execution (29 tools)",
   "license": "MIT",
   "author": "CThawngs",

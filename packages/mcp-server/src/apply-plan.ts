@@ -69,6 +69,7 @@ import {
   type HarnessPlanActionInput,
 } from './harness-apply.js';
 import { sanitizeObject } from './sanitize.js';
+import { mcpServerBuildIdentifier } from './server.js';
 import {
   latestFileIn,
   readJsonFile,
@@ -949,7 +950,7 @@ export function registerApplyPlanTool(
           operation: 'mcp-apply-plan',
           planHash: computedPlanHash,
           source: 'routersync-mcp',
-          build: '@routersync/mcp-server@1.0.0',
+          build: mcpServerBuildIdentifier(),
           stateDir: paths.stateDir,
           approvalToken: perTargetTokens.get(rExec.scope.target) ?? '',
           targets: [rExec.scope.target],
@@ -1061,7 +1062,7 @@ export function registerApplyPlanTool(
           operation: 'mcp-apply-plan',
           planHash: computedPlanHash,
           source: 'routersync-mcp',
-          build: '@routersync/mcp-server@1.0.0',
+          build: mcpServerBuildIdentifier(),
           stateDir: paths.stateDir,
           approvalToken: perTargetTokens.get(hExec.scope.target) ?? '',
           targets: [hExec.scope.target],

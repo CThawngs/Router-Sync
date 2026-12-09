@@ -12,6 +12,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   createRouterSyncMcpServer,
+  readMcpServerPackageVersion,
+  mcpServerBuildIdentifier,
   READ_ONLY_TOOL_NAMES,
   LEDGER_APPEND_TOOL_NAMES,
   CONTROLLED_WRITE_TOOL_NAMES,
@@ -24,6 +26,8 @@ import { fileURLToPath } from 'node:url';
 
 export {
   createRouterSyncMcpServer,
+  readMcpServerPackageVersion,
+  mcpServerBuildIdentifier,
   READ_ONLY_TOOL_NAMES,
   LEDGER_APPEND_TOOL_NAMES,
   CONTROLLED_WRITE_TOOL_NAMES,

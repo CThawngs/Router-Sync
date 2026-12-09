@@ -1,6 +1,6 @@
 {
   "name": "@routersync/daemon",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "RouterSync read-only background daemon (S1 slice)",
   "license": "MIT",
   "author": "CThawngs",

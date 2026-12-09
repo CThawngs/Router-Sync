@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - Pre-release (Pending Post-Soak Cutover)
+
+Release preparation over the `v1.1.0` (`3ad5b023`) 72-hour zero-token soak baseline (`2026-12-06 15:57:57 UTC+7 -> 2026-12-09 16:00:00 UTC+7`) and `PR-A` (`#117`, `c4cc476c`). Full operational details and measured boundaries are documented in [`docs/RELEASE-NOTES-v1.2.0.md`](docs/RELEASE-NOTES-v1.2.0.md).
+
+### Added
+- **Human-Gated Static Combo Removal CLI (`routersync apply-plan`):** Hash-locked static combo pruning (`routersync apply-plan --file <plan.json> --expected-plan-hash <64-hex> [--apply]`) verifying canonical SHA-256 `planHash`, live `preComboSha256` + `tableFence` drift/TOCTOU checks via WAL-safe `mode=ro` SQLite pre-flight, 7-reason strict schema (`PU`, `PAID`, `ABS`, `DUP`, `EOL-410`, `NON-CHAT`, `LOW-CTX`), interactive `R5` integer confirmation (`> 60` removals or `> 25%` per-combo shrink) + `"chay"`, single write path through `WriteAuditContext` + path-bound `ApprovalToken` + `applyStepRemovals`, ordered post-write read-back, and cross-router backup compensation rollback.
+- **Release Helper Targets (`1.2.0-rc.1` & `1.2.0`):** Extended `tools/release/prepare-v1-release.mjs` `ALLOWED_TARGETS` to support `1.2.0-rc.1` (`next`) and `1.2.0` (`latest`) while preserving legacy `1.0.0` dry-run compatibility for `routersync live-check`, aligning all 10 workspace `package.json` manifests to `1.2.0`.
+
+### Fixed
+- **Dynamic MCP Server Version & Receipt Provenance (`@routersync/mcp-server`):** Added `readMcpServerPackageVersion()` and `mcpServerBuildIdentifier()` in `packages/mcp-server/src/server.ts` so MCP `initialize` handshakes and `apply_plan` HMAC-signed receipt `build` fields dynamically report `1.2.0` and `@routersync/mcp-server@1.2.0` instead of hardcoded `1.0.0`.
+
+### Known Limitations
+- **No autonomous live pricing or balance verification in static plans:** `routersync apply-plan` validates `planHash`, `preComboSha256`, `tableFence`, and embedded schema evidence (`EOL-410`, `NON-CHAT`, `LOW-CTX`), and does not query live provider billing endpoints or account balances autonomously; `PU` and `PAID` classifications rely on prior L2 public catalog audits and explicit owner review.
+- **`shrink-guard` (`10%` cap / `SHRINK-GUARD-BLOCKED`) & 3 queued scanner items:** Routine `tick`/`rank` automation enforces a `10%` per-target shrink cap and freezes sharp L1 catalog drops (operators must use `apply-plan --apply` with `R5` confirmation rather than raising `--max-shrink-ratio`), while three scanner refinements (`confirm-absent` HTTP `410` mapping, `pickDeterministicControlId` `nvidia/` double-prefix strip, and `hf`/`huggingface` raw-prefix deduplication) remain queued post-`v1.2.0`.
+- **Same-OS-user local trust boundary:** `consent-signing.key`, `ApprovalToken` (`allowedTargetPaths`), and router SQLite files share the same-OS-user account; interactive TTY + `R5` gates block accidental or piped RouterSync writes, whereas out-of-band same-OS-user SQLite edits cannot be prevented in-process and are surfaced post-hoc via `DIRECT_WRITE_DETECTED`.
+
+## [1.1.0] - 2026-12-06 (Pre-release Soak Baseline)
+
+Zero-token 72-hour soak baseline at `3ad5b023` (`2026-12-06 15:57:57 UTC+7 -> 2026-12-09 16:00:00 UTC+7`).
+
+### Added & Fixed
+- **Free-Only `$0` Agent Plan Guard (`C86`):** Enforced `$0` public-catalog-free filtering on agent harness update plans, Groq `/models` HTTP `400` fallback handling, and OpenCode L2 `models.dev` catalog bridge.
+- **Packaging & Retention Hardening:** Enforced publishable tarball `LICENSE`/`README.md` inclusion across all 8 `@routersync/*` packages and bounded snapshot/log retention during scheduled `tick` soak cycles.
+
 ## [1.0.0] - 2026-12-04
 
 Full-specification public release fulfilling `S1`–`S10` (`docs/SPEC.md`), superseding the unreleased `0.1.0` read-only diagnostic snapshot across Windows, macOS (Intel & Apple Silicon), and Linux (x64 & arm64).
@@ -152,7 +176,7 @@ the stable part.
 - **New private package `@routersync/ui`:** React 18.3.1 + Vite 5.4.11 + TypeScript strict, pure-CSS design tokens (`src/styles/tokens.css`), self-hosted fonts (`@fontsource/plus-jakarta-sans`, `@fontsource/jetbrains-mono` — no CDN), strict CSP in `index.html` (`default-src 'self'`, no Google Fonts). Isolated vertical slice per ADR-UI-01: no Node built-ins, no Core/Adapter cross-imports; all data flows through the `ApiClient` interface (`MockApi` deterministic in-memory default with the `DỮ LIỆU MẪU` chip; `HttpApi` scaffold targeting `127.0.0.1` for the P3b daemon).
 - **Overview screen (concept v5):** light/dark/auto themes via CSS variables, VI/EN i18n with dictionary-key switching, Simple/Detail view modes, emergency-pause banner, agent drawer, first-run checklist state, metric tiles and pipeline view with dashed styling for stale/unverified data.
 - **Verification:** `packages/ui/test` covers token contrast, i18n key parity + untranslated-string scan, security/no-external-leakage (CSP, no eval/`dangerouslySetInnerHTML`, MockApi in-memory), honest-state/D26-cap assertions, overview rendering, and screen-to-spec traceability (AT-81). Vitest workspace gained a jsdom `ui` project; root scripts `ui:dev|ui:build|ui:test|ui:preview` and `verify:ui` (ADR-UI-01 §4.4); `tools/ui/at-table.mjs` prints the UI-0 AT matrix. Verified chain on Windows: typecheck PASS, test PASS (15/15 UI test files, 73/73 tests; 42/42 test files repo-wide, 197 passed, 1 skipped [symlink capability check on Windows]), vite build PASS (516.66 kB / 125.43 kB gzip js, 56.02 kB / 29.73 kB gzip css), secret guard clean. Evidence labels: FIXTURE/MOCK, L2, Windows only — CI for macOS/Linux pending (Gate X).
-- **Docs:** `docs/adr/ADR-UI-01-stack.md` (stack decision with dependency/license table), `docs/ui/API-CONTRACT.md` (view-model ↔ core domain mapping and target `/api/v1/...` endpoints for the P3b daemon).
+- **Docs:** `docs/adr/ADR-UI-01-stack.md` (stack decision with dependency/license table), `docs/ui/API-CONTRACT.md` (view-model <-> core domain mapping and target `/api/v1/...` endpoints for the P3b daemon).
 
 ### Ranking - Human-chosen tiers, exact-match blacklist, safer interleave default (2026-11-11)
 - **Changed:** `isBlacklisted()` now treats a pattern prefixed with `=` as a full-ID equality match (case-insensitive) instead of a substring. Patterns without `=` keep the old substring behaviour, so existing configs are unaffected. Motivation: a substring entry such as `mistral-large` also matched `mistral-large-2-instruct` (a live model), silently removing it from every combo. The 49 exact IDs retired in the 2026-11-10 ranking round use the `=` form (`packages/cli/src/rank/filters.ts`).
