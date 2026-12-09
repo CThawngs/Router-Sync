@@ -46,7 +46,12 @@ import {
   openBetterSqlite3,
   readApplyHistory,
 } from '@routersync/core';
-import { fingerprintDb, type Opener as FenceOpener } from '@routersync/daemon';
+import {
+  fingerprintDb,
+  hashRows,
+  runFence,
+  type Opener as FenceOpener,
+} from '@routersync/daemon';
 import { clearInstalledRouterDbPaths } from '../src/config/loader.js';
 import {
   computeComboContentHash,
@@ -54,9 +59,12 @@ import {
   extractOrderedComboSteps,
 } from '../src/sync/combo-content-hash.js';
 import {
+  HOT_TABLES,
   applyStepRemovals,
+  detectDynamicNoisyTables,
   diffFenceTables,
   mintCliHumanConfirmedToken,
+  tableFenceAtPath,
   tableFenceDetail,
   verifyOrderedStepsReadBack,
 } from '../src/sync/write.js';
@@ -4317,7 +4325,8 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
           'INSERT INTO bg_telemetry_logs (recorded_at, metric) VALUES (?, ?)'
         );
         for (let i = 0; i < initialRows; i += 1) {
-          const ts = `2026-12-08T08:00:0${i}.000Z`;
+          const sec = String(i % 60).padStart(2, '0');
+          const ts = `2026-12-08T08:00:${sec}.000Z`;
           insProxy.run(ts, `seed-route-${i}`, i + 1);
           insJob.run(ts, `seed-job-${i}`);
           insBg.run(ts, `seed-metric-${i}`);
@@ -4339,7 +4348,8 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
           'INSERT INTO call_logs (timestamp, model) VALUES (?, ?)'
         );
         for (let i = 0; i < initialRows; i += 1) {
-          insCall.run(`2026-12-08T08:00:0${i}.000Z`, `seed-model-${i}`);
+          const sec = String(i % 60).padStart(2, '0');
+          insCall.run(`2026-12-08T08:00:${sec}.000Z`, `seed-model-${i}`);
         }
       } finally {
         omniDb.close();
@@ -4551,8 +4561,16 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
 
         const recordedNineSql: string[] = [];
         const recordedOmniSql: string[] = [];
-        const fpNine = fingerprintDb(fx.nineDbPath, makeRecordingFenceOpener(recordedNineSql));
-        const fpOmni = fingerprintDb(fx.omniDbPath, makeRecordingFenceOpener(recordedOmniSql));
+        const fpNine = fingerprintDb(
+          fx.nineDbPath,
+          makeRecordingFenceOpener(recordedNineSql),
+          HOT_TABLES
+        );
+        const fpOmni = fingerprintDb(
+          fx.omniDbPath,
+          makeRecordingFenceOpener(recordedOmniSql),
+          HOT_TABLES
+        );
         const allRecordedSql = [...recordedNineSql, ...recordedOmniSql];
 
         expect(
@@ -4569,7 +4587,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         expect(fpNine.tables.find((t) => t.table === 'job_runs')?.count).toBe(jobCount);
         expect(fpOmni.tables.find((t) => t.table === 'call_logs')?.count).toBe(callCount);
 
-        const snapA = tableFenceDetail('9router');
+        const snapA = tableFenceDetail('9router', HOT_TABLES);
         const editDb = openBetterSqlite3(fx.nineDbPath, {
           allowLiveDbWrite: true,
           busyTimeoutMs: 5000,
@@ -4583,7 +4601,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         } finally {
           editDb.close();
         }
-        const snapB = tableFenceDetail('9router');
+        const snapB = tableFenceDetail('9router', HOT_TABLES);
         expect(snapB.find((t) => t.table === 'proxy_logs')?.count).toBe(
           snapA.find((t) => t.table === 'proxy_logs')?.count
         );
@@ -4600,7 +4618,9 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
 
         const eqCountHotDiff = diffFenceTables(
           [{ table: 'proxy_logs', count: 6, hash: 'h-before' }],
-          [{ table: 'proxy_logs', count: 6, hash: 'h-after' }]
+          [{ table: 'proxy_logs', count: 6, hash: 'h-after' }],
+          new Set(['combos']),
+          HOT_TABLES
         );
         expect(eqCountHotDiff.verdict).toBe('PASS');
         expect(eqCountHotDiff.unexpectedDiff).toBe(0);
@@ -4619,7 +4639,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       writePlanJson(fx.planFilePath, plan);
       setTtyState(true, true);
 
-      const fenceOmniBefore = tableFenceDetail('omniroute');
+      const fenceOmniBefore = tableFenceDetail('omniroute', HOT_TABLES);
       let tick = 0;
       const bgTimer = setInterval(() => {
         tick += 1;
@@ -4695,7 +4715,12 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         roOmni.close();
       }
 
-      const omniDiff = diffFenceTables(fenceOmniBefore, tableFenceDetail('omniroute'));
+      const omniDiff = diffFenceTables(
+        fenceOmniBefore,
+        tableFenceDetail('omniroute', HOT_TABLES),
+        new Set(['combos']),
+        HOT_TABLES
+      );
       expect(omniDiff.verdict).toBe('REVIEW');
       expect(omniDiff.unexpectedDiff).toBe(1);
       expect(omniDiff.rows.find((r) => r.table === 'provider_connections')?.expected).toBe(false);
@@ -4709,32 +4734,268 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
     }, 20_000);
 
     it(
-      'T-FENCE-COUNT: fails and rolls back both routers when a hot table row count decreases during write (countAfter < countBefore)',
+      'T-FENCE-RETENTION: succeeds without rollback when hot or noisy log tables are pruned while remaining > 0 rows',
       async () => {
-      seedHotLogTables(fx.nineDbPath, fx.omniDbPath, 6);
-      refreshFixtureBaselineHashes(fx);
-
-      const plan = buildTwoRouterSingleRemovalPlan();
-      writePlanJson(fx.planFilePath, plan);
-      setTtyState(true, true);
-
-      const fenceOmniBefore = tableFenceDetail('omniroute');
-      let pauseOmniInserts = false;
-      let tick = 0;
-      const bgTimer = setInterval(() => {
-        tick += 1;
-        try {
-          appendBgTelemetryLog(fx.nineDbPath, `bg-count-${tick}`);
-          appendNineStaticHotLogs(fx.nineDbPath, `bg-count-${tick}`);
-          if (!pauseOmniInserts) {
-            appendOmniCallLog(fx.omniDbPath, `bg-count-${tick}`);
-          }
-        } catch {
-          // Transient SQLite lock contention ignored during background churn.
+        seedHotLogTables(fx.nineDbPath, fx.omniDbPath, 8);
+        for (let i = 0; i < 30; i += 1) {
+          appendBgTelemetryLog(fx.nineDbPath, `retention-seed-bg-${i}`);
         }
-      }, 40);
+        refreshFixtureBaselineHashes(fx);
 
-      try {
+        const plan = buildTwoRouterSingleRemovalPlan();
+        writePlanJson(fx.planFilePath, plan);
+        setTtyState(true, true);
+
+        let pauseBgChurn = false;
+        let tick = 0;
+        const bgTimer = setInterval(() => {
+          if (pauseBgChurn) return;
+          tick += 1;
+          try {
+            const nineDb = openBetterSqlite3(fx.nineDbPath, {
+              allowLiveDbWrite: true,
+              busyTimeoutMs: 5000,
+            });
+            try {
+              const cntRow = nineDb
+                .prepare('SELECT COUNT(*) AS n FROM bg_telemetry_logs')
+                .get() as { n?: number } | undefined;
+              const currentCount = Number(cntRow?.n ?? 0);
+              if (currentCount > 10) {
+                nineDb
+                  .prepare(
+                    'DELETE FROM bg_telemetry_logs WHERE id IN (SELECT id FROM bg_telemetry_logs ORDER BY id ASC LIMIT 2)'
+                  )
+                  .run();
+              }
+              nineDb
+                .prepare('INSERT INTO bg_telemetry_logs (recorded_at, metric) VALUES (?, ?)')
+                .run(new Date().toISOString(), `bg-retention-${tick}`);
+            } finally {
+              nineDb.close();
+            }
+            appendOmniCallLog(fx.omniDbPath, `omni-retention-${tick}`);
+          } catch {
+            // Transient SQLite lock contention ignored during background churn.
+          }
+        }, 60);
+
+        try {
+          await runApplyPlanCommand({
+            filePath: fx.planFilePath,
+            expectedPlanHash: plan.planHash,
+            apply: true,
+            stateDir: fx.stateDir,
+            promptLine: makePromptFeeder(['chay']).promptLine,
+            beforeRouterWriteHook: (router) => {
+              if (router === '9router') {
+                pauseBgChurn = true;
+              }
+            },
+            afterRouterWriteBeforeVerifyHook: (router, dbPath) => {
+              const mutator = openBetterSqlite3(dbPath, {
+                allowLiveDbWrite: true,
+                busyTimeoutMs: 5000,
+              });
+              try {
+                if (router === '9router') {
+                  mutator
+                    .prepare(
+                      'DELETE FROM bg_telemetry_logs WHERE id NOT IN (SELECT id FROM bg_telemetry_logs ORDER BY id DESC LIMIT 4)'
+                    )
+                    .run();
+                }
+                if (router === 'omniroute') {
+                  mutator
+                    .prepare(
+                      'DELETE FROM call_logs WHERE id NOT IN (SELECT id FROM call_logs ORDER BY id DESC LIMIT 3)'
+                    )
+                    .run();
+                }
+              } finally {
+                mutator.close();
+              }
+            },
+          });
+        } finally {
+          clearInterval(bgTimer);
+        }
+
+        expect(process.exitCode ?? 0).toBe(0);
+        expect(countTableRows(fx.nineDbPath, 'bg_telemetry_logs')).toBe(4);
+        expect(countTableRows(fx.omniDbPath, 'call_logs')).toBe(3);
+
+        const ro9 = openWalSafeReadOnlySqlite(fx.nineDbPath);
+        const roOmni = openWalSafeReadOnlySqlite(fx.omniDbPath);
+        try {
+          const post9 = ro9
+            .prepare('SELECT models FROM combos WHERE id = ?')
+            .get('9r-dev-id-001') as { models: string };
+          const postOmni = roOmni
+            .prepare('SELECT data FROM combos WHERE id = ?')
+            .get('or-dev-id-001') as { data: string };
+
+          expect(
+            computeComboContentHash({
+              router: '9router',
+              name: '9Router-Dev',
+              models: post9.models,
+            })
+          ).toBe(plan.combos[0]!.postComboSha256);
+          expect(
+            computeComboContentHash({
+              router: 'omniroute',
+              name: 'OmniRoute-Dev',
+              models: postOmni.data,
+            })
+          ).toBe(plan.combos[1]!.postComboSha256);
+        } finally {
+          ro9.close();
+          roOmni.close();
+        }
+
+        const history = readApplyHistory(fx.stateDir);
+        const applyReceipts = history.receipts.filter((r) => r.operation === 'apply-plan');
+        expect(applyReceipts).toHaveLength(2);
+        expect(applyReceipts.every((r) => r.success === true && r.rolledBack === false)).toBe(true);
+        expect(fs.existsSync(path.join(fx.syncStateDir, 'sync-last.json'))).toBe(true);
+        expect(fs.existsSync(path.join(fx.syncStateDir, 'last-applied.json'))).toBe(true);
+
+        const detectedNoisy = detectDynamicNoisyTables(
+          [
+            { table: 'bg_telemetry_logs', count: 12, hash: 'h-before-bg' },
+            { table: 'wiped_logs', count: 5, hash: 'h-before-wiped' },
+            { table: 'provider_connections', count: 2, hash: 'h-before-conn' },
+          ],
+          [
+            { table: 'bg_telemetry_logs', count: 4, hash: 'h-after-bg' },
+            { table: 'wiped_logs', count: 0, hash: 'h-after-wiped' },
+            { table: 'provider_connections', count: 3, hash: 'h-after-conn' },
+          ]
+        );
+        expect(detectedNoisy.has('bg_telemetry_logs')).toBe(true);
+        expect(detectedNoisy.has('wiped_logs')).toBe(false);
+        expect(detectedNoisy.has('provider_connections')).toBe(false);
+      },
+      20_000
+    );
+
+    it(
+      'T-FENCE-COUNT: fails and rolls back both routers only when a hot table drops from > 0 to 0 or disappears, while allowing > 0 retention pruning and 0 -> 0/0 -> >0',
+      async () => {
+        seedHotLogTables(fx.nineDbPath, fx.omniDbPath, 6);
+        refreshFixtureBaselineHashes(fx);
+
+        const plan = buildTwoRouterSingleRemovalPlan();
+        writePlanJson(fx.planFilePath, plan);
+        setTtyState(true, true);
+
+        const fenceOmniBefore = tableFenceDetail('omniroute', HOT_TABLES);
+        let pauseOmniInserts = false;
+        let tick = 0;
+        const bgTimer = setInterval(() => {
+          tick += 1;
+          try {
+            appendBgTelemetryLog(fx.nineDbPath, `bg-count-${tick}`);
+            appendNineStaticHotLogs(fx.nineDbPath, `bg-count-${tick}`);
+            if (!pauseOmniInserts) {
+              appendOmniCallLog(fx.omniDbPath, `bg-count-${tick}`);
+            }
+          } catch {
+            // Transient SQLite lock contention ignored during background churn.
+          }
+        }, 40);
+
+        try {
+          await expect(
+            runApplyPlanCommand({
+              filePath: fx.planFilePath,
+              expectedPlanHash: plan.planHash,
+              apply: true,
+              stateDir: fx.stateDir,
+              promptLine: makePromptFeeder(['chay']).promptLine,
+              beforeRouterWriteHook: (router, dbPath) => {
+                if (router === '9router') {
+                  appendBgTelemetryLog(dbPath, 'before-count-bg-9r');
+                  appendNineStaticHotLogs(dbPath, 'before-count-9r');
+                }
+              },
+              afterRouterWriteBeforeVerifyHook: (router, dbPath) => {
+                if (router === '9router') {
+                  appendBgTelemetryLog(dbPath, 'after-count-bg-9r');
+                  appendNineStaticHotLogs(dbPath, 'after-count-9r');
+                }
+                if (router === 'omniroute') {
+                  pauseOmniInserts = true;
+                  const mutator = openBetterSqlite3(dbPath, {
+                    allowLiveDbWrite: true,
+                    busyTimeoutMs: 5000,
+                  });
+                  try {
+                    mutator.prepare('DELETE FROM call_logs').run();
+                  } finally {
+                    mutator.close();
+                  }
+                }
+              },
+            })
+          ).rejects.toThrow(/APPLY_PLAN_READ_BACK_FAILED.*router=omniroute/);
+        } finally {
+          clearInterval(bgTimer);
+        }
+
+        const ro9 = openWalSafeReadOnlySqlite(fx.nineDbPath);
+        const roOmni = openWalSafeReadOnlySqlite(fx.omniDbPath);
+        try {
+          const post9 = ro9
+            .prepare('SELECT models FROM combos WHERE id = ?')
+            .get('9r-dev-id-001') as { models: string };
+          const postOmni = roOmni
+            .prepare('SELECT data FROM combos WHERE id = ?')
+            .get('or-dev-id-001') as { data: string };
+
+          expect(
+            computeComboContentHash({
+              router: '9router',
+              name: '9Router-Dev',
+              models: post9.models,
+            })
+          ).toBe(plan.combos[0]!.preComboSha256);
+          expect(
+            computeComboContentHash({
+              router: 'omniroute',
+              name: 'OmniRoute-Dev',
+              models: postOmni.data,
+            })
+          ).toBe(plan.combos[1]!.preComboSha256);
+        } finally {
+          ro9.close();
+          roOmni.close();
+        }
+
+        expect(countTableRows(fx.omniDbPath, 'call_logs')).toBe(0);
+        const omniDiff = diffFenceTables(
+          fenceOmniBefore,
+          tableFenceDetail('omniroute', HOT_TABLES),
+          new Set(['combos']),
+          HOT_TABLES
+        );
+        expect(omniDiff.verdict).toBe('REVIEW');
+        expect(omniDiff.unexpectedDiff).toBe(1);
+        expect(omniDiff.rows.find((r) => r.table === 'call_logs')?.expected).toBe(false);
+
+        const historyAfterWipe = readApplyHistory(fx.stateDir);
+        const wipeReceipts = historyAfterWipe.receipts.filter((r) => r.operation === 'apply-plan');
+        expect(wipeReceipts).toHaveLength(2);
+        expect(wipeReceipts.every((r) => r.rolledBack === true && r.success === false)).toBe(true);
+        expect(fs.existsSync(path.join(fx.syncStateDir, 'sync-last.json'))).toBe(false);
+        expect(fs.existsSync(path.join(fx.syncStateDir, 'last-applied.json'))).toBe(false);
+
+        // Second end-to-end write failure scenario: hot table dropped mid-write -> rollback both routers.
+        seedHotLogTables(fx.nineDbPath, fx.omniDbPath, 4);
+        refreshFixtureBaselineHashes(fx);
+        process.exitCode = 0;
+
         await expect(
           runApplyPlanCommand({
             filePath: fx.planFilePath,
@@ -4742,29 +5003,14 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
             apply: true,
             stateDir: fx.stateDir,
             promptLine: makePromptFeeder(['chay']).promptLine,
-            beforeRouterWriteHook: (router, dbPath) => {
-              if (router === '9router') {
-                appendBgTelemetryLog(dbPath, 'before-count-bg-9r');
-                appendNineStaticHotLogs(dbPath, 'before-count-9r');
-              }
-            },
             afterRouterWriteBeforeVerifyHook: (router, dbPath) => {
-              if (router === '9router') {
-                appendBgTelemetryLog(dbPath, 'after-count-bg-9r');
-                appendNineStaticHotLogs(dbPath, 'after-count-9r');
-              }
               if (router === 'omniroute') {
-                pauseOmniInserts = true;
                 const mutator = openBetterSqlite3(dbPath, {
                   allowLiveDbWrite: true,
                   busyTimeoutMs: 5000,
                 });
                 try {
-                  mutator
-                    .prepare(
-                      'DELETE FROM call_logs WHERE id NOT IN (SELECT id FROM call_logs ORDER BY id ASC LIMIT 2)'
-                    )
-                    .run();
+                  mutator.exec('DROP TABLE call_logs');
                 } finally {
                   mutator.close();
                 }
@@ -4772,67 +5018,220 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
             },
           })
         ).rejects.toThrow(/APPLY_PLAN_READ_BACK_FAILED.*router=omniroute/);
+
+        const ro9AfterDrop = openWalSafeReadOnlySqlite(fx.nineDbPath);
+        const roOmniAfterDrop = openWalSafeReadOnlySqlite(fx.omniDbPath);
+        try {
+          const post9 = ro9AfterDrop
+            .prepare('SELECT models FROM combos WHERE id = ?')
+            .get('9r-dev-id-001') as { models: string };
+          const postOmni = roOmniAfterDrop
+            .prepare('SELECT data FROM combos WHERE id = ?')
+            .get('or-dev-id-001') as { data: string };
+
+          expect(
+            computeComboContentHash({
+              router: '9router',
+              name: '9Router-Dev',
+              models: post9.models,
+            })
+          ).toBe(plan.combos[0]!.preComboSha256);
+          expect(
+            computeComboContentHash({
+              router: 'omniroute',
+              name: 'OmniRoute-Dev',
+              models: postOmni.data,
+            })
+          ).toBe(plan.combos[1]!.preComboSha256);
+        } finally {
+          ro9AfterDrop.close();
+          roOmniAfterDrop.close();
+        }
+
+        const expectedCombosOnly = new Set(['combos']);
+
+        const wipedToZero = diffFenceTables(
+          [{ table: 'call_logs', count: 6, hash: 'h-before' }],
+          [{ table: 'call_logs', count: 0, hash: 'h-zero' }],
+          expectedCombosOnly,
+          HOT_TABLES
+        );
+        expect(wipedToZero.verdict).toBe('REVIEW');
+        expect(wipedToZero.unexpectedDiff).toBe(1);
+        expect(wipedToZero.rows[0]?.expected).toBe(false);
+
+        const droppedNonEmptyHot = diffFenceTables(
+          [{ table: 'call_logs', count: 6, hash: 'h-before' }],
+          [],
+          expectedCombosOnly,
+          HOT_TABLES
+        );
+        expect(droppedNonEmptyHot.verdict).toBe('REVIEW');
+        expect(droppedNonEmptyHot.unexpectedDiff).toBe(1);
+        expect(droppedNonEmptyHot.rows[0]?.expected).toBe(false);
+
+        const droppedZeroRowHot = diffFenceTables(
+          [{ table: 'proxy_logs', count: 0, hash: 'h-empty' }],
+          [],
+          expectedCombosOnly,
+          HOT_TABLES
+        );
+        expect(droppedZeroRowHot.verdict).toBe('REVIEW');
+        expect(droppedZeroRowHot.unexpectedDiff).toBe(1);
+        expect(droppedZeroRowHot.rows[0]?.expected).toBe(false);
+
+        const createdMidWrite = diffFenceTables(
+          [],
+          [{ table: 'proxy_logs', count: 3, hash: 'h-new' }],
+          expectedCombosOnly,
+          HOT_TABLES
+        );
+        expect(createdMidWrite.verdict).toBe('REVIEW');
+        expect(createdMidWrite.unexpectedDiff).toBe(1);
+        expect(createdMidWrite.rows[0]?.expected).toBe(false);
+
+        const prunedStillPositive = diffFenceTables(
+          [{ table: 'call_logs', count: 6, hash: 'h-before' }],
+          [{ table: 'call_logs', count: 2, hash: 'h-pruned' }],
+          expectedCombosOnly,
+          HOT_TABLES
+        );
+        expect(prunedStillPositive.verdict).toBe('PASS');
+        expect(prunedStillPositive.unexpectedDiff).toBe(0);
+        expect(prunedStillPositive.rows[0]?.expected).toBe(true);
+
+        const emptyStaysEmpty = diffFenceTables(
+          [{ table: 'proxy_logs', count: 0, hash: 'h-empty-a' }],
+          [{ table: 'proxy_logs', count: 0, hash: 'h-empty-b' }],
+          expectedCombosOnly,
+          HOT_TABLES
+        );
+        expect(emptyStaysEmpty.verdict).toBe('PASS');
+        expect(emptyStaysEmpty.unexpectedDiff).toBe(0);
+        expect(emptyStaysEmpty.rows[0]?.expected).toBe(true);
+
+        const emptyToPositive = diffFenceTables(
+          [{ table: 'proxy_logs', count: 0, hash: 'h-empty' }],
+          [{ table: 'proxy_logs', count: 3, hash: 'h-inserted' }],
+          expectedCombosOnly,
+          HOT_TABLES
+        );
+        expect(emptyToPositive.verdict).toBe('PASS');
+        expect(emptyToPositive.unexpectedDiff).toBe(0);
+        expect(emptyToPositive.rows[0]?.expected).toBe(true);
+      },
+      20_000
+    );
+
+    it('T-FENCE-SHARED-CORE-UNCHANGED: preserves legacy default behavior of fingerprintDb, tableFenceDetail, diffFenceTables, and tableFenceAtPath when hotTables is omitted', async () => {
+      seedHotLogTables(fx.nineDbPath, fx.omniDbPath, 4);
+
+      const nineInit = openBetterSqlite3(fx.nineDbPath, {
+        allowLiveDbWrite: true,
+        busyTimeoutMs: 5000,
+      });
+      try {
+        nineInit.exec(`
+          CREATE TABLE IF NOT EXISTS usageHistory (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            tokens INTEGER NOT NULL
+          );
+          INSERT INTO usageHistory (ts, tokens) VALUES ('2026-12-08T08:00:00.000Z', 100);
+        `);
       } finally {
-        clearInterval(bgTimer);
+        nineInit.close();
       }
+
+      const recordedTwoArgSql: string[] = [];
+      const fpTwoArg = fingerprintDb(fx.nineDbPath, makeRecordingFenceOpener(recordedTwoArgSql));
+
+      expect(recordedTwoArgSql.some((s) => /SELECT\s+\*\s+FROM\s+"proxy_logs"/i.test(s))).toBe(
+        true
+      );
+      expect(recordedTwoArgSql.some((s) => /SELECT\s+\*\s+FROM\s+"job_runs"/i.test(s))).toBe(true);
+      expect(
+        recordedTwoArgSql.some((s) => /SELECT\s+COUNT\(\*\).*"proxy_logs"/i.test(s))
+      ).toBe(false);
+      expect(recordedTwoArgSql.some((s) => /SELECT\s+COUNT\(\*\).*"job_runs"/i.test(s))).toBe(
+        false
+      );
 
       const ro9 = openWalSafeReadOnlySqlite(fx.nineDbPath);
-      const roOmni = openWalSafeReadOnlySqlite(fx.omniDbPath);
+      let expectedProxyHash: string;
       try {
-        const post9 = ro9
-          .prepare('SELECT models FROM combos WHERE id = ?')
-          .get('9r-dev-id-001') as { models: string };
-        const postOmni = roOmni
-          .prepare('SELECT data FROM combos WHERE id = ?')
-          .get('or-dev-id-001') as { data: string };
-
-        expect(
-          computeComboContentHash({
-            router: '9router',
-            name: '9Router-Dev',
-            models: post9.models,
-          })
-        ).toBe(plan.combos[0]!.preComboSha256);
-        expect(
-          computeComboContentHash({
-            router: 'omniroute',
-            name: 'OmniRoute-Dev',
-            models: postOmni.data,
-          })
-        ).toBe(plan.combos[1]!.preComboSha256);
+        const proxyRows = ro9.prepare('SELECT * FROM "proxy_logs"').all() as Record<
+          string,
+          unknown
+        >[];
+        expectedProxyHash = hashRows('proxy_logs', proxyRows).hash;
       } finally {
         ro9.close();
-        roOmni.close();
       }
+      expect(fpTwoArg.tables.find((t) => t.table === 'proxy_logs')?.hash).toBe(expectedProxyHash);
 
-      expect(countTableRows(fx.omniDbPath, 'call_logs')).toBe(2);
-      const omniDiff = diffFenceTables(fenceOmniBefore, tableFenceDetail('omniroute'));
-      expect(omniDiff.verdict).toBe('REVIEW');
-      expect(omniDiff.unexpectedDiff).toBe(1);
-      expect(omniDiff.rows.find((r) => r.table === 'call_logs')?.expected).toBe(false);
+      const detailBefore = tableFenceDetail('9router');
+      const fenceReport = await runFence({
+        opener: makeRecordingFenceOpener([]),
+        dbPaths: [fx.nineDbPath],
+        idleGapMs: 1,
+        wait: async () => {
+          const mut = openBetterSqlite3(fx.nineDbPath, {
+            allowLiveDbWrite: true,
+            busyTimeoutMs: 5000,
+          });
+          try {
+            mut
+              .prepare(
+                "UPDATE proxy_logs SET route = 'shared-core-in-place-update' WHERE id = (SELECT MIN(id) FROM proxy_logs)"
+              )
+              .run();
+          } finally {
+            mut.close();
+          }
+        },
+      });
+      expect(fenceReport.hotTables).toContain(`${fx.nineDbPath}#proxy_logs`);
 
-      const history = readApplyHistory(fx.stateDir);
-      const applyReceipts = history.receipts.filter((r) => r.operation === 'apply-plan');
-      expect(applyReceipts).toHaveLength(2);
-      expect(applyReceipts.every((r) => r.rolledBack === true && r.success === false)).toBe(true);
-      expect(fs.existsSync(path.join(fx.syncStateDir, 'sync-last.json'))).toBe(false);
-      expect(fs.existsSync(path.join(fx.syncStateDir, 'last-applied.json'))).toBe(false);
-
-      const createdMidWrite = diffFenceTables(
-        [],
-        [{ table: 'proxy_logs', count: 1, hash: 'h-new' }]
+      const detailAfter = tableFenceDetail('9router');
+      expect(detailAfter.find((t) => t.table === 'proxy_logs')?.count).toBe(
+        detailBefore.find((t) => t.table === 'proxy_logs')?.count
       );
-      expect(createdMidWrite.verdict).toBe('REVIEW');
-      expect(createdMidWrite.unexpectedDiff).toBe(1);
-      expect(createdMidWrite.rows[0]?.expected).toBe(false);
-
-      const droppedZeroRowHot = diffFenceTables(
-        [{ table: 'proxy_logs', count: 0, hash: 'h-empty' }],
-        []
+      expect(detailAfter.find((t) => t.table === 'proxy_logs')?.hash).not.toBe(
+        detailBefore.find((t) => t.table === 'proxy_logs')?.hash
       );
-      expect(droppedZeroRowHot.verdict).toBe('REVIEW');
-      expect(droppedZeroRowHot.unexpectedDiff).toBe(1);
-      expect(droppedZeroRowHot.rows[0]?.expected).toBe(false);
-    }, 20_000);
+
+      const twoArgDiff = diffFenceTables(detailBefore, detailAfter);
+      expect(twoArgDiff.verdict).toBe('REVIEW');
+      expect(twoArgDiff.unexpectedDiff).toBe(1);
+      expect(twoArgDiff.rows.find((r) => r.table === 'proxy_logs')?.expected).toBe(false);
+
+      const threeArgDiffNoHot = diffFenceTables(detailBefore, detailAfter, new Set(['combos']));
+      expect(threeArgDiffNoHot.verdict).toBe('REVIEW');
+      expect(threeArgDiffNoHot.unexpectedDiff).toBe(1);
+      expect(threeArgDiffNoHot.rows.find((r) => r.table === 'proxy_logs')?.expected).toBe(false);
+
+      const defaultFenceBefore = tableFenceAtPath(fx.nineDbPath);
+      const applyPlanFenceBefore = tableFenceAtPath(fx.nineDbPath, HOT_TABLES);
+      // 1-arg tableFenceAtPath keeps the 9 original LEGACY_HOT_TABLES (excluding usageHistory, including proxy_logs & job_runs).
+      expect(defaultFenceBefore.tables).toBe(applyPlanFenceBefore.tables + 2);
+
+      const mutUsage = openBetterSqlite3(fx.nineDbPath, {
+        allowLiveDbWrite: true,
+        busyTimeoutMs: 5000,
+      });
+      try {
+        mutUsage.exec(
+          "INSERT INTO usageHistory (ts, tokens) VALUES ('2026-12-08T08:01:00.000Z', 250)"
+        );
+      } finally {
+        mutUsage.close();
+      }
+      expect(tableFenceAtPath(fx.nineDbPath).digest).toBe(defaultFenceBefore.digest);
+
+      appendNineStaticHotLogs(fx.nineDbPath, 'legacy-fence-detects-proxy-and-job');
+      expect(tableFenceAtPath(fx.nineDbPath).digest).not.toBe(defaultFenceBefore.digest);
+      expect(tableFenceAtPath(fx.nineDbPath, HOT_TABLES).digest).toBe(applyPlanFenceBefore.digest);
+    });
   });
 });
