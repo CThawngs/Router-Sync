@@ -47,8 +47,11 @@ import {
   readApplyHistory,
 } from '@routersync/core';
 import {
+  KNOWN_HOT_TABLES,
+  NEVER_HOT_CONFIG_TABLES,
   fingerprintDb,
   hashRows,
+  isNeverHotConfigTable,
   runFence,
   type Opener as FenceOpener,
 } from '@routersync/daemon';
@@ -5334,6 +5337,320 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         count: 0,
         hash: hashRows('settings', []).hash,
       });
+    });
+
+    it(
+      'T-FENCE-MODEL-CAPABILITIES: succeeds without false rollback when model_capabilities changes row hash with equal row count after the 2s sample window, and still fails/rolls back if wiped from > 0 to 0 rows',
+      async () => {
+        const seedOmniModelCapabilities = (omniDbPath: string, rowCount = 12): void => {
+          const omniDb = openBetterSqlite3(omniDbPath, {
+            allowLiveDbWrite: true,
+            busyTimeoutMs: 5000,
+          });
+          try {
+            omniDb.exec(`
+              DROP TABLE IF EXISTS model_capabilities;
+              CREATE TABLE model_capabilities (
+                provider TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                status TEXT,
+                release_date TEXT,
+                metadata TEXT,
+                updated_at TEXT,
+                PRIMARY KEY (provider, model_id)
+              );
+            `);
+            const ins = omniDb.prepare(
+              'INSERT INTO model_capabilities (provider, model_id, status, release_date, metadata, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+            );
+            for (let i = 0; i < rowCount; i += 1) {
+              ins.run(
+                'omni-synth',
+                `synth-model-${i}`,
+                'active',
+                '2026-12-01',
+                JSON.stringify({ context: 128000, vision: false, index: i }),
+                '2026-12-08T08:00:00.000Z'
+              );
+            }
+          } finally {
+            omniDb.close();
+          }
+        };
+
+        seedHotLogTables(fx.nineDbPath, fx.omniDbPath, 6);
+        seedOmniModelCapabilities(fx.omniDbPath, 12);
+        refreshFixtureBaselineHashes(fx);
+
+        const plan = buildTwoRouterSingleRemovalPlan();
+        writePlanJson(fx.planFilePath, plan);
+        setTtyState(true, true);
+
+        const rawHashBeforeWrite = (() => {
+          const ro = openWalSafeReadOnlySqlite(fx.omniDbPath);
+          try {
+            const rows = ro
+              .prepare('SELECT * FROM "model_capabilities" ORDER BY model_id ASC')
+              .all() as Record<string, unknown>[];
+            return hashRows('model_capabilities', rows).hash;
+          } finally {
+            ro.close();
+          }
+        })();
+
+        // Quiet during the entire 2s PRE_WRITE_BACKGROUND_SAMPLE_MS window;
+        // mutates row content hash (keeping 12 -> 12 rows) strictly between write before/after fence snapshots.
+        await runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan.planHash,
+          apply: true,
+          stateDir: fx.stateDir,
+          promptLine: makePromptFeeder(['chay']).promptLine,
+          afterRouterWriteBeforeVerifyHook: (router, dbPath) => {
+            if (router === 'omniroute') {
+              const mutator = openBetterSqlite3(dbPath, {
+                allowLiveDbWrite: true,
+                busyTimeoutMs: 5000,
+              });
+              try {
+                mutator
+                  .prepare(
+                    `UPDATE model_capabilities
+                     SET status = 'refreshed',
+                         metadata = '{"context":200000,"vision":true}',
+                         updated_at = '2026-12-09T06:30:00.000Z'
+                     WHERE model_id IN ('synth-model-0', 'synth-model-1', 'synth-model-2')`
+                  )
+                  .run();
+              } finally {
+                mutator.close();
+              }
+            }
+          },
+        });
+
+        expect(process.exitCode ?? 0).toBe(0);
+        expect(countTableRows(fx.omniDbPath, 'model_capabilities')).toBe(12);
+
+        const rawHashAfterWrite = (() => {
+          const ro = openWalSafeReadOnlySqlite(fx.omniDbPath);
+          try {
+            const rows = ro
+              .prepare('SELECT * FROM "model_capabilities" ORDER BY model_id ASC')
+              .all() as Record<string, unknown>[];
+            return hashRows('model_capabilities', rows).hash;
+          } finally {
+            ro.close();
+          }
+        })();
+        expect(rawHashAfterWrite).not.toBe(rawHashBeforeWrite);
+
+        const recordedOmniSql: string[] = [];
+        const fpOmni = fingerprintDb(
+          fx.omniDbPath,
+          makeRecordingFenceOpener(recordedOmniSql),
+          HOT_TABLES
+        );
+        expect(
+          recordedOmniSql.some((s) => /SELECT\s+\*\s+FROM\s+"model_capabilities"/i.test(s))
+        ).toBe(false);
+        expect(
+          recordedOmniSql.some((s) => /SELECT\s+COUNT\(\*\).*"model_capabilities"/i.test(s))
+        ).toBe(true);
+        expect(fpOmni.tables.find((t) => t.table === 'model_capabilities')?.count).toBe(12);
+
+        const ro9 = openWalSafeReadOnlySqlite(fx.nineDbPath);
+        const roOmni = openWalSafeReadOnlySqlite(fx.omniDbPath);
+        try {
+          const post9 = ro9
+            .prepare('SELECT models FROM combos WHERE id = ?')
+            .get('9r-dev-id-001') as { models: string };
+          const postOmni = roOmni
+            .prepare('SELECT data FROM combos WHERE id = ?')
+            .get('or-dev-id-001') as { data: string };
+
+          expect(
+            computeComboContentHash({
+              router: '9router',
+              name: '9Router-Dev',
+              models: post9.models,
+            })
+          ).toBe(plan.combos[0]!.postComboSha256);
+          expect(
+            computeComboContentHash({
+              router: 'omniroute',
+              name: 'OmniRoute-Dev',
+              models: postOmni.data,
+            })
+          ).toBe(plan.combos[1]!.postComboSha256);
+        } finally {
+          ro9.close();
+          roOmni.close();
+        }
+
+        const history = readApplyHistory(fx.stateDir);
+        const applyReceipts = history.receipts.filter((r) => r.operation === 'apply-plan');
+        expect(applyReceipts).toHaveLength(2);
+        expect(applyReceipts.every((r) => r.success === true && r.rolledBack === false)).toBe(true);
+
+        // Wiping model_capabilities from > 0 (12) down to 0 rows mid-write MUST still fail and roll back both routers!
+        initNineRouterDb(fx.nineDbPath, [
+          {
+            id: '9r-dev-id-001',
+            name: '9Router-Dev',
+            modelsJson: JSON.stringify(
+              [
+                'groq/llama-3.3-70b',
+                'openrouter/free-alpha',
+                'openai/paid-gpt4',
+                'nvidia/nemotron-4-340b',
+                'groq/mixtral-8x7b',
+                'mistral/codestral-free',
+              ],
+              null,
+              2
+            ),
+          },
+        ]);
+        initOmniRouteDb(fx.omniDbPath, [
+          {
+            id: 'or-dev-id-001',
+            name: 'OmniRoute-Dev',
+            dataJson: JSON.stringify({
+              name: 'OmniRoute-Dev',
+              strategy: 'round-robin',
+              managed: false,
+              models: [
+                { model: 'groq/llama-3.3-70b', weight: 1 },
+                { model: 'openrouter/free-beta', weight: 1 },
+                { model: 'openai/paid-gpt4o', weight: 1 },
+                { model: 'nvidia/llama-3.1-nemotron-70b', weight: 1 },
+                { model: 'groq/gemma2-9b', weight: 1 },
+              ],
+            }),
+          },
+        ]);
+        seedHotLogTables(fx.nineDbPath, fx.omniDbPath, 6);
+        seedOmniModelCapabilities(fx.omniDbPath, 12);
+        refreshFixtureBaselineHashes(fx);
+        process.exitCode = 0;
+
+        await expect(
+          runApplyPlanCommand({
+            filePath: fx.planFilePath,
+            expectedPlanHash: plan.planHash,
+            apply: true,
+            stateDir: fx.stateDir,
+            promptLine: makePromptFeeder(['chay']).promptLine,
+            afterRouterWriteBeforeVerifyHook: (router, dbPath) => {
+              if (router === 'omniroute') {
+                const mutator = openBetterSqlite3(dbPath, {
+                  allowLiveDbWrite: true,
+                  busyTimeoutMs: 5000,
+                });
+                try {
+                  mutator.prepare('DELETE FROM model_capabilities').run();
+                } finally {
+                  mutator.close();
+                }
+              }
+            },
+          })
+        ).rejects.toThrow(/APPLY_PLAN_READ_BACK_FAILED.*router=omniroute/);
+
+        expect(countTableRows(fx.omniDbPath, 'model_capabilities')).toBe(0);
+        const ro9AfterWipe = openWalSafeReadOnlySqlite(fx.nineDbPath);
+        const roOmniAfterWipe = openWalSafeReadOnlySqlite(fx.omniDbPath);
+        try {
+          const post9Wipe = ro9AfterWipe
+            .prepare('SELECT models FROM combos WHERE id = ?')
+            .get('9r-dev-id-001') as { models: string };
+          const postOmniWipe = roOmniAfterWipe
+            .prepare('SELECT data FROM combos WHERE id = ?')
+            .get('or-dev-id-001') as { data: string };
+
+          expect(
+            computeComboContentHash({
+              router: '9router',
+              name: '9Router-Dev',
+              models: post9Wipe.models,
+            })
+          ).toBe(plan.combos[0]!.preComboSha256);
+          expect(
+            computeComboContentHash({
+              router: 'omniroute',
+              name: 'OmniRoute-Dev',
+              models: postOmniWipe.data,
+            })
+          ).toBe(plan.combos[1]!.preComboSha256);
+        } finally {
+          ro9AfterWipe.close();
+          roOmniAfterWipe.close();
+        }
+      },
+      25_000
+    );
+
+    it('T-FENCE-STATIC-HOT-NEVER-HOT-GUARD: enforces disjointness between NEVER_HOT_CONFIG_TABLES and KNOWN_HOT_TABLES and never classifies combos as hot', () => {
+      const neverHotLower = new Set([...NEVER_HOT_CONFIG_TABLES].map((t) => t.toLowerCase()));
+      const overlap = [...KNOWN_HOT_TABLES].filter((t) => neverHotLower.has(t.toLowerCase()));
+      expect(overlap).toEqual([]);
+      expect(HOT_TABLES).toBe(KNOWN_HOT_TABLES);
+
+      expect(KNOWN_HOT_TABLES.has('combos')).toBe(false);
+      expect([...KNOWN_HOT_TABLES].some((t) => t.toLowerCase() === 'combos')).toBe(false);
+      expect(NEVER_HOT_CONFIG_TABLES.has('combos')).toBe(true);
+      expect(isNeverHotConfigTable('combos')).toBe(true);
+      expect(isNeverHotConfigTable('COMBOS')).toBe(true);
+      expect(isNeverHotConfigTable('model_capabilities')).toBe(false);
+
+      const detected = detectDynamicNoisyTables(
+        [
+          { table: 'combos', count: 4, hash: 'h-combos-before' },
+          { table: 'COMBOS', count: 4, hash: 'h-combos-upper-before' },
+          { table: 'bg_telemetry_logs', count: 6, hash: 'h-bg-before' },
+        ],
+        [
+          { table: 'combos', count: 5, hash: 'h-combos-after' },
+          { table: 'COMBOS', count: 5, hash: 'h-combos-upper-after' },
+          { table: 'bg_telemetry_logs', count: 7, hash: 'h-bg-after' },
+        ]
+      );
+      expect(detected.has('combos')).toBe(false);
+      expect(detected.has('COMBOS')).toBe(false);
+      expect(detected.has('bg_telemetry_logs')).toBe(true);
+
+      const forcedCombosHotSet = new Set<string>(['combos', ...HOT_TABLES]);
+      const recordedSql: string[] = [];
+      const fp = fingerprintDb(
+        fx.nineDbPath,
+        makeRecordingFenceOpener(recordedSql),
+        forcedCombosHotSet
+      );
+      expect(recordedSql.some((s) => /SELECT\s+COUNT\(\*\).*"combos"/i.test(s))).toBe(false);
+      expect(recordedSql.some((s) => /SELECT\s+\*\s+FROM\s+"combos"/i.test(s))).toBe(true);
+
+      const ro9 = openWalSafeReadOnlySqlite(fx.nineDbPath);
+      try {
+        const comboRows = ro9.prepare('SELECT * FROM "combos"').all() as Record<string, unknown>[];
+        expect(fp.tables.find((t) => t.table === 'combos')).toEqual({
+          table: 'combos',
+          count: comboRows.length,
+          hash: hashRows('combos', comboRows).hash,
+        });
+      } finally {
+        ro9.close();
+      }
+
+      const unapprovedCombosDiff = diffFenceTables(
+        [{ table: 'combos', count: 4, hash: 'h-combos-1' }],
+        [{ table: 'combos', count: 4, hash: 'h-combos-2' }],
+        new Set<string>(),
+        forcedCombosHotSet
+      );
+      expect(unapprovedCombosDiff.verdict).toBe('REVIEW');
+      expect(unapprovedCombosDiff.unexpectedDiff).toBe(1);
+      expect(unapprovedCombosDiff.rows[0]?.expected).toBe(false);
     });
   });
 });

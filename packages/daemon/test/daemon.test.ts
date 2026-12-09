@@ -4,11 +4,14 @@ import { acquireLock, releaseLock, parseLockContent, isPidAlive } from '../src/s
 import { buildScheduleArtifacts } from '../../cli/src/commands/schedule.js';
 import { createScheduler, jitteredDelay, backoffDelay, readJobLog, setPaused, isPaused } from '../src/scheduler.js';
 import {
+  KNOWN_HOT_TABLES,
+  NEVER_HOT_CONFIG_TABLES,
   compareFingerprints,
   verdictAgainstBaseline,
   hashRows,
   canonicalRow,
   fingerprintDb,
+  isNeverHotConfigTable,
   runFence,
   type DbFingerprint,
   type Opener,
@@ -237,6 +240,49 @@ describe('W4 daemon/schedule/capability', () => {
       { table: 'combos', count: 1, hash: combosHash },
       { table: 'proxy_logs', count: 0, hash: emptyProxyHash },
     ]);
+  });
+
+  it('static hot/never-hot guard: NEVER_HOT_CONFIG_TABLES and KNOWN_HOT_TABLES are disjoint case-insensitively and combos is never treated as hot', () => {
+    const neverHotLower = new Set([...NEVER_HOT_CONFIG_TABLES].map((t) => t.toLowerCase()));
+    const overlap = [...KNOWN_HOT_TABLES].filter((t) => neverHotLower.has(t.toLowerCase()));
+    expect(overlap).toEqual([]);
+
+    expect(KNOWN_HOT_TABLES.has('combos')).toBe(false);
+    expect([...KNOWN_HOT_TABLES].some((t) => t.toLowerCase() === 'combos')).toBe(false);
+    expect(NEVER_HOT_CONFIG_TABLES.has('combos')).toBe(true);
+    expect(isNeverHotConfigTable('combos')).toBe(true);
+    expect(isNeverHotConfigTable('COMBOS')).toBe(true);
+
+    const combosRows = [{ id: 'c-guard-1', name: 'Primary', models: '["m1","m2"]' }];
+    const recordedSql: string[] = [];
+    const syntheticOpener: Opener = () => ({
+      prepare: (sql: string) => {
+        recordedSql.push(sql);
+        return {
+          all: () => {
+            if (/sqlite_master/i.test(sql)) {
+              return [{ name: 'combos' }];
+            }
+            return combosRows;
+          },
+          get: () => ({ n: combosRows.length }),
+        };
+      },
+      close: () => {},
+    });
+
+    const fpWithCombosInHotSet = fingerprintDb(
+      '/synthetic/9router.sqlite',
+      syntheticOpener,
+      new Set(['combos', ...KNOWN_HOT_TABLES])
+    );
+    expect(recordedSql.some((s) => /SELECT\s+COUNT\(\*\).*"combos"/i.test(s))).toBe(false);
+    expect(recordedSql.some((s) => /SELECT\s+\*\s+FROM\s+"combos"/i.test(s))).toBe(true);
+    expect(fpWithCombosInHotSet.tables.find((t) => t.table === 'combos')).toEqual({
+      table: 'combos',
+      count: 1,
+      hash: hashRows('combos', combosRows).hash,
+    });
   });
 
   it('HTTP: 401 missing token, 403 foreign Origin, OPTIONS no CORS, loopback only', async () => {
