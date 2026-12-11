@@ -22,6 +22,10 @@
 > or a single-use `planHash`-bound `ApprovalToken`, enforcing `backup -> atomic write -> read-back -> auto-rollback`
 > plus an instant `freeze` kill-switch.
 
+> **Beta — v1.2.0 pre-release.** `apply-plan` is new and has not yet been applied to real routers; there is no post-apply observation yet. Install by cloning from Git; there is no npm package. Back up your router config before any write. The tool does not verify prices: confirm that a model is free yourself before using it.
+
+> **Beta — bản pre-release v1.2.0.** `apply-plan` là tính năng mới, chưa được áp trên router thật và chưa có quan sát sau khi áp. Cài bằng cách clone từ Git; chưa có gói npm. Hãy sao lưu cấu hình router trước khi ghi. Công cụ không xác minh giá: bạn tự xác nhận mô hình miễn phí trước khi dùng.
+
 ---
 
 <a id="english"></a>
