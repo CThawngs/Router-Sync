@@ -909,6 +909,11 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date(fixedNow));
       try {
+        const captured: Array<Parameters<typeof runApplyPlanCommand>[0]> = [];
+        const wrapped = vi.fn(runApplyPlanCommand).mockImplementation((opts) => {
+          captured.push(opts);
+          return runApplyPlanCommand(opts);
+        });
         // -------------------------------------------------------------------
         // Subcase T2d-1: Router 1 commits -> Router 2 throws inside BEGIN IMMEDIATE
         // -------------------------------------------------------------------
@@ -916,7 +921,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         const fence9BeforeT2d1 = tableFenceDetail('9router');
 
         await expect(
-          runApplyPlanCommand({
+          wrapped({
             filePath: fx.planFilePath,
             expectedPlanHash: plan.planHash,
             apply: true,
@@ -995,7 +1000,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         const fenceOmniBeforeT2d2 = tableFenceDetail('omniroute');
 
         await expect(
-          runApplyPlanCommand({
+          wrapped({
             filePath: fx.planFilePath,
             expectedPlanHash: plan.planHash,
             apply: true,
@@ -1079,6 +1084,9 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         expect(fs.existsSync(path.join(fx.syncStateDir, 'last-sync.json'))).toBe(false);
         expect(fs.existsSync(path.join(fx.syncStateDir, 'sync-last.json'))).toBe(false);
         expect(fs.existsSync(path.join(fx.syncStateDir, 'last-applied.json'))).toBe(false);
+        // RED assertion: T2d-1/T2d-2 must pass backgroundSampleMs: 0 so the 2s pre-write
+        // wait does not block rollback. Fails until the fix commit lands.
+        expect(captured.some((o) => o.backgroundSampleMs === 0)).toBe(true);
       } finally {
         vi.useRealTimers();
       }
