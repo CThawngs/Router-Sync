@@ -909,6 +909,11 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date(fixedNow));
       try {
+        const captured: Array<Parameters<typeof runApplyPlanCommand>[0]> = [];
+        const wrapped = vi.fn(runApplyPlanCommand).mockImplementation((opts) => {
+          captured.push(opts);
+          return runApplyPlanCommand(opts);
+        });
         // -------------------------------------------------------------------
         // Subcase T2d-1: Router 1 commits -> Router 2 throws inside BEGIN IMMEDIATE
         // -------------------------------------------------------------------
@@ -916,7 +921,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         const fence9BeforeT2d1 = tableFenceDetail('9router');
 
         await expect(
-          runApplyPlanCommand({
+          wrapped({
             filePath: fx.planFilePath,
             expectedPlanHash: plan.planHash,
             apply: true,
@@ -995,11 +1000,12 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         const fenceOmniBeforeT2d2 = tableFenceDetail('omniroute');
 
         await expect(
-          runApplyPlanCommand({
+          wrapped({
             filePath: fx.planFilePath,
             expectedPlanHash: plan.planHash,
             apply: true,
             stateDir: fx.stateDir,
+            backgroundSampleMs: 0,
             promptLine: makePromptFeeder(['chay']).promptLine,
             afterRouterWriteBeforeVerifyHook: (router, dbPath) => {
               if (router === 'omniroute') {
@@ -1079,10 +1085,164 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         expect(fs.existsSync(path.join(fx.syncStateDir, 'last-sync.json'))).toBe(false);
         expect(fs.existsSync(path.join(fx.syncStateDir, 'sync-last.json'))).toBe(false);
         expect(fs.existsSync(path.join(fx.syncStateDir, 'last-applied.json'))).toBe(false);
+        // RED assertion: T2d-1/T2d-2 must pass backgroundSampleMs: 0 so the 2s pre-write
+        // wait does not block rollback. Fails until the fix commit lands.
+        expect(captured.some((o) => o.backgroundSampleMs === 0)).toBe(true);
       } finally {
         vi.useRealTimers();
       }
     });
+
+    it('T-SAMPLE-WINDOW-INJECTABLE: backgroundSampleMs: 0 does not wait the 2s pre-write sample window', async () => {
+      const fixedNow = '2026-12-06T19:00:00.000Z';
+      const nineSteps = ['groq/llama-3.3-70b', 'openrouter/free-alpha', 'openai/paid-gpt4', 'nvidia/nemotron-3-ultra', 'groq/mixtral-8x7b', 'mistral/codestral-free'];
+      const omniWeightedModels = [
+        { model: 'groq/llama-3.3-70b', weight: 1 },
+        { model: 'openrouter/free-beta', weight: 0.9 },
+        { model: 'openai/paid-gpt4o', weight: 1 },
+        { model: 'nvidia/nemotron-3-super', weight: 1 },
+        { model: 'groq/gemma2-9b', weight: 0.75 },
+      ];
+      const preApplyRawModels = JSON.stringify(nineSteps, null, 2);
+      const preApplyRawData = JSON.stringify({ name: 'OmniRoute-Dev', strategy: 'round-robin', managed: false, models: omniWeightedModels }, null, 2);
+
+      const plan = finalizeStaticPlan([
+        buildPlanCombo({ router: '9router', comboId: '9r-sample', comboName: '9Router-Dev', stepsBefore: nineSteps, removals: [{ indexBefore: 2, modelId: 'openai/paid-gpt4', reason: 'PAID' }] }),
+        buildPlanCombo({ router: 'omniroute', comboId: 'or-sample', comboName: 'OmniRoute-Dev', stepsBefore: omniWeightedModels.map((m) => m.model), removals: [{ indexBefore: 2, modelId: 'openai/paid-gpt4o', reason: 'PAID' }] }),
+      ]);
+      writePlanJson(fx.planFilePath, plan);
+
+      fs.mkdirSync(fx.stateDir, { recursive: true });
+      initNineRouterDb(fx.nineDbPath, [{ id: '9r-sample', name: '9Router-Dev', modelsJson: preApplyRawModels, createdAt: fixedNow, updatedAt: fixedNow }]);
+      initOmniRouteDb(fx.omniDbPath, [{ id: 'or-sample', name: 'OmniRoute-Dev', dataJson: preApplyRawData, createdAt: fixedNow, updatedAt: fixedNow }]);
+
+      const start = Date.now();
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      await expect(
+        runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan.planHash,
+          apply: true,
+          stateDir: fx.stateDir,
+          backgroundSampleMs: 0,
+          promptLine: makePromptFeeder(['chay']).promptLine,
+          beforeRouterWriteHook: (router, dbPath) => {
+            if (router === 'omniroute') {
+              const mutator = openRawBetterSqliteWrite(dbPath);
+              try {
+                const driftedModels = omniWeightedModels.map((m, idx) => idx === 0 ? { model: 'groq/drifted-after-router1-commit', weight: m.weight } : m);
+                mutator.prepare('UPDATE combos SET data = ? WHERE id = ?').run(JSON.stringify({ name: 'OmniRoute-Dev', strategy: 'round-robin', managed: false, models: driftedModels }), 'or-sample');
+              } finally {
+                mutator.close();
+              }
+            }
+          },
+        })
+      ).rejects.toThrow(/COMBO_CONTENT_DRIFT_TOCTOU/);
+      expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.anything(), 2000);
+      setTimeoutSpy.mockRestore();
+    });
+
+    it('T-SAMPLE-WINDOW-DEFAULT: default backgroundSampleMs still waits ~2000ms', async () => {
+      const fixedNow = '2026-12-06T19:00:00.000Z';
+      const nineSteps = ['groq/llama-3.3-70b', 'openrouter/free-alpha', 'openai/paid-gpt4', 'nvidia/nemotron-3-ultra', 'groq/mixtral-8x7b', 'mistral/codestral-free'];
+      const omniWeightedModels = [
+        { model: 'groq/llama-3.3-70b', weight: 1 },
+        { model: 'openrouter/free-beta', weight: 0.9 },
+        { model: 'openai/paid-gpt4o', weight: 1 },
+        { model: 'nvidia/nemotron-3-super', weight: 1 },
+        { model: 'groq/gemma2-9b', weight: 0.75 },
+      ];
+      const preApplyRawModels = JSON.stringify(nineSteps, null, 2);
+      const preApplyRawData = JSON.stringify({ name: 'OmniRoute-Dev', strategy: 'round-robin', managed: false, models: omniWeightedModels }, null, 2);
+
+      const plan = finalizeStaticPlan([
+        buildPlanCombo({ router: '9router', comboId: '9r-default', comboName: '9Router-Dev', stepsBefore: nineSteps, removals: [{ indexBefore: 2, modelId: 'openai/paid-gpt4', reason: 'PAID' }] }),
+        buildPlanCombo({ router: 'omniroute', comboId: 'or-default', comboName: 'OmniRoute-Dev', stepsBefore: omniWeightedModels.map((m) => m.model), removals: [{ indexBefore: 2, modelId: 'openai/paid-gpt4o', reason: 'PAID' }] }),
+      ]);
+      writePlanJson(fx.planFilePath, plan);
+
+      fs.mkdirSync(fx.stateDir, { recursive: true });
+      initNineRouterDb(fx.nineDbPath, [{ id: '9r-default', name: '9Router-Dev', modelsJson: preApplyRawModels, createdAt: fixedNow, updatedAt: fixedNow }]);
+      initOmniRouteDb(fx.omniDbPath, [{ id: 'or-default', name: 'OmniRoute-Dev', dataJson: preApplyRawData, createdAt: fixedNow, updatedAt: fixedNow }]);
+
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      await expect(
+        runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan.planHash,
+          apply: true,
+          stateDir: fx.stateDir,
+          promptLine: makePromptFeeder(['chay']).promptLine,
+          beforeRouterWriteHook: (router, dbPath) => {
+            if (router === 'omniroute') {
+              const mutator = openRawBetterSqliteWrite(dbPath);
+              try {
+                const driftedModels = omniWeightedModels.map((m, idx) => idx === 0 ? { model: 'groq/drifted-after-router1-commit', weight: m.weight } : m);
+                mutator.prepare('UPDATE combos SET data = ? WHERE id = ?').run(JSON.stringify({ name: 'OmniRoute-Dev', strategy: 'round-robin', managed: false, models: driftedModels }), 'or-default');
+              } finally {
+                mutator.close();
+              }
+            }
+          },
+        })
+      ).rejects.toThrow(/COMBO_CONTENT_DRIFT_TOCTOU/);
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2000);
+      setTimeoutSpy.mockRestore();
+    });
+
+    // T-SAMPLE-WINDOW-LARGE: waits the configured window then read-back detects post-write corruption.
+    // Note: this only asserts read-back catches a post-write change. Dynamic-noisy-table detection during
+    // the pre-write sample window is covered by T2d, which now asserts backgroundSampleMs: 0 is passed and
+    // no 2s wait blocks rollback.
+    it('T-SAMPLE-WINDOW-LARGE: waits the configured window then read-back detects post-write corruption', async () => {
+      const fixedNow = '2026-12-06T19:00:00.000Z';
+      const nineSteps = ['groq/llama-3.3-70b', 'openrouter/free-alpha', 'openai/paid-gpt4', 'nvidia/nemotron-3-ultra', 'groq/mixtral-8x7b', 'mistral/codestral-free'];
+      const omniWeightedModels = [
+        { model: 'groq/llama-3.3-70b', weight: 1 },
+        { model: 'openrouter/free-beta', weight: 0.9 },
+        { model: 'openai/paid-gpt4o', weight: 1 },
+        { model: 'nvidia/nemotron-3-super', weight: 1 },
+        { model: 'groq/gemma2-9b', weight: 0.75 },
+      ];
+      const preApplyRawModels = JSON.stringify(nineSteps, null, 2);
+      const preApplyRawData = JSON.stringify({ name: 'OmniRoute-Dev', strategy: 'round-robin', managed: false, models: omniWeightedModels }, null, 2);
+
+      const plan = finalizeStaticPlan([
+        buildPlanCombo({ router: '9router', comboId: '9r-large', comboName: '9Router-Dev', stepsBefore: nineSteps, removals: [{ indexBefore: 2, modelId: 'openai/paid-gpt4', reason: 'PAID' }] }),
+        buildPlanCombo({ router: 'omniroute', comboId: 'or-large', comboName: 'OmniRoute-Dev', stepsBefore: omniWeightedModels.map((m) => m.model), removals: [{ indexBefore: 2, modelId: 'openai/paid-gpt4o', reason: 'PAID' }] }),
+      ]);
+      writePlanJson(fx.planFilePath, plan);
+
+      fs.mkdirSync(fx.stateDir, { recursive: true });
+      initNineRouterDb(fx.nineDbPath, [{ id: '9r-large', name: '9Router-Dev', modelsJson: preApplyRawModels, createdAt: fixedNow, updatedAt: fixedNow }]);
+      initOmniRouteDb(fx.omniDbPath, [{ id: 'or-large', name: 'OmniRoute-Dev', dataJson: preApplyRawData, createdAt: fixedNow, updatedAt: fixedNow }]);
+
+      await expect(
+        runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan.planHash,
+          apply: true,
+          stateDir: fx.stateDir,
+          backgroundSampleMs: 2000,
+          promptLine: makePromptFeeder(['chay']).promptLine,
+          afterRouterWriteBeforeVerifyHook: (router, dbPath) => {
+            if (router === 'omniroute') {
+              const corruptor = openRawBetterSqliteWrite(dbPath);
+              try {
+                const row = corruptor.prepare('SELECT data FROM combos WHERE id = ?').get('or-large') as { data: string };
+                const parsed = JSON.parse(row.data) as { name: string; strategy: string; managed: boolean; models: Array<{ model: string; weight: number }> };
+                parsed.models[0] = { model: 'groq/corrupted-same-len', weight: parsed.models[0]!.weight };
+                corruptor.prepare('UPDATE combos SET data = ? WHERE id = ?').run(JSON.stringify(parsed), 'or-large');
+              } finally {
+                corruptor.close();
+              }
+            }
+          },
+        })
+      ).rejects.toThrow(/APPLY_PLAN_READ_BACK_FAILED/);
+    });
+
   });
 
   // ---------------------------------------------------------------------------
