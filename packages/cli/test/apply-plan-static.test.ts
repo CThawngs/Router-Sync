@@ -1117,6 +1117,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       initOmniRouteDb(fx.omniDbPath, [{ id: 'or-sample', name: 'OmniRoute-Dev', dataJson: preApplyRawData, createdAt: fixedNow, updatedAt: fixedNow }]);
 
       const start = Date.now();
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
       await expect(
         runApplyPlanCommand({
           filePath: fx.planFilePath,
@@ -1138,8 +1139,8 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
           },
         })
       ).rejects.toThrow(/COMBO_CONTENT_DRIFT_TOCTOU/);
-      const elapsed = Date.now() - start;
-      expect(elapsed).toBeLessThan(1000);
+      expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.anything(), 2000);
+      setTimeoutSpy.mockRestore();
     });
 
     it('T-SAMPLE-WINDOW-DEFAULT: default backgroundSampleMs still waits ~2000ms', async () => {
@@ -1165,14 +1166,13 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       initNineRouterDb(fx.nineDbPath, [{ id: '9r-default', name: '9Router-Dev', modelsJson: preApplyRawModels, createdAt: fixedNow, updatedAt: fixedNow }]);
       initOmniRouteDb(fx.omniDbPath, [{ id: 'or-default', name: 'OmniRoute-Dev', dataJson: preApplyRawData, createdAt: fixedNow, updatedAt: fixedNow }]);
 
-      const start = Date.now();
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
       await expect(
         runApplyPlanCommand({
           filePath: fx.planFilePath,
           expectedPlanHash: plan.planHash,
           apply: true,
           stateDir: fx.stateDir,
-          backgroundSampleMs: 0,
           promptLine: makePromptFeeder(['chay']).promptLine,
           beforeRouterWriteHook: (router, dbPath) => {
             if (router === 'omniroute') {
@@ -1187,11 +1187,15 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
           },
         })
       ).rejects.toThrow(/COMBO_CONTENT_DRIFT_TOCTOU/);
-      const elapsed = Date.now() - start;
-      expect(elapsed).toBeGreaterThanOrEqual(1500);
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2000);
+      setTimeoutSpy.mockRestore();
     });
 
-    it('T-SAMPLE-WINDOW-LARGE: large backgroundSampleMs still detects dynamic noisy tables via read-back', async () => {
+    // T-SAMPLE-WINDOW-LARGE: waits the configured window then read-back detects post-write corruption.
+    // Note: this only asserts read-back catches a post-write change. Dynamic-noisy-table detection during
+    // the pre-write sample window is covered by T2d, which now asserts backgroundSampleMs: 0 is passed and
+    // no 2s wait blocks rollback.
+    it('T-SAMPLE-WINDOW-LARGE: waits the configured window then read-back detects post-write corruption', async () => {
       const fixedNow = '2026-12-06T19:00:00.000Z';
       const nineSteps = ['groq/llama-3.3-70b', 'openrouter/free-alpha', 'openai/paid-gpt4', 'nvidia/nemotron-3-ultra', 'groq/mixtral-8x7b', 'mistral/codestral-free'];
       const omniWeightedModels = [
