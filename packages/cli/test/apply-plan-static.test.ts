@@ -1005,6 +1005,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
             expectedPlanHash: plan.planHash,
             apply: true,
             stateDir: fx.stateDir,
+            backgroundSampleMs: 0,
             promptLine: makePromptFeeder(['chay']).promptLine,
             afterRouterWriteBeforeVerifyHook: (router, dbPath) => {
               if (router === 'omniroute') {
@@ -1171,6 +1172,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
           expectedPlanHash: plan.planHash,
           apply: true,
           stateDir: fx.stateDir,
+          backgroundSampleMs: 0,
           promptLine: makePromptFeeder(['chay']).promptLine,
           beforeRouterWriteHook: (router, dbPath) => {
             if (router === 'omniroute') {
