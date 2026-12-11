@@ -2,7 +2,7 @@
 
 - **Version:** `1.2.0` (`8` publishable `@routersync/*` packages + `2` private workspace packages)
 - **Baseline:** Builds directly upon the `v1.1.0` (`3ad5b023`) zero-token 72-hour soak baseline (`2026-12-06 15:57:57 UTC+7 -> 2026-12-09 16:00:00 UTC+7`) and static-plan pruning feature branch `PR-A` (`#117`, `c4cc476c`).
-- **Cutover Gate:** Remains an unmerged Draft PR until after the `v1.1.0` 72-hour soak review gate (`2026-12-09 16:00:00 UTC+7`). Upon cutover, `v1.2.0` is initially published as a GitHub `pre-release` prior to executing the project owner's interactive `R5` static removal plan and subsequent 24-hour post-apply observation window.
+- **Cutover Gate:** v1.2.0 là bản beta đã phát hành dạng pre-release, `apply-plan` chưa kiểm chứng trên router thật.
 
 ---
 
