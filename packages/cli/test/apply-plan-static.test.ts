@@ -1192,9 +1192,10 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
     });
 
     // T-SAMPLE-WINDOW-LARGE: waits the configured window then read-back detects post-write corruption.
-    // Note: this only asserts read-back catches a post-write change. Dynamic-noisy-table detection during
-    // the pre-write sample window is covered by T2d, which now asserts backgroundSampleMs: 0 is passed and
-    // no 2s wait blocks rollback.
+    // Note: this only asserts read-back catches a post-write change. Dynamic-noisy-table detection is
+    // covered directly by unit tests for `detectDynamicNoisyTables` inside `T-LOWCTX-3` and
+    // `T-FENCE-STATIC-HOT-NEVER-HOT-GUARD` in this file — not by T2d. T2d is a rollback test and, with
+    // `backgroundSampleMs: 0`, it does not wait at all.
     it('T-SAMPLE-WINDOW-LARGE: waits the configured window then read-back detects post-write corruption', async () => {
       const fixedNow = '2026-12-06T19:00:00.000Z';
       const nineSteps = ['groq/llama-3.3-70b', 'openrouter/free-alpha', 'openai/paid-gpt4', 'nvidia/nemotron-3-ultra', 'groq/mixtral-8x7b', 'mistral/codestral-free'];
@@ -1241,6 +1242,57 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
           },
         })
       ).rejects.toThrow(/APPLY_PLAN_READ_BACK_FAILED/);
+    });
+
+    it('T-SAMPLE-WINDOW-CUSTOM: backgroundSampleMs: 123 waits exactly the injected value, not skipped nor forced to 2s (kills M3)', async () => {
+      const fixedNow = '2026-12-06T19:00:00.000Z';
+      const nineSteps = ['groq/llama-3.3-70b', 'openrouter/free-alpha', 'openai/paid-gpt4', 'nvidia/nemotron-3-ultra', 'groq/mixtral-8x7b', 'mistral/codestral-free'];
+      const omniWeightedModels = [
+        { model: 'groq/llama-3.3-70b', weight: 1 },
+        { model: 'openrouter/free-beta', weight: 0.9 },
+        { model: 'openai/paid-gpt4o', weight: 1 },
+        { model: 'nvidia/nemotron-3-super', weight: 1 },
+        { model: 'groq/gemma2-9b', weight: 0.75 },
+      ];
+      const preApplyRawModels = JSON.stringify(nineSteps, null, 2);
+      const preApplyRawData = JSON.stringify({ name: 'OmniRoute-Dev', strategy: 'round-robin', managed: false, models: omniWeightedModels }, null, 2);
+
+      const plan = finalizeStaticPlan([
+        buildPlanCombo({ router: '9router', comboId: '9r-custom', comboName: '9Router-Dev', stepsBefore: nineSteps, removals: [{ indexBefore: 2, modelId: 'openai/paid-gpt4', reason: 'PAID' }] }),
+        buildPlanCombo({ router: 'omniroute', comboId: 'or-custom', comboName: 'OmniRoute-Dev', stepsBefore: omniWeightedModels.map((m) => m.model), removals: [{ indexBefore: 2, modelId: 'openai/paid-gpt4o', reason: 'PAID' }] }),
+      ]);
+      writePlanJson(fx.planFilePath, plan);
+
+      fs.mkdirSync(fx.stateDir, { recursive: true });
+      initNineRouterDb(fx.nineDbPath, [{ id: '9r-custom', name: '9Router-Dev', modelsJson: preApplyRawModels, createdAt: fixedNow, updatedAt: fixedNow }]);
+      initOmniRouteDb(fx.omniDbPath, [{ id: 'or-custom', name: 'OmniRoute-Dev', dataJson: preApplyRawData, createdAt: fixedNow, updatedAt: fixedNow }]);
+
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      await expect(
+        runApplyPlanCommand({
+          filePath: fx.planFilePath,
+          expectedPlanHash: plan.planHash,
+          apply: true,
+          stateDir: fx.stateDir,
+          backgroundSampleMs: 123,
+          promptLine: makePromptFeeder(['chay']).promptLine,
+          afterRouterWriteBeforeVerifyHook: (router, dbPath) => {
+            if (router === 'omniroute') {
+              const corruptor = openRawBetterSqliteWrite(dbPath);
+              try {
+                const row = corruptor.prepare('SELECT data FROM combos WHERE id = ?').get('or-custom') as { data: string };
+                const parsed = JSON.parse(row.data) as { name: string; strategy: string; managed: boolean; models: Array<{ model: string; weight: number }> };
+                parsed.models[0] = { model: 'groq/corrupted-same-len', weight: parsed.models[0]!.weight };
+                corruptor.prepare('UPDATE combos SET data = ? WHERE id = ?').run(JSON.stringify(parsed), 'or-custom');
+              } finally {
+                corruptor.close();
+              }
+            }
+          },
+        })
+      ).rejects.toThrow(/APPLY_PLAN_READ_BACK_FAILED/);
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 123);
+      setTimeoutSpy.mockRestore();
     });
 
   });
