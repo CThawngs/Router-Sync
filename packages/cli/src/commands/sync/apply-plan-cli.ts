@@ -75,6 +75,7 @@ export interface ApplyPlanCommandOptions {
   afterRouterWriteBeforeVerifyHook?:
     | ((router: '9router' | 'omniroute', dbPath: string) => void)
     | undefined;
+  backgroundSampleMs?: number | undefined;
 }
 
 const PRE_WRITE_BACKGROUND_SAMPLE_MS = 2000;
@@ -273,7 +274,7 @@ export async function runApplyPlanCommand(options: ApplyPlanCommandOptions): Pro
       bgSnapBeforeByRouter.set(router, tableFenceDetail(router, HOT_TABLES));
     }
     if (routersToWrite.length > 0) {
-      await waitBackgroundSampleWindow(PRE_WRITE_BACKGROUND_SAMPLE_MS);
+      await waitBackgroundSampleWindow(options.backgroundSampleMs ?? PRE_WRITE_BACKGROUND_SAMPLE_MS);
     }
     const dynamicNoisyByRouter = new Map<RouterName, Set<string>>();
     for (const router of routersToWrite) {
