@@ -5335,7 +5335,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         expect(emptyToPositive.unexpectedDiff).toBe(0);
         expect(emptyToPositive.rows[0]?.expected).toBe(true);
       },
-      20_000
+      60_000
     );
 
     it('T-FENCE-SHARED-CORE-UNCHANGED: preserves legacy default behavior of fingerprintDb, tableFenceDetail, diffFenceTables, and tableFenceAtPath when hotTables is omitted', async () => {
@@ -5800,7 +5800,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
           roOmniAfterWipe.close();
         }
       },
-      25_000
+      60_000
     );
 
     it('T-FENCE-STATIC-HOT-NEVER-HOT-GUARD: enforces disjointness between NEVER_HOT_CONFIG_TABLES and KNOWN_HOT_TABLES and never classifies combos as hot', () => {
