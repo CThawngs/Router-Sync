@@ -279,8 +279,8 @@ export type MaintainAddTier = 'ADD' | 'NEEDS_ENABLE' | 'NEEDS_CONFIGURE';
  *
  * With a router state the decision uses the router's own evidence:
  *  - the model is listed as disabled -> NEEDS_ENABLE;
- *  - the router reports an inconsistent state for that model -> NEEDS_CONFIGURE
- *    (UNKNOWN: the caller has to fail closed).
+ *  - the router reports UNKNOWN or an inconsistent state for that model ->
+ *    NEEDS_CONFIGURE (the caller has to fail closed).
  */
 export function classifyMaintainAdd(
   modelId: string,
@@ -304,7 +304,7 @@ export function classifyMaintainAdd(
 
   if (routerState) {
     const classification = routerState.classify(provider, rawModel);
-    if (classification.inconsistent) {
+    if (classification.tier === 'UNKNOWN' || classification.inconsistent) {
       return 'NEEDS_CONFIGURE';
     }
   }
