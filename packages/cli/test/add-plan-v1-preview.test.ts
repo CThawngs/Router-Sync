@@ -1067,6 +1067,79 @@ describe('add-plan v1: CLI boundary', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('uses one live SQLite snapshot for the complete CLI preview', async () => {
+    const plan = makePlan();
+    const { dbPath, planPath, configPath } = createCliFixture(plan);
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
+
+    let mutationInjected = false;
+    const mutatingFetch = (async () => {
+      if (!mutationInjected) {
+        mutationInjected = true;
+        const writer = new Database(dbPath);
+        writer
+          .prepare("UPDATE _meta SET value = '0.6.99' WHERE key = 'appVersion'")
+          .run();
+        writer
+          .prepare(
+            "INSERT INTO kv (scope, key, value) VALUES ('customModels', ?, ?)"
+          )
+          .run(
+            'openrouter|meta/new-free-model|llm',
+            JSON.stringify({
+              id: 'meta/new-free-model',
+              name: 'meta/new-free-model',
+              providerAlias: 'openrouter',
+              type: 'llm',
+            })
+          );
+        writer.close();
+      }
+
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const program = createCliProgram({ fetchFn: mutatingFetch });
+    program.exitOverride();
+    program.configureOutput({
+      writeOut: () => undefined,
+      writeErr: () => undefined,
+    });
+
+    await program.parseAsync([
+      'node',
+      'routersync',
+      'add-plan',
+      '--file',
+      planPath,
+      '--expected-plan-hash',
+      plan.planHash,
+      '--config',
+      configPath,
+      '--json',
+    ]);
+
+    const payload = JSON.parse(logs.join('\n')) as {
+      status: string;
+      blockers: Array<{ code: string }>;
+      providerActivations: Array<{ blockers: Array<{ code: string }> }>;
+    };
+    expect(mutationInjected).toBe(true);
+    expect(payload.status).toBe('ready');
+    expect(payload.blockers.map((blocker) => blocker.code)).not.toContain(
+      'runtime-version-unverified'
+    );
+    expect(
+      payload.providerActivations[0]?.blockers.map((blocker) => blocker.code)
+    ).not.toContain('model-already-custom');
+  });
+
   it('fails closed when the runtime Available catalog cannot be verified', async () => {
     const plan = makePlan();
     const { planPath, configPath } = createCliFixture(plan);

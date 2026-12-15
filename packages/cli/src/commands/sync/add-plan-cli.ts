@@ -21,9 +21,7 @@ import {
   resolveRouterDbPath,
 } from '../../config/loader.js';
 import {
-  openAddPlanReadOnlyDb,
-  previewAddPlanAgainstLiveDb,
-  readAddPlanLiveStateInSnapshot,
+  previewAddPlanAgainstLiveDbWithRuntimeCatalog,
   validateAndVerifyAddPlan,
   type AddPlanAvailableModels,
   type AddPlanPreview,
@@ -66,18 +64,6 @@ function resolveNineRouterDbPath(configPath?: string): string {
   }
 
   return locateRouterDb('9router');
-}
-
-function readLiveRuntimeVersion(dbPath: string): string | undefined {
-  let db: ReturnType<typeof openAddPlanReadOnlyDb> | undefined;
-  try {
-    db = openAddPlanReadOnlyDb(dbPath);
-    return readAddPlanLiveStateInSnapshot(db).state.appVersion;
-  } catch {
-    return undefined;
-  } finally {
-    db?.close();
-  }
 }
 
 function mergeAvailableModels(
@@ -149,15 +135,14 @@ export async function runAddPlanCommand(
   const rawPlan = fs.readFileSync(resolvedPlanPath, 'utf8');
   const plan = validateAndVerifyAddPlan(rawPlan, options.expectedPlanHash);
   const dbPath = resolveNineRouterDbPath(options.configPath);
-  const runtimeVersion = readLiveRuntimeVersion(dbPath);
-  const availableModels = await buildAvailableModelSet(
-    runtimeVersion,
-    plan.providerActivations,
-    options.fetchFn ?? globalThis.fetch
-  );
-  const preview = previewAddPlanAgainstLiveDb(plan, {
+  const preview = await previewAddPlanAgainstLiveDbWithRuntimeCatalog(plan, {
     dbPath,
-    availableModels,
+    buildAvailableModels: (runtimeVersion) =>
+      buildAvailableModelSet(
+        runtimeVersion,
+        plan.providerActivations,
+        options.fetchFn ?? globalThis.fetch
+      ),
   });
 
   if (options.json) {

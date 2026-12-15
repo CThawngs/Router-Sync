@@ -165,6 +165,13 @@ export interface AddPlanPreviewOptions {
   availableModels?: AddPlanAvailableModels | undefined;
 }
 
+export interface AddPlanRuntimeCatalogPreviewOptions {
+  dbPath: string;
+  buildAvailableModels: (
+    runtimeVersion: string | undefined
+  ) => Promise<AddPlanAvailableModels>;
+}
+
 const AddPlanSourceSchema = z
   .object({
     url: z.string().trim().url().max(2000),
@@ -844,81 +851,120 @@ export function openAddPlanReadOnlyDb(dbPath: string): SqliteDriver {
   return openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 5000 });
 }
 
+function previewAddPlanAgainstLiveRead(
+  plan: ValidatedAddPlan,
+  liveRead: { state: LiveRouterState; blockers: AddPlanBlocker[] },
+  availableModels: AddPlanAvailableModels | undefined
+): AddPlanPreview {
+  const globalBlockers = [...liveRead.blockers];
+
+  if (
+    !liveRead.state.appVersion ||
+    !ADD_PLAN_PREVIEW_VERIFIED_NINE_ROUTER_VERSIONS.includes(
+      liveRead.state.appVersion as (typeof ADD_PLAN_PREVIEW_VERIFIED_NINE_ROUTER_VERSIONS)[number]
+    )
+  ) {
+    globalBlockers.push(
+      blocker(
+        'runtime-version-unverified',
+        'The live 9Router runtime version is not in the verified preview-only add-plan version table.'
+      )
+    );
+  }
+
+  const providerActivations = previewProviderActivations(
+    plan,
+    liveRead.state,
+    availableModels
+  );
+  const comboInsertions = previewComboInsertions(plan, liveRead.state);
+  const itemBlocked =
+    providerActivations.some((entry) => entry.blockers.length > 0) ||
+    comboInsertions.some((entry) => entry.blockers.length > 0);
+
+  return {
+    status: globalBlockers.length > 0 || itemBlocked ? 'rejected' : 'ready',
+    planHash: plan.planHash,
+    blockers: globalBlockers,
+    providerActivations,
+    comboInsertions,
+    writes: 0,
+    backups: 0,
+  };
+}
+
+function createUnreadableAddPlanPreview(plan: ValidatedAddPlan): AddPlanPreview {
+  return {
+    status: 'rejected',
+    planHash: plan.planHash,
+    blockers: [
+      blocker('live-db-unreadable', 'The live 9Router database could not be read.')
+    ],
+    providerActivations: plan.providerActivations.map((activation) => ({
+      provider: activation.provider,
+      model: activation.model,
+      type: activation.type,
+      customModelKey: `${activation.provider}|${activation.model}|${activation.type}`,
+      state: 'blocked',
+      blockers: [],
+    })),
+    comboInsertions: plan.comboInsertions.map((insertion) => ({
+      combo: insertion.combo,
+      model: insertion.model,
+      position: insertion.position,
+      reason: sanitizeUntrustedString(insertion.reason, 1000),
+      state: 'blocked',
+      resultingModels: [],
+      blockers: [],
+    })),
+    writes: 0,
+    backups: 0,
+  };
+}
+
 export function previewAddPlanAgainstLiveDb(
   plan: ValidatedAddPlan,
   options: AddPlanPreviewOptions
 ): AddPlanPreview {
-  const availableModels = options.availableModels;
-  const globalBlockers: AddPlanBlocker[] = [];
   let db: SqliteDriver | undefined;
 
   try {
     db = openAddPlanReadOnlyDb(options.dbPath);
     const liveRead = readAddPlanLiveStateInSnapshot(db);
-    globalBlockers.push(...liveRead.blockers);
-
-    if (
-      !liveRead.state.appVersion ||
-      !ADD_PLAN_PREVIEW_VERIFIED_NINE_ROUTER_VERSIONS.includes(
-        liveRead.state.appVersion as (typeof ADD_PLAN_PREVIEW_VERIFIED_NINE_ROUTER_VERSIONS)[number]
-      )
-    ) {
-      globalBlockers.push(
-        blocker(
-          'runtime-version-unverified',
-          'The live 9Router runtime version is not in the verified preview-only add-plan version table.'
-        )
-      );
-    }
-
-    const providerActivations = previewProviderActivations(
-      plan,
-      liveRead.state,
-      availableModels
-    );
-    const comboInsertions = previewComboInsertions(plan, liveRead.state);
-    const itemBlocked =
-      providerActivations.some((entry) => entry.blockers.length > 0) ||
-      comboInsertions.some((entry) => entry.blockers.length > 0);
-
-    return {
-      status: globalBlockers.length > 0 || itemBlocked ? 'rejected' : 'ready',
-      planHash: plan.planHash,
-      blockers: globalBlockers,
-      providerActivations,
-      comboInsertions,
-      writes: 0,
-      backups: 0,
-    };
+    return previewAddPlanAgainstLiveRead(plan, liveRead, options.availableModels);
   } catch {
-    globalBlockers.push(
-      blocker('live-db-unreadable', 'The live 9Router database could not be read.')
-    );
-    return {
-      status: 'rejected',
-      planHash: plan.planHash,
-      blockers: globalBlockers,
-      providerActivations: plan.providerActivations.map((activation) => ({
-        provider: activation.provider,
-        model: activation.model,
-        type: activation.type,
-        customModelKey: `${activation.provider}|${activation.model}|${activation.type}`,
-        state: 'blocked',
-        blockers: [],
-      })),
-      comboInsertions: plan.comboInsertions.map((insertion) => ({
-        combo: insertion.combo,
-        model: insertion.model,
-        position: insertion.position,
-        reason: sanitizeUntrustedString(insertion.reason, 1000),
-        state: 'blocked',
-        resultingModels: [],
-        blockers: [],
-      })),
-      writes: 0,
-      backups: 0,
-    };
+    return createUnreadableAddPlanPreview(plan);
   } finally {
     db?.close();
   }
+}
+
+/**
+ * Preview against one captured live-state snapshot, then resolve the
+ * runtime-bound Available catalog without reopening the router database.
+ */
+export async function previewAddPlanAgainstLiveDbWithRuntimeCatalog(
+  plan: ValidatedAddPlan,
+  options: AddPlanRuntimeCatalogPreviewOptions
+): Promise<AddPlanPreview> {
+  let db: SqliteDriver | undefined;
+  let liveRead: { state: LiveRouterState; blockers: AddPlanBlocker[] } | undefined;
+
+  try {
+    db = openAddPlanReadOnlyDb(options.dbPath);
+    liveRead = readAddPlanLiveStateInSnapshot(db);
+  } catch {
+    return createUnreadableAddPlanPreview(plan);
+  } finally {
+    db?.close();
+  }
+
+  if (!liveRead) {
+    return createUnreadableAddPlanPreview(plan);
+  }
+
+  const availableModels = await options.buildAvailableModels(
+    liveRead.state.appVersion
+  );
+  return previewAddPlanAgainstLiveRead(plan, liveRead, availableModels);
 }
