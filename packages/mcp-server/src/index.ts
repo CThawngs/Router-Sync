@@ -37,6 +37,7 @@ export {
 export * from './pagination.js';
 export * from './sanitize.js';
 export * from './cost-report.js';
+export * from './intent-and-digest.js';
 export * from './tick-if-due.js';
 
 export interface McpClientRecord {

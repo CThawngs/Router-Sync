@@ -59,6 +59,7 @@ import {
   readConfiguredMaxWeeklySessionsReadOnly,
   registerCostReportTool,
 } from './cost-report.js';
+import { registerIntentAndDigestTools } from './intent-and-digest.js';
 import { registerTickIfDueTool, type SpawnTickFn } from './tick-if-due.js';
 import {
   buildListStrategiesPayload,
@@ -112,6 +113,8 @@ export const READ_ONLY_TOOL_NAMES = [
   'get_schema',
   'profile_interview',
   'cost_report',
+  'optimize_combo_for_intent',
+  'daily_digest_report',
 ] as const;
 
 export const LEDGER_APPEND_TOOL_NAMES = ['submit_research', 'tick_if_due'] as const;
@@ -1794,6 +1797,13 @@ export function createRouterSyncMcpServer(options: ServerOptions = {}): McpServe
   // 26. cost_report (Tier 0 Read-Only Cost & Session Budget Tool — C45-WP8)
   registerCostReportTool(server, {
     configPath: options.configPath,
+    resolveNowMs,
+  });
+
+  // 27. optimize_combo_for_intent & daily_digest_report (WS-3 Read-Only Agent Intent & Digest Tools)
+  registerIntentAndDigestTools(server, {
+    getAllCombos,
+    getAllCatalog,
     resolveNowMs,
   });
 

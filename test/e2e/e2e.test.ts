@@ -461,7 +461,7 @@ describe('E2E - the installed package works end to end', () => {
     }
   });
 
-  it('serves the MCP server over stdio with 26 read-only + 2 ledger-append + 1 controlled-write tools', async () => {
+  it('serves the MCP server over stdio with 28 read-only + 2 ledger-append + 1 controlled-write tools', async () => {
     const mcpServerPath = path.join(projectDir, 'node_modules', '@routersync', 'mcp-server', 'dist', 'index.js');
     expect(fs.existsSync(mcpServerPath), `fixture missing ${mcpServerPath}; npm install of the packed tarballs failed?`).toBe(true);
     const { Client } = requireFromRepo('@modelcontextprotocol/sdk/client/index.js');
@@ -509,7 +509,7 @@ describe('E2E - the installed package works end to end', () => {
     try {
       const listed = await client.listTools();
       const names = listed.tools.map((t: { name: string }) => t.name).sort();
-      expect(names).toHaveLength(29);
+      expect(names).toHaveLength(31);
       expect(names).toContain('apply_plan');
       for (const name of names.filter((n: string) => n !== 'apply_plan')) {
         expect(name).not.toMatch(/write|apply|delete|update|approve|grant/i);
