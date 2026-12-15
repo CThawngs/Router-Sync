@@ -213,6 +213,10 @@ export async function runL2Scan(options: L2ScannerOptions = {}): Promise<{
                     }
                   : undefined;
               const zeroHidden = isZeroPriceHidden(fullKey, price);
+              const mdContextRaw = Number((mObj['limit'] as Record<string, unknown> | undefined)?.['context']);
+              const mdContext = Number.isFinite(mdContextRaw) && mdContextRaw > 0 ? mdContextRaw : undefined;
+              const mdOutRaw = (mObj['modalities'] as Record<string, unknown> | undefined)?.['output'];
+              const mdOutputs = Array.isArray(mdOutRaw) ? mdOutRaw.filter((x): x is string => typeof x === 'string') : undefined;
               const existingScoped = modelMap[fullKey];
               const existingBare = modelMap[modelKey];
 
@@ -228,6 +232,8 @@ export async function runL2Scan(options: L2ScannerOptions = {}): Promise<{
                   (existingScoped?.isZeroPriceHidden ?? existingBare?.isZeroPriceHidden ?? false),
                 source: existingScoped || existingBare ? 'both' : 'models.dev',
                 ...(rawPricing ? { rawPricing } : {}),
+                ...(mdContext ? { contextLength: mdContext } : {}),
+                ...(mdOutputs ? { outputModalities: mdOutputs } : {}),
               };
               if (fullKey !== modelKey) modelMap[fullKey] = entry;
               if (

@@ -19,7 +19,7 @@ import {
   type AddPlanProviderActivation,
   type ValidatedAddPlan,
 } from './add-plan.js';
-import { applyAddPlanToNineRouterDb } from './add-plan-apply.js';
+import { AddPlanApplyError, applyAddPlanToNineRouterDb } from './add-plan-apply.js';
 import { cliBuildIdentifier } from './write.js';
 
 export interface CatalogModel {
@@ -57,8 +57,9 @@ const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 interface Collected {
   provider: string;
   cfg: RankingConfig;
-  combos: ReturnType<typeof readAddPlanLiveStateInSnapshot>['state']['combos'];
+  combos: ReadonlyMap<string, { models: readonly string[]; modelsAreValid: boolean }>;
   cands: AddPlanProviderActivation[];
+  router: '9router' | 'omniroute';
 }
 
 /** Free (>=128k, text-out, chat) candidates. mode 'new' = not Available yet; 'available' = Available, enabled. */
@@ -92,8 +93,20 @@ function collect(o: GenerateAddPlanOptions, mode: 'new' | 'available'): Collecte
     [...customModelKeys].map((k) => k.split('|')).filter((p) => canonicalProviderId(p[0] ?? '') === pc).map((p) => p[1])
   );
 
+  const cands = pickFreeCandidates(provider, o.snapshots, cfg, disabled, (id) => (avail.has(id) || custom.has(id)) === (mode === 'available'));
+  return { provider, cfg, combos, cands, router: '9router' };
+}
+
+/** Free (>=128k, text-out, chat-only, enabled) candidates whose "known" state satisfies `wantKnown`. */
+function pickFreeCandidates(
+  provider: string,
+  snapshots: readonly CatalogSnapshot[],
+  cfg: RankingConfig,
+  disabled: ReadonlySet<string>,
+  wantKnown: (id: string) => boolean
+): AddPlanProviderActivation[] {
   const seen = new Map<string, Array<{ m: CatalogModel; s: CatalogSnapshot }>>();
-  for (const s of o.snapshots) {
+  for (const s of snapshots) {
     for (const m of s.models) seen.set(m.id, [...(seen.get(m.id) ?? []), { m, s }]);
   }
   const cands: AddPlanProviderActivation[] = [];
@@ -102,7 +115,6 @@ function collect(o: GenerateAddPlanOptions, mode: 'new' | 'available'): Collecte
     const ctxs = rows.map(({ m }) => m.contextLength);
     const outs = rows.flatMap(({ m }) => m.outputModalities ?? []);
     const everyTextOut = rows.every(({ m }) => m.outputModalities === undefined || m.outputModalities.includes('text'));
-    const known = avail.has(id) || custom.has(id);
     if (
       !free ||
       ctxs.some((c) => c === undefined || c < ADD_PLAN_MIN_CONTEXT_TOKENS) ||
@@ -112,7 +124,7 @@ function collect(o: GenerateAddPlanOptions, mode: 'new' | 'available'): Collecte
       isNonChat(id, cfg.nonChatPatterns) ||
       isBlacklisted(id, cfg.blacklist) ||
       disabled.has(id) ||
-      known !== (mode === 'available')
+      !wantKnown(id)
     ) {
       continue;
     }
@@ -129,17 +141,33 @@ function collect(o: GenerateAddPlanOptions, mode: 'new' | 'available'): Collecte
     });
   }
   cands.sort((a, b) => b.evidence.contextTokens - a.evidence.contextTokens || byText(a.model, b.model));
-  return { provider, cfg, combos, cands };
+  return cands;
 }
 
-interface Placement {
+export interface ComboOnlyInsertionOptions {
+  provider: string;
+  combos: ReadonlyMap<string, readonly string[]>;
+  snapshots: readonly CatalogSnapshot[];
+  rankingConfig: RankingConfig;
+  router: 'omniroute';
+  maxAddsPerCombo?: number | undefined;
+}
+
+/** Rank-based insertions for routers without a 9Router DB (OmniRoute): same $0/$0, >=128k, text, chat-only gates. */
+export function generateComboOnlyInsertions(o: ComboOnlyInsertionOptions): Placement[] {
+  const cands = pickFreeCandidates(o.provider, o.snapshots, o.rankingConfig, new Set(), () => true);
+  const combos = new Map([...o.combos].map(([n, m]) => [n, { models: [...m], modelsAreValid: true }]));
+  return place({ combos: [...o.combos.keys()], maxAddsPerCombo: o.maxAddsPerCombo }, { provider: o.provider, cfg: o.rankingConfig, combos, cands, router: o.router }).placed;
+}
+
+export interface Placement {
   combo: string;
   current: string[];
   added: string[];
 }
 
 /** Rank-based insertion (cap per combo) for every target combo. */
-function place(o: GenerateAddPlanOptions, c: Collected): { placed: Placement[]; used: Set<string> } {
+function place(o: { combos?: readonly string[] | undefined; maxAddsPerCombo?: number | undefined }, c: Collected): { placed: Placement[]; used: Set<string> } {
   const cap = o.maxAddsPerCombo ?? 3;
   const placed: Placement[] = [];
   const used = new Set<string>();
@@ -152,7 +180,7 @@ function place(o: GenerateAddPlanOptions, c: Collected): { placed: Placement[]; 
       const step = `${c.provider}/${cand.model}`;
       if (added.length >= cap) break;
       if (current.some((x) => x.toLowerCase() === step.toLowerCase())) continue;
-      const ranked = rankComboModels(name, '9router', [...current, step], c.cfg).rankedModels.map((r) => r.id);
+      const ranked = rankComboModels(name, c.router, [...current, step], c.cfg).rankedModels.map((r) => r.id);
       const idx = ranked.indexOf(step);
       if (idx < 0) continue;
       const before = new Set(ranked.slice(0, idx));
@@ -192,21 +220,32 @@ export function generateAvailableInsertions(o: GenerateAddPlanOptions): Placemen
 }
 
 export interface AvailableInsertPassOptions extends GenerateAddPlanOptions {
-  applyCombo: (combo: string, models: string[], planHash: string) => Promise<{ ok: boolean; error?: string | undefined }>;
+  applyCombo: (combo: string, models: string[], planHash: string) => Promise<{ ok: boolean; error?: string | undefined; rolledBack?: boolean | undefined }>;
 }
 
-/** Apply Branch-2 insertions one combo at a time; stops at the first failure (caller trips the circuit). */
-export async function runAvailableInsertPass(o: AvailableInsertPassOptions): Promise<AutoSafeAddPassResult> {
+async function applyPlacements(placements: readonly Placement[], applyCombo: AvailableInsertPassOptions['applyCombo']): Promise<AutoSafeAddPassResult> {
   const inserted: string[] = [];
   const hashes: string[] = [];
-  for (const p of generateAvailableInsertions(o)) {
+  for (const p of placements) {
     const planHash = computeAddPlanHashFromBody({ combo: p.combo, models: p.current });
-    const r = await o.applyCombo(p.combo, p.current, planHash);
-    if (!r.ok) return { status: 'failed', planHash, error: r.error ?? 'apply failed', insertedModels: inserted };
+    const r = await applyCombo(p.combo, p.current, planHash);
+    if (!r.ok) return { status: 'failed', planHash, error: r.error ?? 'apply failed', insertedModels: inserted, rolledBack: r.rolledBack === true };
     inserted.push(...p.added);
     hashes.push(planHash);
   }
   return inserted.length > 0 ? { status: 'applied', planHash: hashes.join(','), appliedAtLevel: 'auto-safe', insertedModels: inserted } : { status: 'none' };
+}
+
+/** Apply Branch-2 insertions one combo at a time; stops at the first failure (caller trips the circuit). */
+export function runAvailableInsertPass(o: AvailableInsertPassOptions): Promise<AutoSafeAddPassResult> {
+  return applyPlacements(generateAvailableInsertions(o), o.applyCombo);
+}
+
+/** OmniRoute: apply ranked combo-only insertions one combo at a time (same failure contract as Branch 2). */
+export function runComboOnlyInsertPass(
+  o: ComboOnlyInsertionOptions & { applyCombo: AvailableInsertPassOptions['applyCombo'] }
+): Promise<AutoSafeAddPassResult> {
+  return applyPlacements(generateComboOnlyInsertions(o), o.applyCombo);
 }
 export interface AutoSafeAddPassOptions extends GenerateAddPlanOptions {
   stateDir: string;
@@ -220,6 +259,7 @@ export interface AutoSafeAddPassResult {
   appliedAtLevel?: 'auto-safe';
   insertedModels?: string[];
   error?: string;
+  rolledBack?: boolean;
 }
 
 /** Generate and apply one plan under standing consent; any failure is reported, never thrown. */
@@ -259,6 +299,11 @@ export async function runAutoSafeAddPass(o: AutoSafeAddPassOptions): Promise<Aut
     });
     return { status: 'applied', planHash: plan.planHash, appliedAtLevel: 'auto-safe', insertedModels: r.insertedCustomModelKeys };
   } catch (e) {
-    return { status: 'failed', planHash: plan.planHash, error: e instanceof Error ? e.message : String(e) };
+    return {
+      status: 'failed',
+      planHash: plan.planHash,
+      error: e instanceof Error ? e.message : String(e),
+      rolledBack: e instanceof AddPlanApplyError && e.rolledBack === true,
+    };
   }
 }

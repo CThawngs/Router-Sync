@@ -25,6 +25,7 @@ export interface L2ModelEntry {
   outputPrice?: number | null | undefined;
   isZeroPriceHidden: boolean; // Flag `ẨN-GIÁ-0`: price is 0 but model id lacks -free/:free suffix
   contextLength?: number | undefined;
+  outputModalities?: string[] | undefined;
   source: 'openrouter' | 'models.dev' | 'both';
   rawPricing?: Record<string, unknown> | undefined;
   expirationDate?: string | undefined;

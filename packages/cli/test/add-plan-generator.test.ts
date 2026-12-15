@@ -21,8 +21,10 @@ import {
   defaultBackupsDir,
   generateAddPlan,
   generateAvailableInsertions,
+  generateComboOnlyInsertions,
   runAutoSafeAddPass,
   runAvailableInsertPass,
+  runComboOnlyInsertPass,
   type CatalogModel,
   type CatalogSnapshot,
 } from '../src/sync/add-plan-generator.js';
@@ -329,5 +331,73 @@ describe('defaultBackupsDir', () => {
     expect(defaultBackupsDir(sd)).toBe(path.join(path.resolve(sd), 'backups'));
     expect(path.relative(sd, defaultBackupsDir(sd)).startsWith('..')).toBe(false);
     expect(defaultBackupsDir()).toMatch(/routersync[\\/]backups$/);
+  });
+});
+
+describe('candidate gates (mutation-hardening) and Branch 1 / OmniRoute wiring', () => {
+  const planFor = (snapshots: CatalogSnapshot[], cfg = rankingConfig) => {
+    const f = fixture();
+    return generateAddPlan({ dbPath: f.dbPath, availableModels: available(), rankingConfig: cfg, snapshots, combos: ['9Router-Agent'] });
+  };
+
+  it('requires text output from EVERY source that lists the model (everyTextOut)', () => {
+    const id = 'multi/source-model:free';
+    const textSnap = snap([m(id)]);
+    const imageSnap = snap([m(id, { outputModalities: ['image'] })], 'https://models.dev/api.json');
+    expect(planFor([textSnap, snap([m(id)], 'https://models.dev/api.json')])).not.toBeNull();
+    expect(planFor([textSnap, imageSnap])).toBeNull();
+  });
+
+  it('drops models matching configured nonChatPatterns even when $0/$0, >=128k and text', () => {
+    const cfg = rankingConfigSchema.parse({ nonChatPatterns: ['whisper', 'tts', 'rerank', 'guard'] });
+    const ids = ['speech/whisper-large-v3:free', 'voice/tts-1:free', 'rank/rerank-2:free', 'safe/guard-3:free'];
+    for (const id of ids) expect(planFor([snap([m(id)])], cfg)).toBeNull();
+    expect(planFor([snap([m('chat/good-model:free')])], cfg)).not.toBeNull();
+  });
+
+  it('Branch 1 targets a non-OpenRouter provider that is not yet in its Available list', () => {
+    const f = fixture();
+    const db = new Database(f.dbPath);
+    db.prepare('INSERT INTO providerConnections VALUES (?,?,?,?,?,?,?,?,?,?)').run('pc-g', 'groq', 'api_key', 'G', 'g@example.invalid', 2, 1, '{}', T0, T0);
+    db.close();
+    const availableGroq: AddPlanAvailableModels = {
+      runtimeVersion: '0.6.2',
+      byProvider: new Map([[canonicalProviderId('groq'), new Set(['llama-a', 'llama-b', 'llama-c'])]]),
+    };
+    const plan = generateAddPlan({
+      dbPath: f.dbPath, availableModels: availableGroq, rankingConfig, provider: 'groq', combos: ['9Router-Dev'],
+      snapshots: [snap([m('llama-a'), m('brand-new-free-model'), m('tiny-ctx', { contextLength: 8000 })], 'https://models.dev/api.json')],
+    });
+    expect(plan).not.toBeNull();
+    expect(plan!.providerActivations.map((a) => `${a.provider}/${a.model}`)).toEqual(['groq/brand-new-free-model']);
+    expect(plan!.comboInsertions.every((c) => c.model.startsWith('groq/'))).toBe(true);
+  });
+
+  it('OmniRoute insertions apply the same $0/$0, >=128k, text, chat-only gates with a 3-per-combo cap', () => {
+    const combos = new Map([['omni-main', ['openrouter/in/combo:free', 'groq/llama-a']]]);
+    const many = Array.from({ length: 5 }, (_, i) => m(`vendor/model-${i}:free`, { contextLength: 200_000 + i }));
+    const placed = generateComboOnlyInsertions({
+      provider: 'openrouter', router: 'omniroute', combos, rankingConfig, snapshots: [snap([...QUALIFYING, ...REJECTED, ...many])],
+    });
+    expect(placed).toHaveLength(1);
+    expect(placed[0]!.added).toHaveLength(3);
+    const flat = placed[0]!.added.join(' ');
+    for (const bad of ['paid/model', 'half/paid', 'small/ctx', 'img/only', 'no/modality', 'toolcall', 'embed/', 'in/combo']) expect(flat).not.toContain(bad);
+    expect(placed[0]!.current.filter((x) => x === 'openrouter/in/combo:free')).toHaveLength(1);
+  });
+
+  it('propagates the real rolledBack flag from a failed OmniRoute or Branch 2 write', async () => {
+    const combos = new Map([['omni-main', ['openrouter/in/combo:free']]]);
+    const o = { provider: 'openrouter', router: 'omniroute' as const, combos, rankingConfig, snapshots: [snap(QUALIFYING)] };
+    const rolled = await runComboOnlyInsertPass({ ...o, applyCombo: async () => ({ ok: false, error: 'readback', rolledBack: true }) });
+    expect(rolled).toMatchObject({ status: 'failed', rolledBack: true });
+    const unconfirmed = await runComboOnlyInsertPass({ ...o, applyCombo: async () => ({ ok: false, error: 'readback' }) });
+    expect(unconfirmed).toMatchObject({ status: 'failed', rolledBack: false });
+    const f = fixture();
+    const branch2 = await runAvailableInsertPass({
+      dbPath: f.dbPath, availableModels: available(QUALIFYING.map((q) => q.id)), rankingConfig, snapshots: [snap(QUALIFYING)], combos: ['9Router-Dev'],
+      applyCombo: async () => ({ ok: false, error: 'readback', rolledBack: true }),
+    });
+    expect(branch2).toMatchObject({ status: 'failed', rolledBack: true });
   });
 });

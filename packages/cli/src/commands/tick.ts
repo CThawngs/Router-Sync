@@ -60,6 +60,7 @@ import {
   researchEvidenceIdentity,
   researchEvidenceLineageIdentity,
   loadResearchQueue,
+  getNineRouterAvailableModelIds,
   locateRouterDb,
   openBetterSqlite3,
   readRouterModelState,
@@ -80,7 +81,7 @@ import {
 import type { ComboDefinition, HarnessProviderCatalog, Plan, WriteAuditContext } from '@routersync/adapter-sdk';
 import { cliBuildIdentifier } from '../sync/write.js';
 import { OpenRouterCatalogSource } from '@routersync/sources';
-import { defaultBackupsDir, runAutoSafeAddPass, runAvailableInsertPass } from '../sync/add-plan-generator.js';
+import { defaultBackupsDir, runAutoSafeAddPass, runAvailableInsertPass, runComboOnlyInsertPass } from '../sync/add-plan-generator.js';
 import {
   detectDirectWriteDrift,
   resolveSyncStateDirReadOnly,
@@ -4153,24 +4154,109 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           }
         }
 
-        // 1b. Free-model additions (9Router 0.6.2): deterministic, 0 LLM calls, same consent/freeze/circuit gates
+        // 1b. Free-model additions (9Router 0.6.2 + OmniRoute): deterministic, 0 LLM calls, same consent/freeze/circuit gates
         const nineCfg = config.routers.find((r) => r.adapter === '9router');
-        const addCombos = [...autoSafeTargets]
-          .filter((t) => t.startsWith('router:9router/'))
-          .map((t) => t.slice('router:9router/'.length))
-          .filter((c) => {
-            try {
-              assertEligibleForAutoSafe(sDir, `router:9router/${c}`);
-              return true;
-            } catch {
-              return false;
-            }
-          });
+        const omniCfg = config.routers.find((r) => r.adapter === 'omniroute');
+        const eligibleAddCombos = (adapterName: '9router' | 'omniroute'): string[] =>
+          [...autoSafeTargets]
+            .filter((t) => t.startsWith(`router:${adapterName}/`))
+            .map((t) => t.slice(`router:${adapterName}/`.length))
+            .filter((c) => {
+              try {
+                assertEligibleForAutoSafe(sDir, `router:${adapterName}/${c}`);
+                return true;
+              } catch {
+                return false;
+              }
+            });
+        const addCombos = eligibleAddCombos('9router');
+        const omniAddCombos = eligibleAddCombos('omniroute');
         const addRank = loadRankingConfig(undefined, { quiet: true });
+        const resolveAddDb = (rCfg: NonNullable<typeof nineCfg>): string => {
+          const rawDb = rCfg.db?.path?.trim();
+          return rawDb ? resolveSingleConfiguredDbPath(rawDb, configDir) : locateRouterDb(rCfg.adapter === 'omniroute' ? 'omniroute' : '9router');
+        };
+        let orRows: Awaited<ReturnType<OpenRouterCatalogSource['fetchCatalog']>> | undefined;
+        const wantsAdds = (nineCfg && addCombos.length > 0) || (omniCfg && omniAddCombos.length > 0);
+        if (!autoSafeCircuitTripped && wantsAdds && !addRank.isDefault) {
+          try {
+            orRows = await new OpenRouterCatalogSource({ fetchFn: strictAccounting.fetchFn }).fetchCatalog();
+          } catch {
+            orRows = undefined; // Fail closed: no catalog, no OpenRouter-based additions.
+          }
+        }
+        const addSnapshots = orRows
+          ? [{ sourceUrl: 'https://openrouter.ai/api/v1/models', retrievedAt: nowIso, models: orRows }]
+          : [];
+        // Shared guarded write for one ranked combo insertion (9Router Branch 2 and OmniRoute).
+        const applyComboInsert = async (
+          rCfg: NonNullable<typeof nineCfg>,
+          adapter: ReturnType<typeof createAdapterForRouter>,
+          dbPath: string,
+          comboName: string,
+          models: string[],
+          insHash: string
+        ): Promise<{ ok: boolean; error?: string; rolledBack?: boolean }> => {
+          const insTarget = `router:${rCfg.adapter}/${comboName}`;
+          const liveCombo = (await adapter.readCombos()).find((c) => c.name === comboName);
+          if (!liveCombo) return { ok: false, error: 'combo-missing' };
+          const insPlan: Plan = {
+            id: `tick-auto-safe-add-${insHash}`,
+            target: rCfg.id,
+            timestamp: nowIso,
+            additions: [],
+            modifications: [{ ...liveCombo, models }],
+            deletions: [],
+            reasons: { [liveCombo.id]: `tick-auto-safe-add:${insHash}` },
+          };
+          const insSnapshot = await adapter.createSnapshot();
+          saveSnapshot(insSnapshot, sDir);
+          const insAudit: WriteAuditContext = {
+            operation: 'tick-auto-safe',
+            planHash: insHash,
+            source: 'routersync-tick',
+            build: cliBuildIdentifier(),
+            stateDir: sDir,
+            approvalToken: issueStandingConsentApprovalToken({
+              stateDir: sDir,
+              targetPaths: [dbPath],
+              planHash: insHash,
+              targets: [insTarget],
+            }).token,
+            routerTargetId: rCfg.id,
+            targets: [insTarget],
+            appliedAt: nowIso,
+            appliedAtLevel: 'auto-safe',
+            authorizedVia: 'standing-consent',
+            snapshotOrBackupRef: insSnapshot.id,
+          };
+          const res = await applyPlanSafe(adapter, insPlan, { dryRun: false, audit: insAudit });
+          if (res.success && res.readBackVerified) return { ok: true };
+          const insRolledBack = await compensateRouterWriteAfterFailure({
+            primaryAudit: insAudit,
+            targets: [insTarget],
+            dbPath,
+            receiptIds: res.receiptIds ?? [],
+            readBackLevel: res.readBackLevel ?? 'db-only',
+            performRollback: (rbAudit) => adapter.rollback(insSnapshot, rbAudit),
+          });
+          return { ok: false, error: res.error ?? 'read-back failed', rolledBack: insRolledBack === true };
+        };
+        const pushAddedInbox = (idPrefix: string, planHash: string | undefined, count: number, scope: string): void => {
+          newInboxCandidates.push({
+            id: `${idPrefix}-${planHash ?? 'none'}`,
+            title: `[AUTO-SAFE-APPLIED] Added ${count} free model(s) to ${scope} (planHash=${planHash ?? 'n/a'})`,
+            type: 'info',
+            timestamp: nowIso,
+            body: 'Free ($0/$0), >=128k-context, text-output chat models were inserted by rank. combos.kind preserved; backup/snapshot and read-back verified.',
+            label: 'AUTO-SAFE-APPLIED',
+            proposed_by: { kind: 'system', source: 'tick' },
+          });
+        };
+
         if (!autoSafeCircuitTripped && nineCfg && addCombos.length > 0 && !addRank.isDefault) {
           try {
-            const rawNineDb = nineCfg.db?.path?.trim();
-            const nineDb = rawNineDb ? resolveSingleConfiguredDbPath(rawNineDb, configDir) : locateRouterDb('9router');
+            const nineDb = resolveAddDb(nineCfg);
             assertControlledWriteSandbox(nineDb, 'router-db');
             const roNine = openBetterSqlite3(nineDb, { readOnly: true, busyTimeoutMs: 2000 });
             let nineVersion = '';
@@ -4179,108 +4265,108 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             } finally {
               roNine.close();
             }
-            const orRows = await new OpenRouterCatalogSource({ fetchFn: strictAccounting.fetchFn }).fetchCatalog();
-            const addSnapshots = [{ sourceUrl: 'https://openrouter.ai/api/v1/models', retrievedAt: nowIso, models: orRows }];
-            const addAvailable = {
-              runtimeVersion: nineVersion,
-              byProvider: new Map([[canonicalProviderId('openrouter'), new Set(orRows.map((m) => m.id))]]),
-            };
-            const addRes = await runAutoSafeAddPass({
-              dbPath: nineDb,
-              stateDir: sDir,
-              backupsDir: defaultBackupsDir(sDir),
-              rankingConfig: addRank.config,
-              combos: addCombos,
-              snapshots: addSnapshots,
-              availableModels: addAvailable,
-              issueToken: (addPlanHash, addTargets) =>
-                issueStandingConsentApprovalToken({ stateDir: sDir, targetPaths: [nineDb], planHash: addPlanHash, targets: addTargets }).token,
-            });
-            if (addRes.status === 'applied') {
-              newInboxCandidates.push({
-                id: `auto-safe-added-${addRes.planHash}`,
-                title: `[AUTO-SAFE-APPLIED] Added ${addRes.insertedModels?.length ?? 0} free model(s) (planHash=${addRes.planHash})`,
-                type: 'info',
-                timestamp: nowIso,
-                body: 'Free, >=128k-context text models were registered and inserted by rank. Backup and read-back verified.',
-                label: 'AUTO-SAFE-APPLIED',
-                proposed_by: { kind: 'system', source: 'tick' },
-              });
-            } else if (addRes.status === 'failed') {
-              recordAutoSafeRollbackAndTripFreeze('router:9router/add-plan', 'router-add-plan', addRes.error, false);
+            const nineAdapter = createAdapterForRouter(nineCfg, sDir);
+            const backupsDir = defaultBackupsDir(sDir);
+            const issueAddToken = (addPlanHash: string, addTargets: string[]): string =>
+              issueStandingConsentApprovalToken({ stateDir: sDir, targetPaths: [nineDb], planHash: addPlanHash, targets: addTargets }).token;
+
+            // Branch 1: providers other than OpenRouter whose model is NOT yet in 9Router's Available list
+            // (kv.customModels + combo insert). Candidates come from the models.dev (L2) catalog evidence.
+            const stepPrefixes = new Map<string, string>();
+            for (const c of await nineAdapter.readCombos()) {
+              if (!addCombos.includes(c.name)) continue;
+              for (const step of c.models) {
+                const prefix = step.split('/')[0]?.trim();
+                if (prefix && canonicalProviderId(prefix) !== 'openrouter' && !stepPrefixes.has(canonicalProviderId(prefix))) {
+                  stepPrefixes.set(canonicalProviderId(prefix), prefix);
+                }
+              }
             }
+            let branch1Failed = false;
+            for (const [canon, prefix] of [...stepPrefixes].sort((x, y) => (x[0] < y[0] ? -1 : 1))) {
+              const mdModels = new Map<string, { id: string; contextLength?: number | undefined; outputModalities?: string[] | undefined; pricing: { promptCostPerToken?: number | undefined; completionCostPerToken?: number | undefined } }>();
+              for (const e of Object.values(l2Res.state.models)) {
+                if (e.source === 'openrouter' || !e.provider || canonicalProviderId(e.provider) !== canon) continue;
+                mdModels.set(e.id, {
+                  id: e.id,
+                  contextLength: e.contextLength,
+                  outputModalities: e.outputModalities,
+                  pricing: { promptCostPerToken: e.inputPrice ?? undefined, completionCostPerToken: e.outputPrice ?? undefined },
+                });
+              }
+              if (mdModels.size === 0) continue;
+              const res1 = await runAutoSafeAddPass({
+                dbPath: nineDb,
+                stateDir: sDir,
+                backupsDir,
+                rankingConfig: addRank.config,
+                combos: addCombos,
+                provider: prefix,
+                snapshots: [{ sourceUrl: 'https://models.dev/api.json', retrievedAt: nowIso, models: [...mdModels.values()] }],
+                availableModels: { runtimeVersion: nineVersion, byProvider: new Map([[canon, getNineRouterAvailableModelIds(prefix)]]) },
+                issueToken: issueAddToken,
+              });
+              if (res1.status === 'applied') {
+                pushAddedInbox('auto-safe-added', res1.planHash, res1.insertedModels?.length ?? 0, `router:9router (${prefix})`);
+              } else if (res1.status === 'failed') {
+                recordAutoSafeRollbackAndTripFreeze('router:9router/add-plan', 'router-add-plan', res1.error, res1.rolledBack === true);
+                branch1Failed = true;
+                break;
+              }
+            }
+
             // Branch 2 (0.6.2: Available == live OpenRouter catalog): enabled free models missing from the combo.
-            if (addRes.status !== 'failed' && !autoSafeCircuitTripped && nineVersion === '0.6.2') {
-              const insAdapter = createAdapterForRouter(nineCfg, sDir);
+            if (orRows && !branch1Failed && !autoSafeCircuitTripped && nineVersion === '0.6.2') {
+              const addAvailable = {
+                runtimeVersion: nineVersion,
+                byProvider: new Map([[canonicalProviderId('openrouter'), new Set(orRows.map((m) => m.id))]]),
+              };
               const insRes = await runAvailableInsertPass({
                 dbPath: nineDb,
                 rankingConfig: addRank.config,
                 combos: addCombos,
                 snapshots: addSnapshots,
                 availableModels: addAvailable,
-                applyCombo: async (comboName, models, insHash) => {
-                  const insTarget = `router:9router/${comboName}`;
-                  const liveCombo = (await insAdapter.readCombos()).find((c) => c.name === comboName);
-                  if (!liveCombo) return { ok: false, error: 'combo-missing' };
-                  const insPlan: Plan = {
-                    id: `tick-auto-safe-add-${insHash}`,
-                    target: nineCfg.id,
-                    timestamp: nowIso,
-                    additions: [],
-                    modifications: [{ ...liveCombo, models }],
-                    deletions: [],
-                    reasons: { [liveCombo.id]: `tick-auto-safe-add:${insHash}` },
-                  };
-                  const insSnapshot = await insAdapter.createSnapshot();
-                  saveSnapshot(insSnapshot, sDir);
-                  const insAudit: WriteAuditContext = {
-                    operation: 'tick-auto-safe',
-                    planHash: insHash,
-                    source: 'routersync-tick',
-                    build: cliBuildIdentifier(),
-                    stateDir: sDir,
-                    approvalToken: issueStandingConsentApprovalToken({
-                      stateDir: sDir,
-                      targetPaths: [nineDb],
-                      planHash: insHash,
-                      targets: [insTarget],
-                    }).token,
-                    routerTargetId: nineCfg.id,
-                    targets: [insTarget],
-                    appliedAt: nowIso,
-                    appliedAtLevel: 'auto-safe',
-                    authorizedVia: 'standing-consent',
-                    snapshotOrBackupRef: insSnapshot.id,
-                  };
-                  const res = await applyPlanSafe(insAdapter, insPlan, { dryRun: false, audit: insAudit });
-                  if (res.success && res.readBackVerified) return { ok: true };
-                  await compensateRouterWriteAfterFailure({
-                    primaryAudit: insAudit,
-                    targets: [insTarget],
-                    dbPath: nineDb,
-                    receiptIds: res.receiptIds ?? [],
-                    readBackLevel: res.readBackLevel ?? 'db-only',
-                    performRollback: (rbAudit) => insAdapter.rollback(insSnapshot, rbAudit),
-                  });
-                  return { ok: false, error: res.error ?? 'read-back failed' };
-                },
+                applyCombo: (comboName, models, insHash) => applyComboInsert(nineCfg, nineAdapter, nineDb, comboName, models, insHash),
               });
               if (insRes.status === 'applied') {
-                newInboxCandidates.push({
-                  id: `auto-safe-inserted-${insRes.planHash}`,
-                  title: `[AUTO-SAFE-APPLIED] Inserted ${insRes.insertedModels?.length ?? 0} available free model(s) by rank`,
-                  type: 'info',
-                  timestamp: nowIso,
-                  body: 'Free, >=128k-context text models already Available were inserted by rank. combos.kind preserved; read-back verified.',
-                  label: 'AUTO-SAFE-APPLIED',
-                  proposed_by: { kind: 'system', source: 'tick' },
-                });
+                pushAddedInbox('auto-safe-inserted', insRes.planHash, insRes.insertedModels?.length ?? 0, 'router:9router (openrouter)');
               } else if (insRes.status === 'failed') {
-                recordAutoSafeRollbackAndTripFreeze('router:9router/add-available', 'router-add-available', insRes.error, false);
+                recordAutoSafeRollbackAndTripFreeze('router:9router/add-available', 'router-add-available', insRes.error, insRes.rolledBack === true);
               }
             }
           } catch {
             // Fail closed: a catalog/DB read problem skips additions; removals above are unaffected.
+          }
+        }
+
+        // OmniRoute: same $0/$0, >=128k, text-output, chat-only, <=3/combo gates; only combos already routing via OpenRouter.
+        if (!autoSafeCircuitTripped && omniCfg && omniAddCombos.length > 0 && !addRank.isDefault && orRows) {
+          try {
+            const omniDb = resolveAddDb(omniCfg);
+            assertControlledWriteSandbox(omniDb, 'router-db');
+            const omniAdapter = createAdapterForRouter(omniCfg, sDir);
+            const omniCombos = new Map<string, string[]>();
+            for (const c of await omniAdapter.readCombos()) {
+              if (omniAddCombos.includes(c.name) && c.models.some((s) => /^openrouter\//i.test(s))) omniCombos.set(c.name, [...c.models]);
+            }
+            if (omniCombos.size > 0) {
+              const omniRes = await runComboOnlyInsertPass({
+                provider: 'openrouter',
+                router: 'omniroute',
+                combos: omniCombos,
+                snapshots: addSnapshots,
+                rankingConfig: addRank.config,
+                applyCombo: (comboName, models, insHash) => applyComboInsert(omniCfg, omniAdapter, omniDb, comboName, models, insHash),
+              });
+              if (omniRes.status === 'applied') {
+                pushAddedInbox('auto-safe-omni-inserted', omniRes.planHash, omniRes.insertedModels?.length ?? 0, 'router:omniroute');
+              } else if (omniRes.status === 'failed') {
+                recordAutoSafeRollbackAndTripFreeze('router:omniroute/add-available', 'router-omni-add', omniRes.error, omniRes.rolledBack === true);
+              }
+            }
+          } catch {
+            // Fail closed.
           }
         }
 
