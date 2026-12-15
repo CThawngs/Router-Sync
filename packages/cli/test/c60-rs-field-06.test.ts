@@ -21,6 +21,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { createRequire } from 'node:module';
+import {
+  type RouterModelState,
+} from '@routersync/core';
 import { computePlan, type MaintainPlanInput, type MaintainPlanResult } from '../src/maintain/plan.js';
 import { runMaintainApplyCommand, runMaintainPlanCommand, type MaintainApplyOptions } from '../src/commands/maintain.js';
 
@@ -51,6 +54,39 @@ const NINE_ROUTER_ALIAS = 'ds';
 /** Provider id the tracker uses for the same provider. */
 const REGISTRY_PROVIDER = 'deepseek';
 
+/** 9Router router state with a matched app version (G2a does not trigger). */
+function nineMatchedState(): RouterModelState {
+  return {
+    router: '9router',
+    appVersion: '0.5.119',
+    versionMismatch: false,
+    enabledModels: new Set([ENABLED_MODEL]),
+    disabledModels: new Set([DISABLED_MODEL]),
+    comboModels: new Set([`${PROV}/base1`, `${PROV}/base2`]),
+    comboNames: new Set([COMBO]),
+    customModels: new Set(),
+    catalogModels: new Set(),
+    availableModels: new Set([ENABLED_MODEL]),
+    connectionEnabledModels: new Set(),
+    availabilityProviders: new Set(),
+    diagnostics: {
+      dbResolved: true,
+      dbOpened: true,
+      missingTables: [],
+      parseErrors: 0,
+      versionMismatch: false,
+      availabilitySource: 'direct',
+    },
+    classify: (_provider: string, modelId: string) => {
+      const id = `${_provider}/${modelId.startsWith('models/') ? modelId.slice('models/'.length) : modelId}`;
+      if (id === DISABLED_MODEL) {
+        return { tier: 'B', inCombo: false, inconsistent: false, reason: 'Disabled in router kv' };
+      }
+      return { tier: 'A', inCombo: false, inconsistent: false, reason: 'Available in router UI' };
+    },
+  };
+}
+
 function basePlanInput(overrides: Partial<MaintainPlanInput> = {}): MaintainPlanInput {
   return {
     router: 'synthetic-router',
@@ -68,6 +104,8 @@ function basePlanInput(overrides: Partial<MaintainPlanInput> = {}): MaintainPlan
         added: [{ id: DISABLED_MODEL }, { id: ENABLED_MODEL }],
       },
     },
+    disabledModels: [],
+    routerState: nineMatchedState(),
     ...overrides,
   };
 }
@@ -127,6 +165,7 @@ function makeNineFixture(options: NineFixtureOptions = {}): ApplyFixture {
   const db = new DatabaseSync(dbPath);
   db.exec(
     'CREATE TABLE combos (id TEXT, name TEXT, kind TEXT, models TEXT, createdAt TEXT, updatedAt TEXT);' +
+      'CREATE TABLE _meta (key TEXT, value TEXT);' +
       'CREATE TABLE settings (id INTEGER, data TEXT);' +
       (includeEvidenceTable ? 'CREATE TABLE kv (scope TEXT, key TEXT, value TEXT);' : '')
   );
@@ -139,6 +178,7 @@ function makeNineFixture(options: NineFixtureOptions = {}): ApplyFixture {
     now
   );
   db.prepare('INSERT INTO settings VALUES (?, ?)').run(1, '{}');
+  db.prepare("INSERT INTO _meta VALUES ('appVersion', '0.5.119')").run();
   if (includeEvidenceTable) {
     db.prepare('INSERT INTO kv VALUES (?, ?, ?)').run(
       'disabledModels',
@@ -481,7 +521,7 @@ describe('C60 / RS-FIELD-06: disabled (Tier B) models never become plain combo a
     expect(plan.blocked).toContainEqual({
       combo: COMBO,
       model: DISABLED_MODEL,
-      reason: 'model-disabled-needs-enable',
+      reason: 'add-unsupported-router',
     });
   });
 

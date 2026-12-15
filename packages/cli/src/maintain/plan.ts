@@ -133,6 +133,19 @@ export function computePlan(input: MaintainPlanInput): MaintainPlanResult {
   const is9Router = input.router === '9router';
   const d26Blocked = is9Router && input.policyMode !== 'manual' && input.policyMode !== 'shadow';
 
+  // G2: hard-gate ADD/ENABLE for 9Router-only. A version-mismatched 9Router is
+  // blocked until its runtime is verified (runtime-version-unverified). OmniRoute
+  // and LiteLLM (and any non-9Router router) are blocked until read-back evidence
+  // exists (add-unsupported-router). Removals/XÓA, read, rank and tick are not
+  // touched by this gate. The router kind comes from the authoritative router
+  // state (input.router is the config id, e.g. "synthetic-nine").
+  const routerKind = input.routerState?.router;
+  const versionUnverified = routerKind === '9router' && Boolean(input.routerState?.versionMismatch === true);
+  // Router kind comes from the plan input (routerState.router), not from whether
+  // routerState was read. Unknown kind or any non-9router kind blocks ADD/ENABLE
+  // until read-back evidence exists.
+  const addUnsupported = routerKind !== '9router';
+
   const autoEligibleCombos = new Set<string>();
 
   for (const combo of input.combos) {
@@ -232,6 +245,16 @@ export function computePlan(input: MaintainPlanInput): MaintainPlanResult {
           // Tier gate (C60 / RS-FIELD-06): a model the router has disabled must be
           // enabled first; a model whose router state is indeterminate must be
           // configured first. Neither may become a plain add.
+          // G2: router-level ADD/ENABLE hard-gate runs before the per-model tier
+          // gate so a version-mismatched or unsupported router blocks every add.
+          if (versionUnverified) {
+            addBlocked(combo.id, 'runtime-version-unverified', item.id);
+            continue;
+          }
+          if (addUnsupported) {
+            addBlocked(combo.id, 'add-unsupported-router', item.id);
+            continue;
+          }
           const tier = classifyMaintainAdd(item.id, disabledModels, input.routerState);
           if (tier === 'NEEDS_ENABLE') {
             addBlocked(combo.id, 'model-disabled-needs-enable', item.id);

@@ -134,7 +134,7 @@ describe('classifyMaintainAdd fail-closed classification', () => {
     expect(result.blocked).toContainEqual({
       combo: COMBO,
       model: modelId,
-      reason: 'model-tier-unknown-needs-configure',
+      reason: 'runtime-version-unverified',
     });
   });
 

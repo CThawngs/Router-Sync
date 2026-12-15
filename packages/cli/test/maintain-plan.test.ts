@@ -7,6 +7,33 @@
 import { describe, it, expect } from 'vitest';
 import { computePlan, type MaintainPlanInput } from '../src/maintain/plan.js';
 
+/** 9Router router state with a matched app version so the G2 gate does not block. */
+function matchedNineState() {
+  return {
+    router: '9router',
+    appVersion: '0.5.119',
+    versionMismatch: false,
+    enabledModels: new Set(),
+    disabledModels: new Set(),
+    comboModels: new Set(),
+    comboNames: new Set(),
+    customModels: new Set(),
+    catalogModels: new Set(),
+    availableModels: new Set(),
+    connectionEnabledModels: new Set(),
+    availabilityProviders: new Set(),
+    diagnostics: {
+      dbResolved: true,
+      dbOpened: true,
+      missingTables: [],
+      parseErrors: 0,
+      versionMismatch: false,
+      availabilitySource: 'direct',
+    },
+    classify: () => ({ tier: 'A', inCombo: false, inconsistent: false, reason: 'ok' }),
+  };
+}
+
 describe('computePlan pure function', () => {
   it('blocks unmanaged combos', () => {
     const input: MaintainPlanInput = {
@@ -138,6 +165,7 @@ describe('computePlan pure function', () => {
           ],
         },
       },
+      routerState: matchedNineState(),
     };
 
     const res = computePlan(input);
@@ -171,6 +199,7 @@ describe('computePlan pure function', () => {
           ],
         },
       },
+      routerState: matchedNineState(),
     };
 
     const res = computePlan(input);
