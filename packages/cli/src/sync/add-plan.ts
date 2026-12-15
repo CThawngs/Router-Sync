@@ -414,7 +414,7 @@ function findAvailableModelsForProvider(
     found = true;
     for (const modelId of candidateModelIds) modelIds.add(modelId);
   }
-  return found ? modelIds : undefined;
+  return found && modelIds.size > 0 ? modelIds : undefined;
 }
 
 function readLiveRouterState(db: SqliteDriver): {
