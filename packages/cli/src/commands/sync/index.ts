@@ -19,6 +19,10 @@ export {
   type ApplyPlanCommandOptions,
 } from './apply-plan-cli.js';
 export {
+  runAddPlanCommand,
+  type AddPlanCommandOptions,
+} from './add-plan-cli.js';
+export {
   scanAll,
   buildProviderLive,
 } from './sync-scan.js';

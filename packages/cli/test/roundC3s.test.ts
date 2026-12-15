@@ -218,6 +218,7 @@ describe('C3s S0d valid grant reaches write layer on tmp DB copy', () => {
         '  - id: nine',
         '    adapter: 9router',
         '    write: db',
+        '    isolated: true',
         '    db:',
         `      path: ${db}`,
         '    reload:',

@@ -29,3 +29,16 @@ describe('command-classification: apply-plan', () => {
     ).toBe('interactive');
   });
 });
+
+describe('command-classification: add-plan', () => {
+  it('registers the preview-only add-plan command as short', () => {
+    expect(COMMAND_CLASSES['add-plan']).toBe('short');
+  });
+
+  it('classifies add-plan argv as short', () => {
+    const hash = 'a'.repeat(64);
+    expect(
+      classifyCommand(['add-plan', '--file', 'plan.json', '--expected-plan-hash', hash])
+    ).toBe('short');
+  });
+});

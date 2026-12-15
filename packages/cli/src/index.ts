@@ -47,6 +47,7 @@ import {
   runSyncStatusCommand,
   runOmniRouteBackfillCliCommand,
   runApplyPlanCommand,
+  runAddPlanCommand,
 } from './commands/sync/index.js';
 import { runRankCommand } from './commands/rank.js';
 import { installWatchdog } from './watchdog.js';
@@ -136,7 +137,11 @@ function readPackageVersion(): string {
   }
 }
 
-export function createCliProgram(): Command {
+export interface CliProgramOptions {
+  fetchFn?: typeof fetch | undefined;
+}
+
+export function createCliProgram(options: CliProgramOptions = {}): Command {
   const program = new Command();
 
   program
@@ -1189,6 +1194,32 @@ export function createCliProgram(): Command {
           configPath: opts.config,
           stateDir: opts.stateDir,
           json: Boolean(opts.json),
+        });
+      }
+    );
+
+  program
+    .command('add-plan')
+    .allowUnknownOption(false)
+    .exitOverride()
+    .description('Preview a hash-locked 9Router model-registration and combo-insertion plan (read-only)')
+    .requiredOption('--file <path>', 'Path to add-plan JSON file (schemaVersion: 1)')
+    .requiredOption('--expected-plan-hash <hash>', 'Expected 64-character SHA-256 hex digest of canonical plan body')
+    .option('-c, --config <path>', 'Optional path to routersync configuration file')
+    .option('--json', 'Output the preview as JSON')
+    .action(
+      async (opts: {
+        file: string;
+        expectedPlanHash: string;
+        config?: string;
+        json?: boolean;
+      }) => {
+        await runAddPlanCommand({
+          filePath: opts.file,
+          expectedPlanHash: opts.expectedPlanHash,
+          configPath: opts.config,
+          json: Boolean(opts.json),
+          fetchFn: options.fetchFn,
         });
       }
     );
