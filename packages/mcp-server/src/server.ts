@@ -59,7 +59,7 @@ import {
   readConfiguredMaxWeeklySessionsReadOnly,
   registerCostReportTool,
 } from './cost-report.js';
-import { registerIntentAndDigestTools } from './intent-and-digest.js';
+import { registerIntentAndDigestTools, type BuildDigestFn } from './intent-and-digest.js';
 import { registerTickIfDueTool, type SpawnTickFn } from './tick-if-due.js';
 import {
   buildListStrategiesPayload,
@@ -138,6 +138,7 @@ export interface ServerOptions {
   mockCatalog?: ModelInfo[] | undefined;
   nowMs?: (() => number) | number | undefined;
   spawnTickFn?: SpawnTickFn | undefined;
+  buildDigestFn?: BuildDigestFn | undefined;
 }
 
 interface ToolResponse {
@@ -1805,6 +1806,7 @@ export function createRouterSyncMcpServer(options: ServerOptions = {}): McpServe
     getAllCombos,
     getAllCatalog,
     resolveNowMs,
+    buildDigestFn: options.buildDigestFn,
   });
 
   // 28. tick_if_due (Tier 3 Freshness-Gated Detached Tick Trigger — C45-WP7)

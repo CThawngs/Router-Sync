@@ -8,6 +8,7 @@ import {
   createRouterSyncMcpServer,
   READ_ONLY_TOOL_NAMES,
   ALL_MCP_TOOL_NAMES,
+  type BuildDigestFn,
 } from '../src/index.js';
 import { appendApplyReceipt, type ComboDefinition, type ModelInfo } from '@routersync/core';
 
@@ -92,11 +93,15 @@ describe('WS-3 MCP Tools: optimize_combo_for_intent & daily_digest_report', () =
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
-  async function connectClient(nowMs?: number) {
+  async function connectClient(
+    nowMs?: number,
+    extra: { combos?: ComboDefinition[]; buildDigestFn?: BuildDigestFn } = {}
+  ) {
     const server = createRouterSyncMcpServer({
-      mockCombos: MOCK_COMBOS,
+      mockCombos: extra.combos ?? MOCK_COMBOS,
       mockCatalog: MOCK_CATALOG,
       ...(nowMs !== undefined ? { nowMs } : {}),
+      ...(extra.buildDigestFn !== undefined ? { buildDigestFn: extra.buildDigestFn } : {}),
     });
     const client = new Client({ name: 'ws3-test-client', version: '1.0.0' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -205,6 +210,71 @@ describe('WS-3 MCP Tools: optimize_combo_for_intent & daily_digest_report', () =
       expect(digest['providerHealth'].rateLimited429Count).toBe(1);
       expect(JSON.stringify(digest)).not.toContain(dummySecret);
       expect(fs.readdirSync(stateDir).sort()).toEqual(beforeFiles);
+    } finally {
+      await mcp.close();
+    }
+  });
+
+  it('enforces MCP-layer sanitizeObject defense-in-depth on both optimize_combo_for_intent and daily_digest_report (M5)', async () => {
+    const fakeSk = ['sk', 'ant-api03-1234567890abcdef1234'].join('-');
+    const fakeJwt = [
+      ['ey', 'J'].join(''),
+      'hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123456',
+    ].join('');
+    const fakeBearer = `Bearer ${fakeJwt}`;
+
+    const taintedCombos: ComboDefinition[] = [
+      {
+        id: 'combo-tainted',
+        name: 'Tainted-Combo',
+        strategy: 'fallback',
+        models: [`openrouter/leaked-route?api_key=${fakeSk}`, 'google/gemini-3.0-flash:free'],
+        managed: true,
+        minSteps: 2,
+        freeOnly: true,
+      },
+    ];
+
+    const mcp = await connectClient(Date.parse('2026-12-16T02:00:00.000Z'), {
+      combos: taintedCombos,
+      buildDigestFn: () => ({
+        windowHours: 24,
+        totalTicks: 1,
+        notes: [`upstream=${fakeSk}`, `header=${fakeBearer}`],
+        secretToken: fakeSk,
+        readOnly: true,
+        diskWrites: 0,
+      }),
+    });
+
+    try {
+      const intentPayload = await mcp.call('optimize_combo_for_intent', {
+        comboName: 'Tainted-Combo',
+        allowedProviders: ['gemini', fakeBearer],
+        freeOnly: true,
+      });
+      const serializedIntent = JSON.stringify(intentPayload);
+      expect(serializedIntent).not.toContain(fakeSk);
+      expect(serializedIntent).not.toContain(fakeJwt);
+      expect(intentPayload['currentComboModels'][0]).toContain('[REDACTED_SECRET]');
+      expect(intentPayload['constraints'].allowedProviders).toContain('[REDACTED_SECRET]');
+
+      const directComboSecret = await mcp.call('optimize_combo_for_intent', {
+        comboName: `Custom-${fakeSk}`,
+        freeOnly: true,
+      });
+      expect(JSON.stringify(directComboSecret)).not.toContain(fakeSk);
+      expect(directComboSecret['comboName']).toContain('[REDACTED_SECRET]');
+
+      const digestPayload = await mcp.call('daily_digest_report', { windowHours: 24 });
+      const serializedDigest = JSON.stringify(digestPayload);
+      expect(serializedDigest).not.toContain(fakeSk);
+      expect(serializedDigest).not.toContain(fakeJwt);
+      expect(digestPayload['notes']).toEqual([
+        'upstream=[REDACTED_SECRET]',
+        'header=Bearer [REDACTED_SECRET]',
+      ]);
+      expect(digestPayload['secretToken']).toBe('[REDACTED_SECRET]');
     } finally {
       await mcp.close();
     }

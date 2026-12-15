@@ -193,6 +193,118 @@ describe('WS-3 Core: Intent Combo Optimizer & Automated Daily Digest', () => {
       expect(freeRes.overrides.profileYamlSnippet).toContain('freeOnly: true');
       expect(freeRes.overrides.rankingYamlSnippet).toContain('comboOverrides:');
     });
+
+    it('rejects prompt-priced models ($prompt > 0, $completion === 0) when freeOnly=true (M1)', () => {
+      const promptPriced: ModelInfo = {
+        id: 'deceptive/prompt-priced-coder:free',
+        provider: 'openrouter',
+        contextLength: 512_000,
+        modalities: ['text'],
+        pricing: { promptCostPerToken: 0.000001, completionCostPerToken: 0 },
+        capabilities: { functionCalling: true },
+        status: 'active',
+      };
+      const catalog = [...CANDIDATES, promptPriced];
+
+      const freeRes = optimizeComboForIntent(catalog, { freeOnly: true, taskFocus: 'coding' });
+      expect(freeRes.recommendedModels).not.toContain('deceptive/prompt-priced-coder:free');
+
+      const paidAllowedRes = optimizeComboForIntent(catalog, { freeOnly: false, taskFocus: 'coding' });
+      expect(paidAllowedRes.recommendedModels).toContain('deceptive/prompt-priced-coder:free');
+    });
+
+    it('rejects otherwise-eligible free chat models below minContextTokens threshold (M2)', () => {
+      const shortCtx: ModelInfo = {
+        id: 'openrouter/short-ctx-coder-32b:free',
+        provider: 'openrouter',
+        contextLength: 128_000,
+        modalities: ['text'],
+        pricing: { promptCostPerToken: 0, completionCostPerToken: 0 },
+        capabilities: { functionCalling: true },
+        status: 'active',
+      };
+      const missingCtx: ModelInfo = {
+        id: 'openrouter/missing-ctx-coder-32b:free',
+        provider: 'openrouter',
+        modalities: ['text'],
+        pricing: { promptCostPerToken: 0, completionCostPerToken: 0 },
+        capabilities: { functionCalling: true },
+        status: 'active',
+      };
+      const catalog = [...CANDIDATES, shortCtx, missingCtx];
+
+      const res256k = optimizeComboForIntent(catalog, { query: 'free coding 256k' });
+      expect(res256k.constraints.minContextTokens).toBe(256_000);
+      expect(res256k.recommendedModels).not.toContain('openrouter/short-ctx-coder-32b:free');
+      expect(res256k.recommendedModels).not.toContain('openrouter/missing-ctx-coder-32b:free');
+
+      const res128k = optimizeComboForIntent(catalog, { freeOnly: true, minContextTokens: 128_000 });
+      expect(res128k.recommendedModels).toContain('openrouter/short-ctx-coder-32b:free');
+      expect(res128k.recommendedModels).not.toContain('openrouter/missing-ctx-coder-32b:free');
+    });
+
+    it('excludes blockedProviders by direct provider and vendor prefix even when $0/$0 and >=256k (M3)', () => {
+      const directOpenAiFree: ModelInfo = {
+        id: 'gpt-4.1-coder:free',
+        provider: 'openai',
+        contextLength: 512_000,
+        modalities: ['text'],
+        pricing: { promptCostPerToken: 0, completionCostPerToken: 0 },
+        capabilities: { functionCalling: true },
+        status: 'active',
+      };
+      const vendorPrefixedOpenAiFree: ModelInfo = {
+        id: 'openai/gpt-4.1-mini:free',
+        provider: 'openrouter',
+        contextLength: 512_000,
+        modalities: ['text'],
+        pricing: { promptCostPerToken: 0, completionCostPerToken: 0 },
+        capabilities: { functionCalling: true },
+        status: 'active',
+      };
+      const catalog = [...CANDIDATES, directOpenAiFree, vendorPrefixedOpenAiFree];
+
+      const blockedRes = optimizeComboForIntent(catalog, {
+        query: 'free coding 256k, no openai',
+      });
+      expect(blockedRes.constraints.allowedProviders).toEqual([]);
+      expect(blockedRes.constraints.blockedProviders).toContain('openai');
+      expect(blockedRes.recommendedModels).not.toContain('gpt-4.1-coder:free');
+      expect(blockedRes.recommendedModels).not.toContain('openai/gpt-4.1-mini:free');
+      expect(blockedRes.recommendedModels).toContain('google/gemini-2.5-pro:free');
+
+      const unblockedRes = optimizeComboForIntent(catalog, {
+        query: 'free coding 256k',
+      });
+      expect(unblockedRes.recommendedModels).toContain('gpt-4.1-coder:free');
+      expect(unblockedRes.recommendedModels).toContain('openai/gpt-4.1-mini:free');
+
+      // Direct provider block when model ID has a different vendor prefix (p='openrouter', vp='qwen')
+      const noOpenRouterRes = optimizeComboForIntent(catalog, {
+        query: 'free coding 256k, no openrouter',
+      });
+      expect(noOpenRouterRes.constraints.blockedProviders).toContain('openrouter');
+      expect(noOpenRouterRes.recommendedModels).not.toContain('qwen/qwen-3-coder-32b:free');
+      expect(noOpenRouterRes.recommendedModels).toContain('google/gemini-2.5-pro:free');
+    });
+
+    it('JSON-escapes quotes and scrubs secrets in comboName YAML snippets (CTO P2)', () => {
+      const fakeKey = ['sk', 'ant-api03-1234567890abcdef1234'].join('-');
+      const res = optimizeComboForIntent(CANDIDATES, {
+        comboName: `Dev "Quoted" ${fakeKey}`,
+        freeOnly: true,
+      });
+
+      expect(res.comboName).toBe('Dev "Quoted" [REDACTED_SECRET]');
+      expect(res.comboName).not.toContain(fakeKey);
+      expect(res.overrides.profileYamlSnippet).toContain(
+        'targetCombo: "Dev \\"Quoted\\" [REDACTED_SECRET]"'
+      );
+      expect(res.overrides.rankingYamlSnippet).toContain(
+        '  "Dev \\"Quoted\\" [REDACTED_SECRET]":'
+      );
+      expect(JSON.stringify(res)).not.toContain(fakeKey);
+    });
   });
 
   describe('buildDailyDigestReport', () => {
@@ -355,6 +467,102 @@ describe('WS-3 Core: Intent Combo Optimizer & Automated Daily Digest', () => {
       expect(serialized).not.toContain(fakeKey);
       expect(serialized).not.toContain('alice');
       expect(serialized).not.toContain('secret.sqlite');
+    });
+
+    it('excludes HMAC-valid receipts with readBackVerified=false or success=false from verifiedApplies (M4)', () => {
+      const stateDir = path.join(tmpDir, 'unverified-state');
+      fs.mkdirSync(stateDir, { recursive: true });
+      const nowMs = Date.parse('2026-12-16T02:00:00.000Z');
+
+      // 1. success=true but readBackVerified=false (auto-safe with removedModels) -> MUST NOT count
+      appendApplyReceipt(stateDir, {
+        target: 'router:9router/9Router-Unverified-Auto',
+        planHash: '1'.repeat(64),
+        appliedAt: '2026-12-15T19:00:00.000Z',
+        appliedAtLevel: 'auto-safe',
+        authorizedVia: 'standing-consent',
+        success: true,
+        readBackVerified: false,
+        readBackLevel: 'none',
+        rolledBack: false,
+        snapshotOrBackupRef: 'snap-unverified-1',
+        build: 'test@1.0.0',
+        operation: 'sync-removal',
+        source: 'routersync-cli',
+        sourceOrigin: 'verified',
+        removedModels: [
+          {
+            provider: 'openrouter',
+            modelId: 'vendor/unverified-removal:free',
+            inProviderCatalog: false,
+            removalPath: 'absence-only',
+            firstObservedAbsentAt: '2026-12-14T19:00:00.000Z',
+            removedAt: '2026-12-15T19:00:00.000Z',
+            removalSettleMs: 86_400_000,
+            qualifyingScanCount: 4,
+          },
+        ],
+      });
+
+      // 2. success=true but readBackVerified=false (propose) -> MUST NOT count
+      appendApplyReceipt(stateDir, {
+        target: 'router:9router/9Router-Unverified-Propose',
+        planHash: '2'.repeat(64),
+        appliedAt: '2026-12-15T20:00:00.000Z',
+        appliedAtLevel: 'propose',
+        authorizedVia: 'interactive-tty',
+        success: true,
+        readBackVerified: false,
+        readBackLevel: 'none',
+        rolledBack: false,
+        snapshotOrBackupRef: 'snap-unverified-2',
+        build: 'test@1.0.0',
+        operation: 'rank-apply',
+        source: 'routersync-cli',
+        sourceOrigin: 'verified',
+      });
+
+      // 3. success=false with readBackVerified=true -> MUST NOT count
+      appendApplyReceipt(stateDir, {
+        target: 'router:9router/9Router-Failed-Success',
+        planHash: '3'.repeat(64),
+        appliedAt: '2026-12-15T21:00:00.000Z',
+        appliedAtLevel: 'auto-safe',
+        authorizedVia: 'standing-consent',
+        success: false,
+        readBackVerified: true,
+        readBackLevel: 'L2',
+        rolledBack: false,
+        snapshotOrBackupRef: 'snap-failed-3',
+        build: 'test@1.0.0',
+        operation: 'rank-apply',
+        source: 'routersync-cli',
+        sourceOrigin: 'verified',
+      });
+
+      // 4. Control: 1 genuine verified receipt -> MUST count
+      appendApplyReceipt(stateDir, {
+        target: 'router:9router/9Router-Verified',
+        planHash: '4'.repeat(64),
+        appliedAt: '2026-12-15T22:00:00.000Z',
+        appliedAtLevel: 'auto-safe',
+        authorizedVia: 'standing-consent',
+        success: true,
+        readBackVerified: true,
+        readBackLevel: 'L2',
+        rolledBack: false,
+        snapshotOrBackupRef: 'snap-verified-4',
+        build: 'test@1.0.0',
+        operation: 'rank-apply',
+        source: 'routersync-cli',
+        sourceOrigin: 'verified',
+      });
+
+      const report = buildDailyDigestReport({ stateDir, windowHours: 24, nowMs });
+      expect(report.verifiedApplies).toEqual({ propose: 0, autoSafe: 1, total: 1 });
+      expect(report.modelsRemovedCount).toBe(0);
+      expect(report.modelsRemoved).toEqual([]);
+      expect(report.rollbacks).toBe(0);
     });
   });
 });

@@ -13,15 +13,19 @@ import {
   buildDailyDigestReport,
   optimizeComboForIntent,
   type ComboDefinition,
+  type DailyDigestOptions,
   type ModelInfo,
 } from '@routersync/core';
 import { sanitizeObject } from './sanitize.js';
 import { resolveStatePaths } from './state.js';
 
+export type BuildDigestFn = (options: DailyDigestOptions) => unknown;
+
 export interface IntentAndDigestToolOptions {
   getAllCombos: () => Promise<ComboDefinition[]>;
   getAllCatalog: () => Promise<ModelInfo[]>;
   resolveNowMs: () => number;
+  buildDigestFn?: BuildDigestFn | undefined;
 }
 
 export function registerIntentAndDigestTools(
@@ -143,7 +147,8 @@ export function registerIntentAndDigestTools(
     },
     async (args) => {
       const paths = resolveStatePaths();
-      const report = buildDailyDigestReport({
+      const buildDigest = options.buildDigestFn ?? buildDailyDigestReport;
+      const report = buildDigest({
         stateDir: paths.stateDir,
         windowHours: args.windowHours,
         nowMs: options.resolveNowMs(),

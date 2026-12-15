@@ -1,3 +1,4 @@
+import { sanitizeUntrustedString } from '../domain/sanitize.js';
 import type { ModelInfo } from '../domain/schema.js';
 
 export type IntentTaskFocus = 'coding' | 'agent' | 'reasoning' | 'fast' | 'general';
@@ -68,7 +69,7 @@ function meta(id: string): [IntentSizeClass, string | null, readonly [number, nu
 
 export function optimizeComboForIntent(list: readonly ModelInfo[], req: IntentOptimizationRequest = {}) {
   const cs = parseIntentQuery(req), { freeOnly, allowedProviders: alw, blockedProviders: blk, minContextTokens: minC, requiredModalities: rMod, taskFocus: f } = cs;
-  const cn = (req.comboName ?? 'default-combo').trim() || 'default-combo', seen = new Set<string>();
+  const cn = sanitizeUntrustedString((req.comboName ?? 'default-combo').trim(), 120) || 'default-combo', jn = JSON.stringify(cn), seen = new Set<string>();
   const out = list.flatMap((m) => {
     if (!m.id || seen.has(m.id) || m.status === 'dead' || m.status === 'quarantined' || NC.test(m.id)) return [];
     seen.add(m.id);
@@ -98,8 +99,8 @@ export function optimizeComboForIntent(list: readonly ModelInfo[], req: IntentOp
   return {
     comboName: cn, constraints: cs, recommendedModels: rec, rankedCandidates: rc, invariantI3Satisfied: rec.length >= 2,
     overrides: {
-      profileYamlSnippet: `general:\n  workload: ${wl}\n  costPreference: ${freeOnly ? 'free-only' : 'performance-first'}\n  preferredProviders: [${alw.join(', ')}]\n  excludedProviders: [${blk.join(', ')}]\ncombos:\n  - targetCombo: "${cn}"\n    strategy: ${st}\n    minSteps: 2\n    freeOnly: ${freeOnly}`,
-      rankingYamlSnippet: ['comboOverrides:', `  "${cn}":`, ...(alw.length ? [`    providerPriority: [${alw.join(', ')}]`] : []), ...(rec.length ? ['    tierRules:', '      tier1:', ...rec.slice(0, 5).map((id) => `        - "${id}"`)] : [])].join('\n'),
+      profileYamlSnippet: `general:\n  workload: ${wl}\n  costPreference: ${freeOnly ? 'free-only' : 'performance-first'}\n  preferredProviders: [${alw.join(', ')}]\n  excludedProviders: [${blk.join(', ')}]\ncombos:\n  - targetCombo: ${jn}\n    strategy: ${st}\n    minSteps: 2\n    freeOnly: ${freeOnly}`,
+      rankingYamlSnippet: ['comboOverrides:', `  ${jn}:`, ...(alw.length ? [`    providerPriority: [${alw.join(', ')}]`] : []), ...(rec.length ? ['    tierRules:', '      tier1:', ...rec.slice(0, 5).map((id) => `        - ${JSON.stringify(id)}`)] : [])].join('\n'),
     },
     readOnly: true as const, directDbWrites: 0 as const, llmCalls: 0 as const,
   };
