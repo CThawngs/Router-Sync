@@ -31,6 +31,7 @@ import {
   AddPlanApplyError,
   applyAddPlanToNineRouterDb,
 } from '../src/sync/add-plan-apply.js';
+import { backupSqliteDbAtPath } from '../src/sync/write.js';
 
 const TEMP_DIRS: string[] = [];
 const CREDENTIAL_CANARY = 'add-plan-apply-credential-canary-must-not-leak';
@@ -1169,5 +1170,150 @@ describe('C159 PR-A rework — negative guards, read-back fences and hot-table f
     });
     expect(fs.readdirSync(fixture.backupsDir)).toEqual([]);
     expect(hashAllTablesByName(fixture.dbPath)).toEqual(before);
+  });
+});
+
+describe('C159 PR-A Wave 2C — final mutant-killing negative tests', () => {
+  function setup(): {
+    fixture: FixturePaths;
+    base: Parameters<typeof applyAddPlanToNineRouterDb>[0];
+  } {
+    const fixture = createNineRouter062Fixture();
+    const { rawJson, planHash } = makeRawPlan();
+    return {
+      fixture,
+      base: {
+        dbPath: fixture.dbPath,
+        plan: validateAndVerifyAddPlan(rawJson, planHash),
+        expectedPlanHash: planHash,
+        backupsDir: fixture.backupsDir,
+        stateDir: fixture.stateDir,
+        availableModels: makeAvailableModels('0.6.2'),
+        sandboxRehearsal: true,
+      },
+    };
+  }
+
+  function execSql(dbPath: string, ...statements: string[]): void {
+    const db = new Database(dbPath);
+    try {
+      for (const s of statements) db.exec(s);
+    } finally {
+      db.close();
+    }
+  }
+
+  const TAMPER_SETTINGS = (p: string): void =>
+    execSql(p, `UPDATE settings SET data = '{"tampered":1}' WHERE id = 1`);
+
+  async function capture(run: () => Promise<unknown>): Promise<AddPlanApplyError> {
+    try {
+      await run();
+    } catch (err) {
+      expect(err).toBeInstanceOf(AddPlanApplyError);
+      return err as AddPlanApplyError;
+    }
+    throw new Error('expected applyAddPlanToNineRouterDb to reject');
+  }
+
+  it('detects an extra cold table created after the pre-snapshot (table-set size mismatch)', async () => {
+    const { fixture, base } = setup();
+    const err = await capture(() =>
+      applyAddPlanToNineRouterDb({
+        ...base,
+        backupFn: (dbPath, dir, router, opts) => {
+          const backup = backupSqliteDbAtPath(dbPath, dir, router, opts);
+          execSql(dbPath, 'CREATE TABLE extra_cold_table (id TEXT)');
+          return backup;
+        },
+      })
+    );
+    expect(err.code).toBe('add-plan-readback-failed');
+    expect(String(err)).toContain('non-target table set mismatch');
+    expect(readApplyHistory(fixture.stateDir).present).toBe(true);
+  });
+
+  it('detects a rogue combo row appearing during the write (combos count mismatch) and rolls back', async () => {
+    const { fixture, base } = setup();
+    execSql(
+      fixture.dbPath,
+      `CREATE TRIGGER rogue_combo AFTER UPDATE ON combos BEGIN
+         INSERT OR IGNORE INTO combos (id, name, models, kind, createdAt, updatedAt)
+         VALUES ('rogue-id', 'RogueCombo', '[]', NULL, '2026-01-01', '2026-01-01');
+       END;`
+    );
+    const err = await capture(() => applyAddPlanToNineRouterDb(base));
+    expect(err.code).toBe('add-plan-readback-failed');
+    expect(String(err)).toContain('combos count mismatch');
+    expect(err.rolledBack).toBe(true);
+    const db = new Database(fixture.dbPath, { readonly: true });
+    try {
+      expect((db.prepare("SELECT COUNT(*) AS n FROM combos WHERE name = 'RogueCombo'").get() as { n: number }).n).toBe(0);
+      expect((db.prepare("SELECT COUNT(*) AS n FROM kv WHERE key LIKE '%muse-ember%'").get() as { n: number }).n).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('refuses to restore from a backup that fails PRAGMA integrity_check (rolledBack false)', async () => {
+    const { base } = setup();
+    const err = await capture(() =>
+      applyAddPlanToNineRouterDb({
+        ...base,
+        afterWriteBeforeVerifyHook: TAMPER_SETTINGS,
+        backupFn: (dbPath, dir, router, opts) => {
+          const backup = backupSqliteDbAtPath(dbPath, dir, router, opts);
+          // Append one orphan page and bump the header page count: data stays readable, but
+          // PRAGMA integrity_check reports the page as "never used" and cannot return 'ok'.
+          const fd = fs.openSync(backup.path, 'r+');
+          try {
+            const header = Buffer.alloc(100);
+            fs.readSync(fd, header, 0, 100, 0);
+            const rawPageSize = header.readUInt16BE(16);
+            const pageSize = rawPageSize === 1 ? 65536 : rawPageSize;
+            const pageCount = header.readUInt32BE(28);
+            fs.writeSync(fd, Buffer.alloc(pageSize), 0, pageSize, pageCount * pageSize);
+            const bumped = Buffer.alloc(4);
+            bumped.writeUInt32BE(pageCount + 1, 0);
+            fs.writeSync(fd, bumped, 0, 4, 28);
+          } finally {
+            fs.closeSync(fd);
+          }
+          return backup;
+        },
+      })
+    );
+    expect(err.code).toBe('add-plan-readback-failed');
+    expect(err.rolledBack).toBe(false);
+  });
+
+  it('reports rolledBack false when the restored state still differs from the pre-snapshot', async () => {
+    const { base } = setup();
+    const err = await capture(() =>
+      applyAddPlanToNineRouterDb({
+        ...base,
+        afterWriteBeforeVerifyHook: TAMPER_SETTINGS,
+        backupFn: (dbPath, dir, router, opts) => {
+          const backup = backupSqliteDbAtPath(dbPath, dir, router, opts);
+          execSql(backup.path, `UPDATE settings SET data = '{"backupDrift":1}' WHERE id = 1`);
+          return backup;
+        },
+      })
+    );
+    expect(err.code).toBe('add-plan-readback-failed');
+    expect(err.rolledBack).toBe(false);
+  });
+
+  it('rejects sandboxRehearsal with a stateDir outside os.tmpdir() before any backup or write', async () => {
+    const { fixture, base } = setup();
+    const before = hashAllTablesByName(fixture.dbPath);
+    const outside = path.resolve('rs-non-tmp-state-dir-must-not-be-created');
+    try {
+      await expect(applyAddPlanToNineRouterDb({ ...base, stateDir: outside })).rejects.toThrow();
+      expect(fs.readdirSync(fixture.backupsDir)).toEqual([]);
+      expect(hashAllTablesByName(fixture.dbPath)).toEqual(before);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
