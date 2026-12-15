@@ -77,10 +77,10 @@ import {
   type RouterModelState,
   type WebhookDeliveryResult,
 } from '@routersync/core';
-import type { ComboDefinition, Plan, WriteAuditContext } from '@routersync/adapter-sdk';
+import type { ComboDefinition, HarnessProviderCatalog, Plan, WriteAuditContext } from '@routersync/adapter-sdk';
 import { cliBuildIdentifier } from '../sync/write.js';
 import { OpenRouterCatalogSource } from '@routersync/sources';
-import { defaultBackupsDir, runAutoSafeAddPass } from '../sync/add-plan-generator.js';
+import { defaultBackupsDir, runAutoSafeAddPass, runAvailableInsertPass } from '../sync/add-plan-generator.js';
 import {
   detectDirectWriteDrift,
   resolveSyncStateDirReadOnly,
@@ -4180,17 +4180,19 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               roNine.close();
             }
             const orRows = await new OpenRouterCatalogSource({ fetchFn: strictAccounting.fetchFn }).fetchCatalog();
+            const addSnapshots = [{ sourceUrl: 'https://openrouter.ai/api/v1/models', retrievedAt: nowIso, models: orRows }];
+            const addAvailable = {
+              runtimeVersion: nineVersion,
+              byProvider: new Map([[canonicalProviderId('openrouter'), new Set(orRows.map((m) => m.id))]]),
+            };
             const addRes = await runAutoSafeAddPass({
               dbPath: nineDb,
               stateDir: sDir,
-              backupsDir: defaultBackupsDir(),
+              backupsDir: defaultBackupsDir(options.stateDir),
               rankingConfig: addRank.config,
               combos: addCombos,
-              snapshots: [{ sourceUrl: 'https://openrouter.ai/api/v1/models', retrievedAt: nowIso, models: orRows }],
-              availableModels: {
-                runtimeVersion: nineVersion,
-                byProvider: new Map([[canonicalProviderId('openrouter'), new Set(orRows.map((m) => m.id))]]),
-              },
+              snapshots: addSnapshots,
+              availableModels: addAvailable,
               issueToken: (addPlanHash, addTargets) =>
                 issueStandingConsentApprovalToken({ stateDir: sDir, targetPaths: [nineDb], planHash: addPlanHash, targets: addTargets }).token,
             });
@@ -4206,6 +4208,76 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               });
             } else if (addRes.status === 'failed') {
               recordAutoSafeRollbackAndTripFreeze('router:9router/add-plan', 'router-add-plan', addRes.error, false);
+            }
+            // Branch 2 (0.6.2: Available == live OpenRouter catalog): enabled free models missing from the combo.
+            if (addRes.status !== 'failed' && !autoSafeCircuitTripped && nineVersion === '0.6.2') {
+              const insAdapter = createAdapterForRouter(nineCfg, sDir);
+              const insRes = await runAvailableInsertPass({
+                dbPath: nineDb,
+                rankingConfig: addRank.config,
+                combos: addCombos,
+                snapshots: addSnapshots,
+                availableModels: addAvailable,
+                applyCombo: async (comboName, models, insHash) => {
+                  const insTarget = `router:9router/${comboName}`;
+                  const liveCombo = (await insAdapter.readCombos()).find((c) => c.name === comboName);
+                  if (!liveCombo) return { ok: false, error: 'combo-missing' };
+                  const insPlan: Plan = {
+                    id: `tick-auto-safe-add-${insHash}`,
+                    target: nineCfg.id,
+                    timestamp: nowIso,
+                    additions: [],
+                    modifications: [{ ...liveCombo, models }],
+                    deletions: [],
+                    reasons: { [liveCombo.id]: `tick-auto-safe-add:${insHash}` },
+                  };
+                  const insSnapshot = await insAdapter.createSnapshot();
+                  saveSnapshot(insSnapshot, sDir);
+                  const insAudit: WriteAuditContext = {
+                    operation: 'tick-auto-safe',
+                    planHash: insHash,
+                    source: 'routersync-tick',
+                    build: cliBuildIdentifier(),
+                    stateDir: sDir,
+                    approvalToken: issueStandingConsentApprovalToken({
+                      stateDir: sDir,
+                      targetPaths: [nineDb],
+                      planHash: insHash,
+                      targets: [insTarget],
+                    }).token,
+                    routerTargetId: nineCfg.id,
+                    targets: [insTarget],
+                    appliedAt: nowIso,
+                    appliedAtLevel: 'auto-safe',
+                    authorizedVia: 'standing-consent',
+                    snapshotOrBackupRef: insSnapshot.id,
+                  };
+                  const res = await applyPlanSafe(insAdapter, insPlan, { dryRun: false, audit: insAudit });
+                  if (res.success && res.readBackVerified) return { ok: true };
+                  await compensateRouterWriteAfterFailure({
+                    primaryAudit: insAudit,
+                    targets: [insTarget],
+                    dbPath: nineDb,
+                    receiptIds: res.receiptIds ?? [],
+                    readBackLevel: res.readBackLevel ?? 'db-only',
+                    performRollback: (rbAudit) => insAdapter.rollback(insSnapshot, rbAudit),
+                  });
+                  return { ok: false, error: res.error ?? 'read-back failed' };
+                },
+              });
+              if (insRes.status === 'applied') {
+                newInboxCandidates.push({
+                  id: `auto-safe-inserted-${insRes.planHash}`,
+                  title: `[AUTO-SAFE-APPLIED] Inserted ${insRes.insertedModels?.length ?? 0} available free model(s) by rank`,
+                  type: 'info',
+                  timestamp: nowIso,
+                  body: 'Free, >=128k-context text models already Available were inserted by rank. combos.kind preserved; read-back verified.',
+                  label: 'AUTO-SAFE-APPLIED',
+                  proposed_by: { kind: 'system', source: 'tick' },
+                });
+              } else if (insRes.status === 'failed') {
+                recordAutoSafeRollbackAndTripFreeze('router:9router/add-available', 'router-add-available', insRes.error, false);
+              }
             }
           } catch {
             // Fail closed: a catalog/DB read problem skips additions; removals above are unaffected.
@@ -4235,7 +4307,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
           assertControlledWriteSandbox(cfgFile, 'harness-config');
           const ht = harnessTargets.find((x) => x.harnessId === harnessId);
-          const harnessCatalog: Record<string, { liveModels: string[]; deprecatedModels: string[] }> = {};
+          const harnessCatalog: Record<string, HarnessProviderCatalog> = {};
           for (const hp of ht?.providers ?? []) {
             const rems = hActions
               .filter((a) => a.providerId === hp.providerId && a.action === 'REMOVE_MODEL')
@@ -4243,9 +4315,22 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             const adds = hActions
               .filter((a) => a.providerId === hp.providerId && a.action === 'ADD_MODEL')
               .map((a) => a.modelId);
+            const modelPricing: NonNullable<HarnessProviderCatalog['modelPricing']> = {};
+            for (const addedId of adds) {
+              const l2 = lookupTickL2Entry(hp.providerId, addedId);
+              if (l2) {
+                modelPricing[addedId] = {
+                  price: l2.price,
+                  prompt: l2.inputPrice ?? undefined,
+                  completion: l2.outputPrice ?? undefined,
+                  isZeroPriceHidden: l2.isZeroPriceHidden,
+                };
+              }
+            }
             harnessCatalog[hp.providerId] = {
               liveModels: [...hp.models.filter((m) => !rems.includes(m)), ...adds],
               deprecatedModels: rems,
+              ...(Object.keys(modelPricing).length > 0 ? { modelPricing } : {}),
             };
           }
 

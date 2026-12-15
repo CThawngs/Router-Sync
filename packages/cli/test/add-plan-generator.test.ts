@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalProviderId, issueSandboxTestApprovalToken } from '@routersync/core';
 import { rankingConfigSchema } from '../src/rank/config.js';
 import {
@@ -18,11 +18,18 @@ import {
 } from '../src/sync/add-plan.js';
 import { applyAddPlanToNineRouterDb } from '../src/sync/add-plan-apply.js';
 import {
+  defaultBackupsDir,
   generateAddPlan,
+  generateAvailableInsertions,
   runAutoSafeAddPass,
+  runAvailableInsertPass,
   type CatalogModel,
   type CatalogSnapshot,
 } from '../src/sync/add-plan-generator.js';
+
+
+// Windows CI runners are slow with real SQLite fixtures; keep a generous per-test budget.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const DIRS: string[] = [];
 afterEach(() => {
@@ -225,5 +232,101 @@ describe('runAutoSafeAddPass', () => {
       stateDir: f.stateDir, availableModels: available(), sandboxRehearsal: true,
     });
     expect(res.readBackVerified).toBe(true);
+  });
+});
+
+describe('Branch 2: free models already Available at runtime', () => {
+  const OR_AVAILABLE = ['meta/muse-ember-1.1:free', 'recursive/flint-v1.1:free', 'off/disabled:free', 'paid/avail', 'in/combo:free'];
+  const catalog = (): CatalogModel[] => [
+    ...QUALIFYING,
+    m('off/disabled:free'),
+    m('paid/avail', { pricing: { promptCostPerToken: 0.000001, completionCostPerToken: 0 } }),
+    m('in/combo:free'),
+    m('small/ctx:free', { contextLength: 64_000 }),
+    m('img/only:free', { outputModalities: ['image'] }),
+    m('scaledown/toolcall:free', { contextLength: 1_000_000 }),
+  ];
+  const avail = () => available(OR_AVAILABLE);
+
+  function withDisabled(dbPath: string): void {
+    const db = new Database(dbPath);
+    db.prepare("INSERT INTO kv VALUES ('disabledModels', 'openrouter', ?)").run(JSON.stringify(['off/disabled:free']));
+    db.close();
+  }
+
+  it('Branch 1 never proposes models that are already Available (no dead-end self-match)', () => {
+    const f = fixture();
+    expect(
+      generateAddPlan({ dbPath: f.dbPath, availableModels: avail(), rankingConfig, snapshots: [snap(catalog())], combos: ['9Router-Agent'] })
+    ).toBeNull();
+  });
+
+  it('proposes only free, >=128k, text, chat, enabled, not-in-combo models, capped at 3 per combo', () => {
+    const f = fixture();
+    withDisabled(f.dbPath);
+    const got = generateAvailableInsertions({
+      dbPath: f.dbPath, availableModels: avail(), rankingConfig, snapshots: [snap(catalog())], combos: ['9Router-Agent', '9Router-Dev'],
+    });
+    expect(got.map((p) => p.combo)).toEqual(['9Router-Agent', '9Router-Dev']);
+    const [agent, dev] = got;
+    expect(agent!.added.slice().sort()).toEqual(['openrouter/meta/muse-ember-1.1:free', 'openrouter/recursive/flint-v1.1:free']);
+    expect(dev!.added).toHaveLength(3);
+    expect(dev!.added).toContain('openrouter/in/combo:free');
+    expect(agent!.current.filter((x) => x === 'openrouter/in/combo:free')).toHaveLength(1);
+    const flat = got.flatMap((p) => p.added).join(' ');
+    for (const bad of ['disabled', 'paid/avail', 'small/ctx', 'img/only', 'toolcall']) expect(flat).not.toContain(bad);
+    const capped = generateAvailableInsertions({
+      dbPath: f.dbPath, availableModels: available(['a/1:free', 'a/2:free', 'a/3:free', 'a/4:free', 'a/5:free']), rankingConfig,
+      snapshots: [snap(['a/1:free', 'a/2:free', 'a/3:free', 'a/4:free', 'a/5:free'].map((id) => m(id)))], combos: ['9Router-Dev'],
+    });
+    expect(capped[0]!.added).toHaveLength(3);
+  });
+
+  it('fails closed on a malformed disabledModels row and when the provider connection is inactive', () => {
+    const f = fixture();
+    const db = new Database(f.dbPath);
+    db.prepare("INSERT INTO kv VALUES ('disabledModels', 'openrouter', 'not-json')").run();
+    db.close();
+    const o = { dbPath: f.dbPath, availableModels: avail(), rankingConfig, snapshots: [snap(catalog())], combos: ['9Router-Dev'] };
+    expect(generateAvailableInsertions(o)).toEqual([]);
+    const g = fixture({ orActive: false });
+    expect(generateAvailableInsertions({ ...o, dbPath: g.dbPath })).toEqual([]);
+  });
+
+  it('applies per combo through the injected writer, reports applied, and stops at the first failure', async () => {
+    const f = fixture();
+    const calls: string[] = [];
+    const ok = await runAvailableInsertPass({
+      dbPath: f.dbPath, availableModels: avail(), rankingConfig, snapshots: [snap(catalog())], combos: ['9Router-Agent', '9Router-Dev'],
+      applyCombo: async (combo, models, hash) => {
+        calls.push(combo);
+        expect(hash).toMatch(/^[0-9a-f]{64}$/);
+        expect(models.length).toBeGreaterThan(2);
+        return { ok: true };
+      },
+    });
+    expect(ok.status).toBe('applied');
+    expect(ok.insertedModels).toHaveLength(6);
+    expect(calls).toEqual(['9Router-Agent', '9Router-Dev']);
+    const calls2: string[] = [];
+    const bad = await runAvailableInsertPass({
+      dbPath: f.dbPath, availableModels: avail(), rankingConfig, snapshots: [snap(catalog())], combos: ['9Router-Agent', '9Router-Dev'],
+      applyCombo: async (combo) => (calls2.push(combo), { ok: false, error: 'readback' }),
+    });
+    expect(bad.status).toBe('failed');
+    expect(calls2).toEqual(['9Router-Agent']);
+    const none = await runAvailableInsertPass({
+      dbPath: f.dbPath, availableModels: available(), rankingConfig, snapshots: [snap([])], combos: ['9Router-Dev'],
+      applyCombo: async () => ({ ok: true }),
+    });
+    expect(none.status).toBe('none');
+  });
+});
+
+describe('defaultBackupsDir', () => {
+  it('anchors backups under an explicit stateDir (sandbox-safe) and keeps the legacy default otherwise', () => {
+    const sd = path.join(os.tmpdir(), 'rs-ws2-state');
+    expect(defaultBackupsDir(sd)).toBe(path.join(path.resolve(sd), 'backups'));
+    expect(defaultBackupsDir()).toMatch(/routersync[\\/]backups$/);
   });
 });

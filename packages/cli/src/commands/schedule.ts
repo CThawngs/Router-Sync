@@ -388,7 +388,7 @@ export function buildTickScheduleArtifacts(
     watchdogMs?: number | undefined;
   } = {}
 ): ScheduleArtifacts {
-  const mode = resolveAutonomyMode(options.mode);
+  const mode = resolveAutonomyMode(options.mode, { allowAutoSafe: true });
   const args = ['tick', '--mode', mode];
   if (options.configPath) {
     args.push('-c', path.resolve(options.configPath));
@@ -433,7 +433,7 @@ export function resolveHarnessSchedulePlan(
     options.intervalMinutes !== undefined
       ? validateIntervalMinutes(options.intervalMinutes)
       : DEFAULT_INTERVAL_MINUTES;
-  const mode = resolveAutonomyMode(options.mode);
+  const mode = resolveAutonomyMode(options.mode, { allowAutoSafe: true });
   const inv = options.invocation ?? resolveTickInvocation();
   const osArtifacts = buildTickScheduleArtifacts({
     intervalMinutes: minutes,
@@ -633,7 +633,7 @@ function isSystemdUserAvailable(run: ScheduleSpawnFn): boolean {
 export async function runScheduleCommand(options: RunScheduleCommandOptions = {}): Promise<void> {
   const action = (options.action ?? 'dry-run').toLowerCase();
   const interval = validateIntervalMinutes(options.intervalMinutes);
-  const mode = resolveAutonomyMode(options.mode);
+  const mode = resolveAutonomyMode(options.mode, { allowAutoSafe: true });
   const linuxScheduler = validateLinuxSchedulerMode(options.scheduler);
   const targetPlatform = options.platformOverride ?? process.platform;
   const homeDir = options.homeDir ?? os.homedir();

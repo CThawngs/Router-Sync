@@ -27,6 +27,12 @@ function tick(mode = 'propose') {
 }
 
 describe('C4q Q1: scheduler artifacts', () => {
+  it('accepts --mode auto-safe and bakes it into the scheduled tick command (OPS-SCHED-1)', () => {
+    const { systemdUnit, windowsXml } = tick('auto-safe');
+    expect(systemdUnit).toContain('tick --mode auto-safe');
+    expect(windowsXml).toContain('tick --mode auto-safe');
+    expect(() => tick('bogus')).toThrow(/Unknown --mode/);
+  });
   it('launchd plist has no KeepAlive, keeps StartInterval + RunAtLoad, and log paths', () => {
     const { launchdPlist } = tick();
     expect(launchdPlist).not.toContain('KeepAlive');

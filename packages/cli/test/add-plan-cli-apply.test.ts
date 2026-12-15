@@ -9,10 +9,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJsonStringify, canonicalProviderId } from '@routersync/core';
 import { runAddPlanCommand } from '../src/commands/sync/add-plan-cli.js';
 import { classifyCommand } from '../src/command-classification.js';
+
+
+// Windows CI runners are slow with real SQLite fixtures; keep a generous per-test budget.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const DIRS: string[] = [];
 const realIn = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');

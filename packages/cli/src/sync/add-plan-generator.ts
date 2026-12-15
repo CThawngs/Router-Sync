@@ -43,22 +43,41 @@ export interface GenerateAddPlanOptions {
   maxAddsPerCombo?: number | undefined;
 }
 
-export function defaultBackupsDir(): string {
+export function defaultBackupsDir(stateDir?: string): string {
+  if (stateDir) return path.join(path.resolve(stateDir), 'backups');
   const base = process.env['LOCALAPPDATA'] ?? path.join(os.homedir(), 'AppData', 'Local');
   return path.join(base, 'routersync', 'backups');
 }
 
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** Build a hash-locked plan, or null when nothing safe qualifies (fail-closed). */
-export function generateAddPlan(o: GenerateAddPlanOptions): ValidatedAddPlan | null {
+interface Collected {
+  provider: string;
+  cfg: RankingConfig;
+  combos: ReturnType<typeof readAddPlanLiveStateInSnapshot>['state']['combos'];
+  cands: AddPlanProviderActivation[];
+}
+
+/** Free (>=128k, text-out, chat) candidates. mode 'new' = not Available yet; 'available' = Available, enabled. */
+function collect(o: GenerateAddPlanOptions, mode: 'new' | 'available'): Collected | null {
   const provider = o.provider ?? 'openrouter';
   const pc = canonicalProviderId(provider);
   const cfg = o.rankingConfig;
   const db = openBetterSqlite3(o.dbPath, { readOnly: true, busyTimeoutMs: 2000 });
   let live;
+  const disabled = new Set<string>();
   try {
     live = readAddPlanLiveStateInSnapshot(db);
+    const rows = db
+      .prepare("SELECT value FROM kv WHERE scope = 'disabledModels' AND key IN (?, ?)")
+      .all(provider, pc) as Array<{ value?: unknown }>;
+    for (const r of rows) {
+      try {
+        for (const m of JSON.parse(String(r.value)) as unknown[]) disabled.add(String(m));
+      } catch {
+        return null;
+      }
+    }
   } finally {
     db.close();
   }
@@ -80,6 +99,7 @@ export function generateAddPlan(o: GenerateAddPlanOptions): ValidatedAddPlan | n
     const ctxs = rows.map(({ m }) => m.contextLength);
     const outs = rows.flatMap(({ m }) => m.outputModalities ?? []);
     const everyTextOut = rows.every(({ m }) => m.outputModalities === undefined || m.outputModalities.includes('text'));
+    const known = avail.has(id) || custom.has(id);
     if (
       !free ||
       ctxs.some((c) => c === undefined || c < ADD_PLAN_MIN_CONTEXT_TOKENS) ||
@@ -88,8 +108,8 @@ export function generateAddPlan(o: GenerateAddPlanOptions): ValidatedAddPlan | n
       /toolcall/i.test(id) ||
       isNonChat(id, cfg.nonChatPatterns) ||
       isBlacklisted(id, cfg.blacklist) ||
-      avail.has(id) ||
-      custom.has(id)
+      disabled.has(id) ||
+      known !== (mode === 'available')
     ) {
       continue;
     }
@@ -106,37 +126,55 @@ export function generateAddPlan(o: GenerateAddPlanOptions): ValidatedAddPlan | n
     });
   }
   cands.sort((a, b) => b.evidence.contextTokens - a.evidence.contextTokens || byText(a.model, b.model));
+  return { provider, cfg, combos, cands };
+}
 
+interface Placement {
+  combo: string;
+  current: string[];
+  added: string[];
+}
+
+/** Rank-based insertion (cap per combo) for every target combo. */
+function place(o: GenerateAddPlanOptions, c: Collected): { placed: Placement[]; used: Set<string> } {
   const cap = o.maxAddsPerCombo ?? 3;
-  const insertions: AddPlanComboInsertion[] = [];
+  const placed: Placement[] = [];
   const used = new Set<string>();
   for (const name of [...(o.combos ?? ['9Router-Agent', '9Router-Dev'])].sort(byText)) {
-    const combo = combos.get(name);
+    const combo = c.combos.get(name);
     if (!combo?.modelsAreValid) continue;
     const current = [...combo.models];
     const added: string[] = [];
-    for (const c of cands) {
-      const step = `${provider}/${c.model}`;
+    for (const cand of c.cands) {
+      const step = `${c.provider}/${cand.model}`;
       if (added.length >= cap) break;
       if (current.some((x) => x.toLowerCase() === step.toLowerCase())) continue;
-      const ranked = rankComboModels(name, '9router', [...current, step], cfg).rankedModels.map((r) => r.id);
+      const ranked = rankComboModels(name, '9router', [...current, step], c.cfg).rankedModels.map((r) => r.id);
       const idx = ranked.indexOf(step);
       if (idx < 0) continue;
       const before = new Set(ranked.slice(0, idx));
       current.splice(current.filter((x) => before.has(x)).length, 0, step);
       added.push(step);
-      used.add(c.model);
+      used.add(cand.model);
     }
-    for (const step of added) {
-      insertions.push({ combo: name, model: step, position: current.indexOf(step), reason: 'Auto: free, >=128k context, text output, ranked position.' });
-    }
+    if (added.length > 0) placed.push({ combo: name, current, added });
   }
-  if (insertions.length === 0) return null;
+  return { placed, used };
+}
 
+/** Branch 1: build a hash-locked plan for models not yet Available (custom model + combo insert), or null. */
+export function generateAddPlan(o: GenerateAddPlanOptions): ValidatedAddPlan | null {
+  const c = collect(o, 'new');
+  if (!c) return null;
+  const { placed, used } = place(o, c);
+  const insertions: AddPlanComboInsertion[] = placed.flatMap((p) =>
+    p.added.map((step) => ({ combo: p.combo, model: step, position: p.current.indexOf(step), reason: 'Auto: free, >=128k context, text output, ranked position.' }))
+  );
+  if (insertions.length === 0) return null;
   const body = {
     schemaVersion: 1 as const,
     router: '9router' as const,
-    providerActivations: cands.filter((c) => used.has(c.model)).sort((a, b) => byText(a.model, b.model)),
+    providerActivations: c.cands.filter((x) => used.has(x.model)).sort((a, b) => byText(a.model, b.model)),
     comboInsertions: insertions.sort((a, b) => byText(a.combo, b.combo) || a.position - b.position),
   };
   const plan: ValidatedAddPlan = { ...body, planHash: computeAddPlanHashFromBody(body) };
@@ -144,6 +182,29 @@ export function generateAddPlan(o: GenerateAddPlanOptions): ValidatedAddPlan | n
   return preview.status === 'ready' ? plan : null;
 }
 
+/** Branch 2: free models already Available at runtime (not disabled) that are missing from a target combo. */
+export function generateAvailableInsertions(o: GenerateAddPlanOptions): Placement[] {
+  const c = collect(o, 'available');
+  return c ? place(o, c).placed : [];
+}
+
+export interface AvailableInsertPassOptions extends GenerateAddPlanOptions {
+  applyCombo: (combo: string, models: string[], planHash: string) => Promise<{ ok: boolean; error?: string | undefined }>;
+}
+
+/** Apply Branch-2 insertions one combo at a time; stops at the first failure (caller trips the circuit). */
+export async function runAvailableInsertPass(o: AvailableInsertPassOptions): Promise<AutoSafeAddPassResult> {
+  const inserted: string[] = [];
+  const hashes: string[] = [];
+  for (const p of generateAvailableInsertions(o)) {
+    const planHash = computeAddPlanHashFromBody({ combo: p.combo, models: p.current });
+    const r = await o.applyCombo(p.combo, p.current, planHash);
+    if (!r.ok) return { status: 'failed', planHash, error: r.error ?? 'apply failed', insertedModels: inserted };
+    inserted.push(...p.added);
+    hashes.push(planHash);
+  }
+  return inserted.length > 0 ? { status: 'applied', planHash: hashes.join(','), appliedAtLevel: 'auto-safe', insertedModels: inserted } : { status: 'none' };
+}
 export interface AutoSafeAddPassOptions extends GenerateAddPlanOptions {
   stateDir: string;
   backupsDir: string;

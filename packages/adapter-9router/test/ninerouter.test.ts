@@ -154,6 +154,40 @@ describe('NineRouterAdapter (Tier 3 SQLite + Health)', () => {
     expect(combosRollback).toHaveLength(0);
   });
 
+  it('preserves combos.kind (e.g. "free") when modifying an existing combo', async () => {
+    const seed = new DatabaseSync(tmpDbPath);
+    const now = new Date().toISOString();
+    seed
+      .prepare('INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('combo-free', 'Free Combo', 'free', JSON.stringify(['m1']), now, now);
+    seed.close();
+    const adapter = new NineRouterAdapter({ dbPath: tmpDbPath, isolated: true });
+    const plan: Plan = {
+      id: 'plan_9router_kind',
+      target: '9router',
+      timestamp: new Date().toISOString(),
+      additions: [],
+      modifications: [
+        { id: 'combo-free', name: 'Free Combo', strategy: 'fallback', models: ['m1', 'm2'], managed: true },
+      ],
+      deletions: [],
+      reasons: {},
+    };
+    const res = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: '9router', plan })
+    );
+    expect(res.success).toBe(true);
+    const check = new DatabaseSync(tmpDbPath);
+    const row = check.prepare("SELECT kind, models FROM combos WHERE id = 'combo-free'").get() as {
+      kind: string | null;
+      models: string;
+    };
+    check.close();
+    expect(row.kind).toBe('free');
+    expect(JSON.parse(row.models)).toEqual(['m1', 'm2']);
+  });
+
   // Owner brief 2026-10-15 §4a: serving-path wait ceiling >= 60 s, poll-based.
   // Fake clock: combo NOT listed at 25 s, listed at 40 s → verified. Proves the
   // DEFAULT ceiling (no override) tolerates the Gate L / AT-111 measured
