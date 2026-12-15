@@ -137,7 +137,11 @@ function readPackageVersion(): string {
   }
 }
 
-export function createCliProgram(): Command {
+export interface CliProgramOptions {
+  fetchFn?: typeof fetch | undefined;
+}
+
+export function createCliProgram(options: CliProgramOptions = {}): Command {
   const program = new Command();
 
   program
@@ -1215,6 +1219,7 @@ export function createCliProgram(): Command {
           expectedPlanHash: opts.expectedPlanHash,
           configPath: opts.config,
           json: Boolean(opts.json),
+          fetchFn: options.fetchFn,
         });
       }
     );

@@ -19,12 +19,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { canonicalJsonStringify } from '@routersync/core';
+import {
+  canonicalJsonStringify,
+  canonicalProviderId,
+  type SqliteDriver,
+} from '@routersync/core';
 import {
   AddPlanValidationError,
   openAddPlanReadOnlyDb,
   previewAddPlanAgainstLiveDb,
+  readAddPlanLiveStateInSnapshot,
   validateAndVerifyAddPlan,
+  type AddPlanAvailableModels,
   type AddPlanBlocker,
   type ValidatedAddPlan,
 } from '../src/sync/add-plan.js';
@@ -112,6 +118,21 @@ function makePlan(body: AddPlanBodyInput = makePlanBody()): AddPlanBodyInput & {
   return {
     ...body,
     planHash: canonicalHash(body),
+  };
+}
+
+function makeAvailableModels(
+  runtimeVersion = '0.5.119',
+  providers: Readonly<Record<string, readonly string[]>> = { openrouter: [] }
+): AddPlanAvailableModels {
+  return {
+    runtimeVersion,
+    byProvider: new Map(
+      Object.entries(providers).map(([provider, modelIds]) => [
+        canonicalProviderId(provider),
+        new Set(modelIds),
+      ])
+    ),
   };
 }
 
@@ -231,10 +252,13 @@ function validatePlan(plan: ReturnType<typeof makePlan>): ValidatedAddPlan {
 
 function createCliFixture(
   plan: ReturnType<typeof makePlan>,
-  options: { providerActive?: boolean } = {}
+  options: { providerActive?: boolean; appVersion?: string } = {}
 ): { dbPath: string; planPath: string; configPath: string } {
   const dir = createTempDir();
-  const dbPath = createRouterFixture(options);
+  const dbPath = createRouterFixture({
+    ...options,
+    appVersion: options.appVersion ?? '0.6.2',
+  });
   const planPath = path.join(dir, 'plan.json');
   const configPath = path.join(dir, 'routersync.yaml');
   fs.writeFileSync(planPath, JSON.stringify(plan, null, 2));
@@ -251,6 +275,19 @@ function createCliFixture(
     ].join('\n')
   );
   return { dbPath, planPath, configPath };
+}
+
+function createOpenRouterFetch(modelIds: readonly string[] = []): typeof fetch {
+  return (async () =>
+    new Response(
+      JSON.stringify({
+        data: modelIds.map((id) => ({ id, name: id })),
+      }),
+      {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    )) as typeof fetch;
 }
 
 function blockerCodes(blockers: readonly AddPlanBlocker[]): string[] {
@@ -385,7 +422,7 @@ describe('add-plan v1: read-only live preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
 
     expect(preview.status).toBe('ready');
@@ -431,12 +468,65 @@ describe('add-plan v1: read-only live preflight', () => {
     }
   });
 
+  it('reads all live state from one SQLite snapshot', () => {
+    const dbPath = createRouterFixture({
+      comboModels: ['openrouter/original-model'],
+    });
+    const setupDb = new Database(dbPath);
+    setupDb.pragma('journal_mode = WAL');
+    setupDb.close();
+
+    const reader = openAddPlanReadOnlyDb(dbPath);
+    let mutationInjected = false;
+    const snapshotDriver: SqliteDriver = {
+      exec: (sql) => reader.exec(sql),
+      prepare: (sql) => {
+        const statement = reader.prepare(sql);
+        return {
+          all: (...params) => {
+            const rows = statement.all(...params);
+            if (!mutationInjected && sql.includes('sqlite_master')) {
+              mutationInjected = true;
+              const writer = new Database(dbPath);
+              writer
+                .prepare("UPDATE _meta SET value = '0.6.99' WHERE key = 'appVersion'")
+                .run();
+              writer
+                .prepare('UPDATE combos SET models = ? WHERE name = ?')
+                .run(JSON.stringify(['openrouter/mutated-model']), 'Agent');
+              writer.close();
+            }
+            return rows;
+          },
+          get: (...params) => statement.get(...params),
+          run: (...params) => statement.run(...params),
+        };
+      },
+      transaction: <T>(fn: () => T): T => reader.transaction(fn),
+      pragma: (name) => reader.pragma(name),
+      backup: (destPath) => reader.backup(destPath),
+      close: () => reader.close(),
+    };
+
+    try {
+      const live = readAddPlanLiveStateInSnapshot(snapshotDriver);
+
+      expect(mutationInjected).toBe(true);
+      expect(live.state.appVersion).toBe('0.5.119');
+      expect(live.state.combos.get('Agent')?.models).toEqual([
+        'openrouter/original-model',
+      ]);
+    } finally {
+      reader.close();
+    }
+  });
+
   it('accepts 9Router 0.6.2 for preview-only validation', () => {
     const dbPath = createRouterFixture({ appVersion: '0.6.2' });
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels('0.6.2'),
     });
 
     expect(preview.status).toBe('ready');
@@ -452,7 +542,7 @@ describe('add-plan v1: read-only live preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
 
     expect(preview.status).toBe('rejected');
@@ -461,12 +551,58 @@ describe('add-plan v1: read-only live preflight', () => {
     );
   });
 
+  it('normalizes provider aliases when checking live customModels', () => {
+    const dbPath = createRouterFixture({
+      customModelKeys: ['or|meta/new-free-model|llm'],
+    });
+
+    const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
+      dbPath,
+      availableModels: makeAvailableModels(),
+    });
+
+    expect(preview.status).toBe('rejected');
+    expect(blockerCodes(preview.providerActivations[0].blockers)).toContain(
+      'model-already-custom'
+    );
+  });
+
+  it('fails closed when Available evidence targets a different runtime version', () => {
+    const dbPath = createRouterFixture({ appVersion: '0.6.2' });
+
+    const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
+      dbPath,
+      availableModels: makeAvailableModels('0.5.119'),
+    });
+
+    expect(preview.status).toBe('rejected');
+    expect(blockerCodes(preview.providerActivations[0].blockers)).toContain(
+      'available-models-unverified'
+    );
+  });
+
+  it('fails closed when the provider has no verified Available evidence', () => {
+    const dbPath = createRouterFixture();
+
+    const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
+      dbPath,
+      availableModels: makeAvailableModels('0.5.119', {}),
+    });
+
+    expect(preview.status).toBe('rejected');
+    expect(blockerCodes(preview.providerActivations[0].blockers)).toContain(
+      'available-models-unverified'
+    );
+  });
+
   it('rejects a model already present in Available models', () => {
     const dbPath = createRouterFixture();
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
       dbPath,
-      availableModels: new Set(['openrouter/meta/new-free-model']),
+      availableModels: makeAvailableModels('0.5.119', {
+        openrouter: ['meta/new-free-model'],
+      }),
     });
 
     expect(preview.status).toBe('rejected');
@@ -479,7 +615,7 @@ describe('add-plan v1: read-only live preflight', () => {
     const missingDb = createRouterFixture({ includeProvider: false });
     const missing = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
       dbPath: missingDb,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
     expect(blockerCodes(missing.providerActivations[0].blockers)).toContain(
       'provider-connection-missing'
@@ -488,10 +624,39 @@ describe('add-plan v1: read-only live preflight', () => {
     const inactiveDb = createRouterFixture({ providerActive: false });
     const inactive = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
       dbPath: inactiveDb,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
     expect(blockerCodes(inactive.providerActivations[0].blockers)).toContain(
       'provider-connection-inactive'
+    );
+  });
+
+  it('rejects duplicate provider activations per item', () => {
+    const dbPath = createRouterFixture();
+    const activation = {
+      provider: 'openrouter',
+      model: 'meta/new-free-model',
+      type: 'llm' as const,
+      evidence: makeEvidence(),
+    };
+    const plan = makePlan(
+      makePlanBody({
+        providerActivations: [activation, { ...activation, provider: 'or' }],
+        comboInsertions: [],
+      })
+    );
+
+    const preview = previewAddPlanAgainstLiveDb(validatePlan(plan), {
+      dbPath,
+      availableModels: makeAvailableModels(),
+    });
+
+    expect(preview.status).toBe('rejected');
+    expect(blockerCodes(preview.providerActivations[0].blockers)).toContain(
+      'duplicate-provider-activation'
+    );
+    expect(blockerCodes(preview.providerActivations[1].blockers)).toContain(
+      'duplicate-provider-activation'
     );
   });
 
@@ -500,7 +665,7 @@ describe('add-plan v1: read-only live preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
 
     expect(preview.status).toBe('rejected');
@@ -537,7 +702,7 @@ describe('add-plan v1: read-only live preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(plan), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
 
     expect(blockerCodes(preview.providerActivations[0].blockers)).toContain(
@@ -569,7 +734,7 @@ describe('add-plan v1: read-only live preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(plan), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
 
     expect(blockerCodes(preview.providerActivations[0].blockers)).toContain(
@@ -584,7 +749,7 @@ describe('add-plan v1: combo insertion preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
 
     expect(blockerCodes(preview.comboInsertions[0].blockers)).toContain('combo-not-found');
@@ -597,11 +762,46 @@ describe('add-plan v1: combo insertion preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
 
     expect(blockerCodes(preview.comboInsertions[0].blockers)).toContain(
       'combo-model-already-present'
+    );
+  });
+
+  it('rejects duplicate model insertions in the same combo per item', () => {
+    const dbPath = createRouterFixture();
+    const plan = makePlan(
+      makePlanBody({
+        comboInsertions: [
+          {
+            combo: 'Agent',
+            model: 'openrouter/meta/new-free-model',
+            position: 0,
+            reason: 'First duplicate insertion.',
+          },
+          {
+            combo: 'Agent',
+            model: 'openrouter/meta/new-free-model',
+            position: 1,
+            reason: 'Second duplicate insertion.',
+          },
+        ],
+      })
+    );
+
+    const preview = previewAddPlanAgainstLiveDb(validatePlan(plan), {
+      dbPath,
+      availableModels: makeAvailableModels(),
+    });
+
+    expect(preview.status).toBe('rejected');
+    expect(blockerCodes(preview.comboInsertions[0].blockers)).toContain(
+      'duplicate-combo-insertion'
+    );
+    expect(blockerCodes(preview.comboInsertions[1].blockers)).toContain(
+      'duplicate-combo-insertion'
     );
   });
 
@@ -622,7 +822,7 @@ describe('add-plan v1: combo insertion preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(plan), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
 
     expect(blockerCodes(preview.comboInsertions[0].blockers)).toContain(
@@ -667,7 +867,7 @@ describe('add-plan v1: combo insertion preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(plan), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
 
     expect(blockerCodes(preview.comboInsertions[0].blockers)).toContain(
@@ -717,7 +917,7 @@ describe('add-plan v1: combo insertion preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(plan), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
     const expected = [
       'openrouter/meta/first',
@@ -753,7 +953,7 @@ describe('add-plan v1: combo insertion preflight', () => {
 
     const preview = previewAddPlanAgainstLiveDb(validatePlan(plan), {
       dbPath,
-      availableModels: new Set<string>(),
+      availableModels: makeAvailableModels(),
     });
 
     expect(blockerCodes(preview.comboInsertions[0].blockers)).toContain(
@@ -772,7 +972,7 @@ describe('add-plan v1: CLI boundary', () => {
       logs.push(args.map(String).join(' '));
     });
 
-    const program = createCliProgram();
+    const program = createCliProgram({ fetchFn: createOpenRouterFetch() });
     program.exitOverride();
     program.configureOutput({
       writeOut: () => undefined,
@@ -803,7 +1003,7 @@ describe('add-plan v1: CLI boundary', () => {
     expect(process.exitCode ?? 0).toBe(0);
     expect(logs.join('\n')).not.toContain(CREDENTIAL_CANARY);
 
-    const applyProgram = createCliProgram();
+    const applyProgram = createCliProgram({ fetchFn: createOpenRouterFetch() });
     applyProgram.exitOverride();
     applyProgram.configureOutput({
       writeOut: () => undefined,
@@ -826,6 +1026,89 @@ describe('add-plan v1: CLI boundary', () => {
     ).rejects.toMatchObject({ exitCode: 1 });
   });
 
+  it('uses the live 0.6.2 OpenRouter catalog for Available evidence', async () => {
+    const plan = makePlan();
+    const { planPath, configPath } = createCliFixture(plan);
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
+
+    const program = createCliProgram({
+      fetchFn: createOpenRouterFetch(['meta/new-free-model']),
+    });
+    program.exitOverride();
+    program.configureOutput({
+      writeOut: () => undefined,
+      writeErr: () => undefined,
+    });
+
+    await program.parseAsync([
+      'node',
+      'routersync',
+      'add-plan',
+      '--file',
+      planPath,
+      '--expected-plan-hash',
+      plan.planHash,
+      '--config',
+      configPath,
+      '--json',
+    ]);
+
+    const payload = JSON.parse(logs.join('\n')) as {
+      status: string;
+      providerActivations: Array<{ blockers: Array<{ code: string }> }>;
+    };
+    expect(payload.status).toBe('rejected');
+    expect(
+      payload.providerActivations[0]?.blockers.map((blocker) => blocker.code)
+    ).toContain('model-already-available');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('fails closed when the runtime Available catalog cannot be verified', async () => {
+    const plan = makePlan();
+    const { planPath, configPath } = createCliFixture(plan);
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
+
+    const failingFetch = (async () => {
+      throw new Error('catalog unavailable');
+    }) as typeof fetch;
+    const program = createCliProgram({ fetchFn: failingFetch });
+    program.exitOverride();
+    program.configureOutput({
+      writeOut: () => undefined,
+      writeErr: () => undefined,
+    });
+
+    await program.parseAsync([
+      'node',
+      'routersync',
+      'add-plan',
+      '--file',
+      planPath,
+      '--expected-plan-hash',
+      plan.planHash,
+      '--config',
+      configPath,
+      '--json',
+    ]);
+
+    const payload = JSON.parse(logs.join('\n')) as {
+      status: string;
+      providerActivations: Array<{ blockers: Array<{ code: string }> }>;
+    };
+    expect(payload.status).toBe('rejected');
+    expect(
+      payload.providerActivations[0]?.blockers.map((blocker) => blocker.code)
+    ).toContain('available-models-unverified');
+    expect(process.exitCode).toBe(1);
+  });
+
   it('exits 1 for a rejected preview without leaking credential data', async () => {
     const plan = makePlan();
     const { planPath, configPath } = createCliFixture(plan, { providerActive: false });
@@ -838,7 +1121,7 @@ describe('add-plan v1: CLI boundary', () => {
       errors.push(args.map(String).join(' '));
     });
 
-    const program = createCliProgram();
+    const program = createCliProgram({ fetchFn: createOpenRouterFetch() });
     program.exitOverride();
     program.configureOutput({
       writeOut: () => undefined,
@@ -873,7 +1156,7 @@ describe('add-plan v1: CLI boundary', () => {
       logs.push(args.map(String).join(' '));
     });
 
-    const program = createCliProgram();
+    const program = createCliProgram({ fetchFn: createOpenRouterFetch() });
     program.exitOverride();
     program.configureOutput({
       writeOut: () => undefined,

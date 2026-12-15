@@ -10,17 +10,22 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  canonicalProviderId,
   getNineRouterAvailableModelIds,
   locateRouterDb,
 } from '@routersync/core';
+import { OpenRouterCatalogSource } from '@routersync/sources';
 import {
   loadConfigFile,
   resolveConfigFilePath,
   resolveRouterDbPath,
 } from '../../config/loader.js';
 import {
+  openAddPlanReadOnlyDb,
   previewAddPlanAgainstLiveDb,
+  readAddPlanLiveStateInSnapshot,
   validateAndVerifyAddPlan,
+  type AddPlanAvailableModels,
   type AddPlanPreview,
 } from '../../sync/add-plan.js';
 
@@ -29,6 +34,7 @@ export interface AddPlanCommandOptions {
   expectedPlanHash: string;
   configPath?: string | undefined;
   json?: boolean | undefined;
+  fetchFn?: typeof fetch | undefined;
 }
 
 function resolveNineRouterDbPath(configPath?: string): string {
@@ -62,16 +68,67 @@ function resolveNineRouterDbPath(configPath?: string): string {
   return locateRouterDb('9router');
 }
 
-function buildAvailableModelSet(
-  providerActivations: readonly { provider: string }[]
-): ReadonlySet<string> {
-  const availableModels = new Set<string>();
-  for (const activation of providerActivations) {
-    for (const modelId of getNineRouterAvailableModelIds(activation.provider)) {
-      availableModels.add(`${activation.provider}/${modelId}`);
+function readLiveRuntimeVersion(dbPath: string): string | undefined {
+  let db: ReturnType<typeof openAddPlanReadOnlyDb> | undefined;
+  try {
+    db = openAddPlanReadOnlyDb(dbPath);
+    return readAddPlanLiveStateInSnapshot(db).state.appVersion;
+  } catch {
+    return undefined;
+  } finally {
+    db?.close();
+  }
+}
+
+function mergeAvailableModels(
+  byProvider: Map<string, Set<string>>,
+  provider: string,
+  modelIds: ReadonlySet<string>
+): void {
+  const providerKey = canonicalProviderId(provider);
+  const merged = byProvider.get(providerKey) ?? new Set<string>();
+  for (const modelId of modelIds) merged.add(modelId);
+  byProvider.set(providerKey, merged);
+}
+
+async function buildAvailableModelSet(
+  runtimeVersion: string | undefined,
+  providerActivations: readonly { provider: string }[],
+  fetchFn: typeof fetch
+): Promise<AddPlanAvailableModels> {
+  const byProvider = new Map<string, Set<string>>();
+  if (!runtimeVersion) {
+    return { runtimeVersion: '', byProvider };
+  }
+
+  if (runtimeVersion === '0.5.119') {
+    for (const activation of providerActivations) {
+      const modelIds = getNineRouterAvailableModelIds(activation.provider);
+      if (modelIds.size > 0) {
+        mergeAvailableModels(byProvider, activation.provider, modelIds);
+      }
+    }
+    return { runtimeVersion, byProvider };
+  }
+
+  if (runtimeVersion === '0.6.2') {
+    const needsOpenRouter = providerActivations.some(
+      (activation) => canonicalProviderId(activation.provider) === 'openrouter'
+    );
+    if (needsOpenRouter) {
+      try {
+        const catalog = await new OpenRouterCatalogSource({ fetchFn }).fetchCatalog();
+        const modelIds = new Set(
+          catalog.map((model) => model.id).filter((modelId) => modelId.length > 0)
+        );
+        mergeAvailableModels(byProvider, 'openrouter', modelIds);
+      } catch {
+        // Leave the provider absent so preview fails closed with an explicit blocker.
+      }
     }
   }
-  return availableModels;
+
+  return { runtimeVersion, byProvider };
 }
 
 /**
@@ -92,9 +149,15 @@ export async function runAddPlanCommand(
   const rawPlan = fs.readFileSync(resolvedPlanPath, 'utf8');
   const plan = validateAndVerifyAddPlan(rawPlan, options.expectedPlanHash);
   const dbPath = resolveNineRouterDbPath(options.configPath);
+  const runtimeVersion = readLiveRuntimeVersion(dbPath);
+  const availableModels = await buildAvailableModelSet(
+    runtimeVersion,
+    plan.providerActivations,
+    options.fetchFn ?? globalThis.fetch
+  );
   const preview = previewAddPlanAgainstLiveDb(plan, {
     dbPath,
-    availableModels: buildAvailableModelSet(plan.providerActivations),
+    availableModels,
   });
 
   if (options.json) {

@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
   canonicalJsonStringify,
+  canonicalProviderId,
   getEquivalentProviderPrefixes,
   NINE_ROUTER_PROVIDER_ALIASES,
   openBetterSqlite3,
@@ -100,11 +101,13 @@ export interface ValidatedAddPlan {
 
 export type AddPlanBlockerCode =
   | 'runtime-version-unverified'
+  | 'available-models-unverified'
   | 'live-db-unreadable'
   | 'live-schema-invalid'
   | 'model-key-invalid'
   | 'model-already-available'
   | 'model-already-custom'
+  | 'duplicate-provider-activation'
   | 'provider-connection-missing'
   | 'provider-connection-inactive'
   | 'context-below-minimum'
@@ -114,6 +117,7 @@ export type AddPlanBlockerCode =
   | 'combo-models-invalid'
   | 'combo-model-already-present'
   | 'combo-model-not-planned'
+  | 'duplicate-combo-insertion'
   | 'combo-position-conflict'
   | 'combo-position-out-of-range';
 
@@ -151,9 +155,14 @@ export interface AddPlanPreview {
   backups: 0;
 }
 
+export interface AddPlanAvailableModels {
+  runtimeVersion: string;
+  byProvider: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
 export interface AddPlanPreviewOptions {
   dbPath: string;
-  availableModels?: ReadonlySet<string> | undefined;
+  availableModels?: AddPlanAvailableModels | undefined;
 }
 
 const AddPlanSourceSchema = z
@@ -333,6 +342,10 @@ function providerPrefixes(provider: string): Set<string> {
 }
 
 function providersMatch(left: string, right: string): boolean {
+  const leftCanonical = canonicalProviderId(left);
+  const rightCanonical = canonicalProviderId(right);
+  if (leftCanonical && leftCanonical === rightCanonical) return true;
+
   const leftPrefixes = providerPrefixes(left);
   for (const prefix of providerPrefixes(right)) {
     if (leftPrefixes.has(prefix)) return true;
@@ -381,6 +394,20 @@ function availableContainsModel(
     }
   }
   return false;
+}
+
+function findAvailableModelsForProvider(
+  availableModels: AddPlanAvailableModels,
+  provider: string
+): ReadonlySet<string> | undefined {
+  let found = false;
+  const modelIds = new Set<string>();
+  for (const [candidateProvider, candidateModelIds] of availableModels.byProvider) {
+    if (!providersMatch(candidateProvider, provider)) continue;
+    found = true;
+    for (const modelId of candidateModelIds) modelIds.add(modelId);
+  }
+  return found ? modelIds : undefined;
 }
 
 function readLiveRouterState(db: SqliteDriver): {
@@ -498,12 +525,68 @@ function readLiveRouterState(db: SqliteDriver): {
   };
 }
 
+/**
+ * Read every live 9Router fact used by the preview from one SQLite snapshot.
+ */
+export function readAddPlanLiveStateInSnapshot(db: SqliteDriver): {
+  state: LiveRouterState;
+  blockers: AddPlanBlocker[];
+} {
+  db.exec('BEGIN DEFERRED');
+  try {
+    const result = readLiveRouterState(db);
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // The read-only connection may already be rolled back by SQLite.
+    }
+    throw error;
+  }
+}
+
+function customModelKeyMatches(
+  liveKey: string,
+  activation: AddPlanProviderActivation
+): boolean {
+  const parts = liveKey.split('|');
+  if (parts.length !== 3) return false;
+  const [liveProvider, liveModel, liveType] = parts;
+  if (!liveProvider || !liveModel || liveType !== activation.type) return false;
+  return (
+    normalizeModelId(liveModel) === normalizeModelId(activation.model) &&
+    providersMatch(liveProvider, activation.provider)
+  );
+}
+
+function providerActivationsMatch(
+  left: AddPlanProviderActivation,
+  right: AddPlanProviderActivation
+): boolean {
+  return (
+    left.type === right.type &&
+    modelIdsMatch(
+      `${left.provider}/${left.model}`,
+      `${right.provider}/${right.model}`
+    )
+  );
+}
+
 function previewProviderActivations(
   plan: ValidatedAddPlan,
   liveState: LiveRouterState,
-  availableModels: ReadonlySet<string>
+  availableModels: AddPlanAvailableModels | undefined
 ): AddPlanProviderPreview[] {
-  return plan.providerActivations.map((activation) => {
+  const duplicateActivation = plan.providerActivations.map((activation, index) =>
+    plan.providerActivations.some(
+      (candidate, candidateIndex) =>
+        candidateIndex !== index && providerActivationsMatch(activation, candidate)
+    )
+  );
+
+  return plan.providerActivations.map((activation, activationIndex) => {
     const blockers: AddPlanBlocker[] = [];
     const customModelKey = `${activation.provider}|${activation.model}|${activation.type}`;
 
@@ -520,15 +603,41 @@ function previewProviderActivations(
       );
     }
 
-    if (liveState.customModelKeys.has(customModelKey)) {
+    if (
+      [...liveState.customModelKeys].some((liveKey) =>
+        customModelKeyMatches(liveKey, activation)
+      )
+    ) {
       blockers.push(
         blocker('model-already-custom', 'The model already exists in live customModels.')
       );
     }
 
-    if (availableContainsModel(availableModels, activation.provider, activation.model)) {
+    const providerAvailableModels =
+      availableModels && availableModels.runtimeVersion === liveState.appVersion
+        ? findAvailableModelsForProvider(availableModels, activation.provider)
+        : undefined;
+    if (!providerAvailableModels) {
+      blockers.push(
+        blocker(
+          'available-models-unverified',
+          'No Available-model evidence verified for this provider and live runtime version.'
+        )
+      );
+    } else if (
+      availableContainsModel(providerAvailableModels, activation.provider, activation.model)
+    ) {
       blockers.push(
         blocker('model-already-available', 'The model already exists in Available models.')
+      );
+    }
+
+    if (duplicateActivation[activationIndex]) {
+      blockers.push(
+        blocker(
+          'duplicate-provider-activation',
+          'The plan declares this provider/model activation more than once.'
+        )
       );
     }
 
@@ -594,7 +703,16 @@ function previewComboInsertions(
   plan: ValidatedAddPlan,
   liveState: LiveRouterState
 ): AddPlanComboPreview[] {
-  const previews = plan.comboInsertions.map((insertion) => {
+  const duplicateInsertion = plan.comboInsertions.map((insertion, index) =>
+    plan.comboInsertions.some(
+      (candidate, candidateIndex) =>
+        candidateIndex !== index &&
+        candidate.combo.trim() === insertion.combo.trim() &&
+        modelIdsMatch(candidate.model, insertion.model)
+    )
+  );
+
+  const previews = plan.comboInsertions.map((insertion, insertionIndex) => {
     const blockers: AddPlanBlocker[] = [];
     const combo = liveState.combos.get(insertion.combo);
     if (!combo) {
@@ -620,6 +738,15 @@ function previewComboInsertions(
         blocker(
           'combo-model-not-planned',
           'The combo model was not declared in providerActivations.'
+        )
+      );
+    }
+
+    if (duplicateInsertion[insertionIndex]) {
+      blockers.push(
+        blocker(
+          'duplicate-combo-insertion',
+          'The plan inserts this model into the same combo more than once.'
         )
       );
     }
@@ -721,13 +848,13 @@ export function previewAddPlanAgainstLiveDb(
   plan: ValidatedAddPlan,
   options: AddPlanPreviewOptions
 ): AddPlanPreview {
-  const availableModels = options.availableModels ?? new Set<string>();
+  const availableModels = options.availableModels;
   const globalBlockers: AddPlanBlocker[] = [];
   let db: SqliteDriver | undefined;
 
   try {
     db = openAddPlanReadOnlyDb(options.dbPath);
-    const liveRead = readLiveRouterState(db);
+    const liveRead = readAddPlanLiveStateInSnapshot(db);
     globalBlockers.push(...liveRead.blockers);
 
     if (
