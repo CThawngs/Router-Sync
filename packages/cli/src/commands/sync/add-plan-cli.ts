@@ -106,8 +106,17 @@ export async function runAddPlanCommand(
     console.log(`Combo insertions: ${preview.comboInsertions.length}`);
     console.log(`Router writes: ${preview.writes}`);
     console.log(`Backups created: ${preview.backups}`);
-    if (preview.blockers.length > 0) {
-      console.log(`Blockers: ${preview.blockers.map((entry) => entry.code).join(', ')}`);
+    const blockerCodes = [
+      ...preview.blockers.map((entry) => entry.code),
+      ...preview.providerActivations.flatMap((entry) =>
+        entry.blockers.map((blocker) => blocker.code)
+      ),
+      ...preview.comboInsertions.flatMap((entry) =>
+        entry.blockers.map((blocker) => blocker.code)
+      ),
+    ];
+    if (blockerCodes.length > 0) {
+      console.log(`Blockers: ${blockerCodes.join(', ')}`);
     }
   }
 

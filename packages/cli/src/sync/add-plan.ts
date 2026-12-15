@@ -224,14 +224,14 @@ export function validateAndVerifyAddPlan(
 ): ValidatedAddPlan {
   if (
     typeof expectedPlanHash !== 'string' ||
-    !HEX_64_RE.test(expectedPlanHash.trim())
+    !HEX_64_RE.test(expectedPlanHash)
   ) {
     throw new AddPlanValidationError(
       'add-plan-hash-invalid',
       '--expected-plan-hash must be an exact 64-character hexadecimal SHA-256 digest.'
     );
   }
-  const normalizedExpectedHash = expectedPlanHash.trim().toLowerCase();
+  const normalizedExpectedHash = expectedPlanHash.toLowerCase();
 
   let rawParsed: unknown;
   try {
@@ -690,12 +690,12 @@ function previewComboInsertions(
     if (groupHasStructuralBlocker) continue;
 
     const projected = [...combo.models];
-    const insertionsByDescendingPosition = [...indexes].sort((leftIndex, rightIndex) => {
+    const insertionsByAscendingPosition = [...indexes].sort((leftIndex, rightIndex) => {
       const leftPosition = plan.comboInsertions[leftIndex]?.position ?? 0;
       const rightPosition = plan.comboInsertions[rightIndex]?.position ?? 0;
-      return rightPosition - leftPosition;
+      return leftPosition - rightPosition;
     });
-    for (const index of insertionsByDescendingPosition) {
+    for (const index of insertionsByAscendingPosition) {
       const insertion = plan.comboInsertions[index];
       if (!insertion) continue;
       projected.splice(insertion.position, 0, insertion.model);
@@ -712,6 +712,11 @@ function previewComboInsertions(
   }));
 }
 
+/** Open the live router database with SQLite-level read-only enforcement. */
+export function openAddPlanReadOnlyDb(dbPath: string): SqliteDriver {
+  return openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 5000 });
+}
+
 export function previewAddPlanAgainstLiveDb(
   plan: ValidatedAddPlan,
   options: AddPlanPreviewOptions
@@ -721,7 +726,7 @@ export function previewAddPlanAgainstLiveDb(
   let db: SqliteDriver | undefined;
 
   try {
-    db = openBetterSqlite3(options.dbPath, { readOnly: true, busyTimeoutMs: 5000 });
+    db = openAddPlanReadOnlyDb(options.dbPath);
     const liveRead = readLiveRouterState(db);
     globalBlockers.push(...liveRead.blockers);
 

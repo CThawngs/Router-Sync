@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJsonStringify } from '@routersync/core';
 import {
   AddPlanValidationError,
+  openAddPlanReadOnlyDb,
   previewAddPlanAgainstLiveDb,
   validateAndVerifyAddPlan,
   type AddPlanBlocker,
@@ -31,6 +32,7 @@ import { createCliProgram } from '../src/index.js';
 
 const TEMP_DIRS: string[] = [];
 const CREDENTIAL_CANARY = 'add-plan-credential-canary-must-not-leak';
+const ORIGINAL_EXIT_CODE = process.exitCode;
 
 interface ProviderActivationInput {
   provider: string;
@@ -227,6 +229,30 @@ function validatePlan(plan: ReturnType<typeof makePlan>): ValidatedAddPlan {
   return validateAndVerifyAddPlan(JSON.stringify(plan), plan.planHash);
 }
 
+function createCliFixture(
+  plan: ReturnType<typeof makePlan>,
+  options: { providerActive?: boolean } = {}
+): { dbPath: string; planPath: string; configPath: string } {
+  const dir = createTempDir();
+  const dbPath = createRouterFixture(options);
+  const planPath = path.join(dir, 'plan.json');
+  const configPath = path.join(dir, 'routersync.yaml');
+  fs.writeFileSync(planPath, JSON.stringify(plan, null, 2));
+  fs.writeFileSync(
+    configPath,
+    [
+      'version: 1',
+      'routers:',
+      '  - id: nine',
+      '    adapter: 9router',
+      `    db: { path: "${dbPath.replace(/\\/g, '/')}" }`,
+      '    write: db',
+      '',
+    ].join('\n')
+  );
+  return { dbPath, planPath, configPath };
+}
+
 function blockerCodes(blockers: readonly AddPlanBlocker[]): string[] {
   return blockers.map((blocker) => blocker.code);
 }
@@ -247,6 +273,7 @@ function expectValidationError(
 
 afterEach(() => {
   vi.restoreAllMocks();
+  process.exitCode = ORIGINAL_EXIT_CODE;
   for (const dir of TEMP_DIRS.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -275,10 +302,47 @@ describe('add-plan v1: strict schema and hash lock', () => {
     expect(error.fieldPaths.join(',')).toContain('unexpected');
   });
 
+  it('rejects unknown nested fields with add-plan-schema-invalid', () => {
+    const body = makePlanBody();
+    const activation = body.providerActivations[0];
+    if (!activation) throw new Error('Expected a provider activation fixture.');
+    const tamperedActivation = {
+      ...activation,
+      evidence: {
+        ...activation.evidence,
+        unexpected: true,
+      },
+    };
+    const tamperedBody = {
+      ...body,
+      providerActivations: [tamperedActivation],
+    };
+    const plan = makePlan(tamperedBody);
+
+    const error = expectValidationError(
+      () => validateAndVerifyAddPlan(JSON.stringify(plan), plan.planHash),
+      'add-plan-schema-invalid'
+    );
+    expect(error.fieldPaths.join(',')).toContain('unexpected');
+  });
+
   it('rejects malformed JSON with add-plan-invalid-json', () => {
     expectValidationError(
       () => validateAndVerifyAddPlan('{not-json', 'a'.repeat(64)),
       'add-plan-invalid-json'
+    );
+  });
+
+  it('rejects a malformed external hash with add-plan-hash-invalid', () => {
+    const plan = makePlan();
+
+    expectValidationError(
+      () => validateAndVerifyAddPlan(JSON.stringify(plan), 'not-a-sha256'),
+      'add-plan-hash-invalid'
+    );
+    expectValidationError(
+      () => validateAndVerifyAddPlan(JSON.stringify(plan), ` ${plan.planHash} `),
+      'add-plan-hash-invalid'
     );
   });
 
@@ -287,6 +351,19 @@ describe('add-plan v1: strict schema and hash lock', () => {
 
     expectValidationError(
       () => validateAndVerifyAddPlan(JSON.stringify(plan), '0'.repeat(64)),
+      'add-plan-hash-mismatch'
+    );
+  });
+
+  it('rejects a tampered embedded hash even when the external hash is correct', () => {
+    const plan = makePlan();
+    const tamperedPlan = {
+      ...plan,
+      planHash: '0'.repeat(64),
+    };
+
+    expectValidationError(
+      () => validateAndVerifyAddPlan(JSON.stringify(tamperedPlan), plan.planHash),
       'add-plan-hash-mismatch'
     );
   });
@@ -335,6 +412,23 @@ describe('add-plan v1: read-only live preflight', () => {
 
     expect(fs.readFileSync(dbPath).equals(before)).toBe(true);
     expect(fs.readdirSync(path.dirname(dbPath))).toEqual(['data.sqlite']);
+  });
+
+  it('opens the live database with SQLite read-only enforcement', () => {
+    const dbPath = createRouterFixture();
+    const db = openAddPlanReadOnlyDb(dbPath);
+
+    try {
+      expect(() =>
+        db.prepare("UPDATE _meta SET value = 'tampered' WHERE key = 'appVersion'").run()
+      ).toThrow();
+      const row = db
+        .prepare("SELECT value FROM _meta WHERE key = 'appVersion'")
+        .get() as { value?: unknown } | undefined;
+      expect(row?.value).toBe('0.5.119');
+    } finally {
+      db.close();
+    }
   });
 
   it('accepts 9Router 0.6.2 for preview-only validation', () => {
@@ -584,6 +678,64 @@ describe('add-plan v1: combo insertion preflight', () => {
     );
   });
 
+  it('projects distinct final positions into the resulting combo order', () => {
+    const dbPath = createRouterFixture({
+      comboModels: ['openrouter/existing-a', 'openrouter/existing-b'],
+    });
+    const plan = makePlan(
+      makePlanBody({
+        providerActivations: [
+          {
+            provider: 'openrouter',
+            model: 'meta/first',
+            type: 'llm',
+            evidence: makeEvidence(),
+          },
+          {
+            provider: 'openrouter',
+            model: 'meta/second',
+            type: 'llm',
+            evidence: makeEvidence(),
+          },
+        ],
+        comboInsertions: [
+          {
+            combo: 'Agent',
+            model: 'openrouter/meta/first',
+            position: 0,
+            reason: 'First candidate.',
+          },
+          {
+            combo: 'Agent',
+            model: 'openrouter/meta/second',
+            position: 2,
+            reason: 'Second candidate.',
+          },
+        ],
+      })
+    );
+
+    const preview = previewAddPlanAgainstLiveDb(validatePlan(plan), {
+      dbPath,
+      availableModels: new Set<string>(),
+    });
+    const expected = [
+      'openrouter/meta/first',
+      'openrouter/existing-a',
+      'openrouter/meta/second',
+      'openrouter/existing-b',
+    ];
+
+    expect(preview.comboInsertions[0]?.resultingModels).toEqual(expected);
+    expect(preview.comboInsertions[1]?.resultingModels).toEqual(expected);
+    expect(expected[preview.comboInsertions[0]?.position ?? -1]).toBe(
+      'openrouter/meta/first'
+    );
+    expect(expected[preview.comboInsertions[1]?.position ?? -1]).toBe(
+      'openrouter/meta/second'
+    );
+  });
+
   it('rejects a final position outside the resulting combo length', () => {
     const dbPath = createRouterFixture();
     const plan = makePlan(
@@ -612,24 +764,8 @@ describe('add-plan v1: combo insertion preflight', () => {
 
 describe('add-plan v1: CLI boundary', () => {
   it('exposes a preview-only command and rejects --apply', async () => {
-    const dir = createTempDir();
-    const dbPath = createRouterFixture();
     const plan = makePlan();
-    const planPath = path.join(dir, 'plan.json');
-    const configPath = path.join(dir, 'routersync.yaml');
-    fs.writeFileSync(planPath, JSON.stringify(plan, null, 2));
-    fs.writeFileSync(
-      configPath,
-      [
-        'version: 1',
-        'routers:',
-        '  - id: nine',
-        '    adapter: 9router',
-        `    db: { path: "${dbPath.replace(/\\/g, '/')}" }`,
-        '    write: db',
-        '',
-      ].join('\n')
-    );
+    const { planPath, configPath } = createCliFixture(plan);
 
     const logs: string[] = [];
     vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
@@ -664,6 +800,7 @@ describe('add-plan v1: CLI boundary', () => {
     expect(payload.status).toBe('ready');
     expect(payload.writes).toBe(0);
     expect(payload.backups).toBe(0);
+    expect(process.exitCode ?? 0).toBe(0);
     expect(logs.join('\n')).not.toContain(CREDENTIAL_CANARY);
 
     const applyProgram = createCliProgram();
@@ -686,6 +823,76 @@ describe('add-plan v1: CLI boundary', () => {
         configPath,
         '--apply',
       ])
-    ).rejects.toThrow(/unknown option/i);
+    ).rejects.toMatchObject({ exitCode: 1 });
+  });
+
+  it('exits 1 for a rejected preview without leaking credential data', async () => {
+    const plan = makePlan();
+    const { planPath, configPath } = createCliFixture(plan, { providerActive: false });
+    const logs: string[] = [];
+    const errors: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      errors.push(args.map(String).join(' '));
+    });
+
+    const program = createCliProgram();
+    program.exitOverride();
+    program.configureOutput({
+      writeOut: () => undefined,
+      writeErr: () => undefined,
+    });
+
+    await program.parseAsync([
+      'node',
+      'routersync',
+      'add-plan',
+      '--file',
+      planPath,
+      '--expected-plan-hash',
+      plan.planHash,
+      '--config',
+      configPath,
+      '--json',
+    ]);
+
+    const payload = JSON.parse(logs.join('\n')) as { status: string };
+    expect(payload.status).toBe('rejected');
+    expect(process.exitCode).toBe(1);
+    expect(logs.join('\n')).not.toContain(CREDENTIAL_CANARY);
+    expect(errors.join('\n')).not.toContain(CREDENTIAL_CANARY);
+  });
+
+  it('prints per-item blocker reason codes in text mode', async () => {
+    const plan = makePlan();
+    const { planPath, configPath } = createCliFixture(plan, { providerActive: false });
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
+
+    const program = createCliProgram();
+    program.exitOverride();
+    program.configureOutput({
+      writeOut: () => undefined,
+      writeErr: () => undefined,
+    });
+
+    await program.parseAsync([
+      'node',
+      'routersync',
+      'add-plan',
+      '--file',
+      planPath,
+      '--expected-plan-hash',
+      plan.planHash,
+      '--config',
+      configPath,
+    ]);
+
+    expect(logs.join('\n')).toContain('provider-connection-inactive');
+    expect(process.exitCode).toBe(1);
   });
 });
