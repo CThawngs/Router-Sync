@@ -105,6 +105,27 @@ export function getEquivalentProviderPrefixes(
   return [...prefixes];
 }
 
+/**
+ * Return the model ids that the shipped 9Router provider registry exposes for
+ * one provider. The registry is a 0.5.119 snapshot, so callers that need
+ * version-gated behavior must also verify the live runtime version.
+ */
+export function getNineRouterAvailableModelIds(provider: string): Set<string> {
+  const modelIds = new Set<string>();
+  const providerPrefixes = getEquivalentProviderPrefixes(
+    provider,
+    NINE_ROUTER_PROVIDER_ALIASES,
+  );
+
+  for (const prefix of providerPrefixes) {
+    for (const modelId of NINE_ROUTER_PROVIDER_MODELS[prefix] ?? []) {
+      modelIds.add(modelId);
+    }
+  }
+
+  return modelIds;
+}
+
 export interface RouterModelStateOptions {
   dbPath?: string | undefined;
   catalogPath?: string | undefined;

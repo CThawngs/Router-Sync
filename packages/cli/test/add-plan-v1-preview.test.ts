@@ -337,6 +337,20 @@ describe('add-plan v1: read-only live preflight', () => {
     expect(fs.readdirSync(path.dirname(dbPath))).toEqual(['data.sqlite']);
   });
 
+  it('accepts 9Router 0.6.2 for preview-only validation', () => {
+    const dbPath = createRouterFixture({ appVersion: '0.6.2' });
+
+    const preview = previewAddPlanAgainstLiveDb(validatePlan(makePlan()), {
+      dbPath,
+      availableModels: new Set<string>(),
+    });
+
+    expect(preview.status).toBe('ready');
+    expect(preview.blockers).toEqual([]);
+    expect(preview.writes).toBe(0);
+    expect(preview.backups).toBe(0);
+  });
+
   it('rejects a model already present in customModels', () => {
     const dbPath = createRouterFixture({
       customModelKeys: ['openrouter|meta/new-free-model|llm'],
