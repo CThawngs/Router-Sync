@@ -14,6 +14,7 @@ import {
   issueSandboxTestApprovalToken,
   openBetterSqlite3,
   readApplyHistory,
+  readFreezeState,
   requireWriteAuditContext,
   resolveControlStateDir,
   sanitizeUntrustedString,
@@ -39,6 +40,7 @@ import {
 import {
   backupSqliteDbAtPath,
   cliBuildIdentifier,
+  HOT_TABLES,
   type RouterBackup,
   type WriteAuditContext,
 } from './write.js';
@@ -131,6 +133,7 @@ function isSupportedVersion(v: string | undefined): v is AddPlanApplySupportedVe
   );
 }
 
+const isHot = (t: string): boolean => HOT_TABLES.has(t) || t === 'proxyPools';
 const qi = (id: string): string => `"${id.replace(/"/g, '""')}"`;
 const sha256 = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex');
 
@@ -176,7 +179,7 @@ function captureSnap(dbPath: string): DbSnap {
       const nonTargetByTable = new Map<string, string>();
       const parts: string[] = [];
       for (const t of tbls) {
-        if (t === 'kv' || t === 'combos') continue;
+        if (t === 'kv' || t === 'combos' || isHot(t)) continue;
         const rows = db
           .prepare(`SELECT * FROM ${qi(t)}`)
           .all()
@@ -228,13 +231,13 @@ function verifyAfterWrite(
 ): { ok: boolean; reason?: string; nonTargetHash: string; postDigest?: string | undefined } {
   try {
     const post = captureSnap(dbPath);
-    if (post.nonTargetHash !== pre.nonTargetHash || post.nonTargetByTable.size !== pre.nonTargetByTable.size) {
-      return { ok: false, reason: 'non-target table hash mismatch', nonTargetHash: post.nonTargetHash };
-    }
     for (const [t, h] of pre.nonTargetByTable) {
       if (post.nonTargetByTable.get(t) !== h) {
         return { ok: false, reason: `table "${t}" mutated`, nonTargetHash: post.nonTargetHash };
       }
+    }
+    if (post.nonTargetByTable.size !== pre.nonTargetByTable.size) {
+      return { ok: false, reason: 'non-target table set mismatch', nonTargetHash: post.nonTargetHash };
     }
 
     const expectedKv = new Map(pre.kv);
@@ -295,7 +298,6 @@ function restoreFromBackup(
 ): boolean {
   const check = openBetterSqlite3(backupPath, { readOnly: true, busyTimeoutMs: 5000 });
   let backupTables: string[] = [];
-  let hasSeq = false;
   try {
     const row = check.prepare('PRAGMA integrity_check').get();
     const ok = (row && typeof row === 'object' ? String(Object.values(row)[0]) : String(row)) === 'ok';
@@ -306,10 +308,7 @@ function restoreFromBackup(
         .all() as Array<{ name?: unknown }>
     )
       .map((r) => String(r.name ?? ''))
-      .filter(Boolean);
-    hasSeq = Boolean(
-      check.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'").get()
-    );
+      .filter((t) => Boolean(t) && !isHot(t));
   } finally {
     check.close();
   }
@@ -330,18 +329,10 @@ function restoreFromBackup(
               .all() as Array<{ name?: unknown }>
           )
             .map((r) => String(r.name ?? ''))
-            .filter(Boolean);
+            .filter((t) => Boolean(t) && !isHot(t));
           for (const t of mainTables) liveDb.exec(`DELETE FROM main.${qi(t)}`);
           for (const t of backupTables) {
             liveDb.exec(`INSERT INTO main.${qi(t)} SELECT * FROM backup_db.${qi(t)}`);
-          }
-          if (
-            liveDb
-              .prepare("SELECT name FROM main.sqlite_master WHERE type='table' AND name='sqlite_sequence'")
-              .get()
-          ) {
-            liveDb.exec('DELETE FROM main.sqlite_sequence');
-            if (hasSeq) liveDb.exec('INSERT INTO main.sqlite_sequence SELECT * FROM backup_db.sqlite_sequence');
           }
         });
       } finally {
@@ -459,6 +450,9 @@ export async function applyAddPlanToNineRouterDb(
     if (!expectedCombos.has(cp.combo)) expectedCombos.set(cp.combo, [...cp.resultingModels]);
   }
 
+  if (readFreezeState(stateDir).frozen) {
+    throw new ConsentValidationError('WRITE_FROZEN', 'WRITE_FROZEN: add-plan apply blocked, freeze is active.');
+  }
   let backup: RouterBackup;
   try {
     backup = (options.backupFn ?? backupSqliteDbAtPath)(resolvedDbPath, resolvedBackupsDir, '9router', {
@@ -555,9 +549,6 @@ export async function applyAddPlanToNineRouterDb(
           const modelsBefore = (JSON.parse(rawModels) as string[]).map((m) => m.trim()).filter(Boolean);
           const modelsAfter = [...modelsBefore];
           for (const ins of [...insertions].sort((a, b) => a.position - b.position)) {
-            if (ins.position < 0 || ins.position > modelsAfter.length) {
-              throw new AddPlanApplyError('COMBO_CONTENT_DRIFT_TOCTOU', 'Position out of bounds.');
-            }
             modelsAfter.splice(ins.position, 0, ins.model);
           }
           db.prepare('UPDATE combos SET models = ?, updatedAt = ? WHERE id = ? AND name = ?').run(

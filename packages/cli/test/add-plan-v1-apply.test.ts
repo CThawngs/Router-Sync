@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  activateFreeze,
   assertEligibleForAutoSafe,
   canonicalJsonStringify,
   canonicalProviderId,
@@ -932,5 +933,241 @@ describe('C159 PR-A — guarded apply layer for 9Router add-plan v1', () => {
     expect(String(errCaught)).not.toContain(CREDENTIAL_CANARY);
     expect(fs.readdirSync(fixture.backupsDir)).toEqual([]);
     expect(hashAllTablesByName(fixture.dbPath)).toEqual(hashesBefore);
+  });
+});
+
+describe('C159 PR-A rework — negative guards, read-back fences and hot-table fence', () => {
+  function setup(): {
+    fixture: FixturePaths;
+    planHash: string;
+    base: Parameters<typeof applyAddPlanToNineRouterDb>[0];
+  } {
+    const fixture = createNineRouter062Fixture();
+    const { rawJson, planHash } = makeRawPlan();
+    return {
+      fixture,
+      planHash,
+      base: {
+        dbPath: fixture.dbPath,
+        plan: validateAndVerifyAddPlan(rawJson, planHash),
+        expectedPlanHash: planHash,
+        backupsDir: fixture.backupsDir,
+        stateDir: fixture.stateDir,
+        availableModels: makeAvailableModels('0.6.2'),
+        sandboxRehearsal: true,
+      },
+    };
+  }
+
+  function exec(dbPath: string, sql: string, ...params: unknown[]): void {
+    const db = new Database(dbPath);
+    try {
+      db.prepare(sql).run(...params);
+    } finally {
+      db.close();
+    }
+  }
+
+  it('aborts when appVersion changes to an unsupported value inside the transaction window', async () => {
+    const { fixture, base } = setup();
+    const before = hashAllTablesByName(fixture.dbPath);
+    await expect(
+      applyAddPlanToNineRouterDb({
+        ...base,
+        beforeTxHook: (p) => exec(p, "UPDATE _meta SET value = '0.7.0' WHERE key = 'appVersion'"),
+      })
+    ).rejects.toMatchObject({ name: 'AddPlanApplyError', code: 'apply-runtime-version-unsupported' });
+    const after = hashAllTablesByName(fixture.dbPath);
+    expect(after['kv']).toBe(before['kv']);
+    expect(after['combos']).toBe(before['combos']);
+  });
+
+  it('rejects a pre-built audit whose planHash differs from the verified plan, before any backup', async () => {
+    const { fixture, base } = setup();
+    const before = hashAllTablesByName(fixture.dbPath);
+    await expect(
+      applyAddPlanToNineRouterDb({
+        ...base,
+        sandboxRehearsal: undefined,
+        audit: {
+          operation: 'add-plan',
+          planHash: 'f'.repeat(64),
+          source: 'routersync-cli',
+          build: 'test',
+          stateDir: fixture.stateDir,
+          approvalToken: 'synthetic-token',
+        },
+      })
+    ).rejects.toMatchObject({ name: 'AddPlanValidationError', code: 'add-plan-hash-mismatch' });
+    expect(fs.readdirSync(fixture.backupsDir)).toEqual([]);
+    expect(hashAllTablesByName(fixture.dbPath)).toEqual(before);
+  });
+
+  it.each([
+    { label: 'combo row deleted', sql: "DELETE FROM combos WHERE name = '9Router-Agent'" },
+    {
+      label: 'combo id replaced (same name and models)',
+      sql: "UPDATE combos SET id = 'combo-agent-replaced' WHERE name = '9Router-Agent'",
+    },
+  ])('aborts atomically with COMBO_CONTENT_DRIFT_TOCTOU when $label after preview', async ({ sql }) => {
+    const { fixture, base } = setup();
+    await expect(
+      applyAddPlanToNineRouterDb({ ...base, beforeTxHook: (p) => exec(p, sql) })
+    ).rejects.toMatchObject({ name: 'AddPlanApplyError', code: 'COMBO_CONTENT_DRIFT_TOCTOU' });
+    const db = new Database(fixture.dbPath, { readonly: true });
+    try {
+      expect((db.prepare("SELECT COUNT(*) AS n FROM kv WHERE scope = 'customModels'").get() as { n: number }).n).toBe(1);
+      const dev = db.prepare("SELECT models FROM combos WHERE name = '9Router-Dev'").get() as { models: string };
+      expect(JSON.parse(dev.models)).toEqual(['openrouter/dev-a', 'groq/dev-b']);
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([
+    { combo: '9Router-Agent', position: 3 },
+    { combo: '9Router-Dev', position: 3 },
+  ])('blocks a final position outside the resulting combo length before any write ($combo @ $position)', async ({ combo, position }) => {
+    const fixture = createNineRouter062Fixture();
+    const before = hashAllTablesByName(fixture.dbPath);
+    const body = makePlanBody({
+      providerActivations: [
+        {
+          provider: 'openrouter',
+          model: 'meta/muse-ember-1.1:free',
+          type: 'llm',
+          evidence: makeEvidence(),
+        },
+      ],
+      comboInsertions: [
+        { combo, model: 'openrouter/meta/muse-ember-1.1:free', position, reason: 'Out-of-range position must block.' },
+      ],
+    });
+    const { rawJson, planHash } = makeRawPlan(body);
+    let caught: unknown;
+    try {
+      await applyAddPlanToNineRouterDb({
+        dbPath: fixture.dbPath,
+        plan: validateAndVerifyAddPlan(rawJson, planHash),
+        expectedPlanHash: planHash,
+        backupsDir: fixture.backupsDir,
+        stateDir: fixture.stateDir,
+        availableModels: makeAvailableModels('0.6.2'),
+        sandboxRehearsal: true,
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(AddPlanApplyError);
+    expect((caught as AddPlanApplyError).code).toBe('add-plan-preview-blocked');
+    expect((caught as AddPlanApplyError).blockers.map((b) => b.code)).toContain('combo-position-out-of-range');
+    expect(fs.readdirSync(fixture.backupsDir)).toEqual([]);
+    expect(hashAllTablesByName(fixture.dbPath)).toEqual(before);
+  });
+
+  it.each([
+    {
+      label: 'a cold table changes (settings)',
+      reason: 'table "settings" mutated',
+      fault: (p: string) => exec(p, 'UPDATE settings SET data = ? WHERE id = 1', JSON.stringify({ tampered: 1 })),
+    },
+    {
+      label: 'another cold table changes (providerConnections)',
+      reason: 'table "providerConnections" mutated',
+      fault: (p: string) => exec(p, "UPDATE providerConnections SET name = 'renamed' WHERE id = 'pc-or'"),
+    },
+    {
+      label: 'kv gains an unrelated row (count mismatch)',
+      reason: 'kv count mismatch',
+      fault: (p: string) => exec(p, "INSERT INTO kv (scope, key, value) VALUES ('customModels', 'rogue|x|llm', '{}')"),
+    },
+    {
+      label: 'kv value changes on an existing row (content mismatch)',
+      reason: 'kv content mismatch',
+      fault: (p: string) => exec(p, "UPDATE kv SET value = '[]' WHERE scope = 'disabledModels' AND key = 'openrouter'"),
+    },
+    {
+      label: 'a combo outside the plan is mutated',
+      reason: 'untouched combo "Untouched-Combo" mutated',
+      fault: (p: string) => exec(p, "UPDATE combos SET models = '[\"x/y\"]' WHERE name = 'Untouched-Combo'"),
+    },
+    {
+      label: 'a combo kind changes',
+      reason: 'metadata mismatch',
+      fault: (p: string) => exec(p, "UPDATE combos SET kind = 'paid' WHERE name = '9Router-Dev'"),
+    },
+  ])('read-back detects $label and restores the cold tables from backup', async ({ reason, fault }) => {
+    const { fixture, base } = setup();
+    const before = hashAllTablesByName(fixture.dbPath);
+    let caught: unknown;
+    try {
+      await applyAddPlanToNineRouterDb({ ...base, afterWriteBeforeVerifyHook: fault });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(AddPlanApplyError);
+    expect((caught as AddPlanApplyError).code).toBe('add-plan-readback-failed');
+    expect((caught as AddPlanApplyError).rolledBack).toBe(true);
+    expect(String(caught)).toContain(reason);
+    expect(hashAllTablesByName(fixture.dbPath)).toEqual(before);
+  });
+
+  it('does not false-rollback when only hot telemetry tables receive traffic during the write window', async () => {
+    const { fixture, base } = setup();
+    const result = await applyAddPlanToNineRouterDb({
+      ...base,
+      afterWriteBeforeVerifyHook: (p) => {
+        exec(p, "INSERT INTO usageHistory (timestamp, provider, model, status) VALUES ('2026-12-16T00:00:00.000Z', 'groq', 'live/a', '200')");
+        exec(p, "INSERT INTO requestDetails (id, timestamp, provider, model, status, data) VALUES ('rd-live', '2026-12-16T00:00:00.000Z', 'groq', 'live/a', '200', '{}')");
+        exec(p, "UPDATE usageDaily SET data = '{\"requests\":6}' WHERE dateKey = '2026-12-15'");
+        exec(p, "UPDATE proxyPools SET testStatus = 'busy' WHERE id = 'pp-1'");
+      },
+    });
+    expect(result.status).toBe('applied');
+    expect(result.readBackVerified).toBe(true);
+    const db = new Database(fixture.dbPath, { readonly: true });
+    try {
+      expect((db.prepare('SELECT COUNT(*) AS n FROM usageHistory').get() as { n: number }).n).toBe(2);
+      expect((db.prepare('SELECT COUNT(*) AS n FROM requestDetails').get() as { n: number }).n).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('rollback restores cold tables but never deletes or overwrites live hot-table rows or the autoincrement counter', async () => {
+    const { fixture, base } = setup();
+    await expect(
+      applyAddPlanToNineRouterDb({
+        ...base,
+        afterWriteBeforeVerifyHook: (p) => {
+          exec(p, "INSERT INTO usageHistory (timestamp, provider, model, status) VALUES ('2026-12-16T00:00:00.000Z', 'groq', 'live/a', '200')");
+          exec(p, "INSERT INTO requestDetails (id, timestamp, provider, model, status, data) VALUES ('rd-live', '2026-12-16T00:00:00.000Z', 'groq', 'live/a', '200', '{}')");
+          exec(p, 'UPDATE settings SET data = ? WHERE id = 1', JSON.stringify({ tampered: 1 }));
+        },
+      })
+    ).rejects.toMatchObject({ code: 'add-plan-readback-failed', rolledBack: true });
+    const db = new Database(fixture.dbPath, { readonly: true });
+    try {
+      expect((db.prepare('SELECT COUNT(*) AS n FROM usageHistory').get() as { n: number }).n).toBe(2);
+      expect((db.prepare("SELECT COUNT(*) AS n FROM requestDetails WHERE id = 'rd-live'").get() as { n: number }).n).toBe(1);
+      expect((db.prepare('SELECT data FROM settings WHERE id = 1').get() as { data: string }).data).toBe(
+        JSON.stringify({ comboStrategies: { default: 'fallback' } })
+      );
+      expect((db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'usageHistory'").get() as { seq: number }).seq).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('refuses to create a backup or write while the emergency freeze is active', async () => {
+    const { fixture, base } = setup();
+    const before = hashAllTablesByName(fixture.dbPath);
+    activateFreeze(fixture.stateDir, 'qa-freeze-test');
+    await expect(applyAddPlanToNineRouterDb(base)).rejects.toMatchObject({
+      name: 'ConsentValidationError',
+      code: 'WRITE_FROZEN',
+    });
+    expect(fs.readdirSync(fixture.backupsDir)).toEqual([]);
+    expect(hashAllTablesByName(fixture.dbPath)).toEqual(before);
   });
 });
