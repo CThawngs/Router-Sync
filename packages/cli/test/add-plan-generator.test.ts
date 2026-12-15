@@ -1,4 +1,4 @@
-﻿/**
+/**
  * packages/cli/test/add-plan-generator.test.ts
  *
  * Red-first contract for the deterministic (0 LLM calls) add-plan generator and

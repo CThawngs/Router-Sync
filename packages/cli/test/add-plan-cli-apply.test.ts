@@ -1,4 +1,4 @@
-﻿/**
+/**
  * packages/cli/test/add-plan-cli-apply.test.ts
  *
  * Red-first contract for `routersync add-plan --apply`: the default stays a

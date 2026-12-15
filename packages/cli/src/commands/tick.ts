@@ -79,6 +79,8 @@ import {
 } from '@routersync/core';
 import type { ComboDefinition, Plan, WriteAuditContext } from '@routersync/adapter-sdk';
 import { cliBuildIdentifier } from '../sync/write.js';
+import { OpenRouterCatalogSource } from '@routersync/sources';
+import { defaultBackupsDir, runAutoSafeAddPass } from '../sync/add-plan-generator.js';
 import {
   detectDirectWriteDrift,
   resolveSyncStateDirReadOnly,
@@ -4148,6 +4150,65 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               rolledBack
             );
             break;
+          }
+        }
+
+        // 1b. Free-model additions (9Router 0.6.2): deterministic, 0 LLM calls, same consent/freeze/circuit gates
+        const nineCfg = config.routers.find((r) => r.adapter === '9router');
+        const addCombos = [...autoSafeTargets]
+          .filter((t) => t.startsWith('router:9router/'))
+          .map((t) => t.slice('router:9router/'.length))
+          .filter((c) => {
+            try {
+              assertEligibleForAutoSafe(sDir, `router:9router/${c}`);
+              return true;
+            } catch {
+              return false;
+            }
+          });
+        const addRank = loadRankingConfig(undefined, { quiet: true });
+        if (!autoSafeCircuitTripped && nineCfg && addCombos.length > 0 && !addRank.isDefault) {
+          try {
+            const rawNineDb = nineCfg.db?.path?.trim();
+            const nineDb = rawNineDb ? resolveSingleConfiguredDbPath(rawNineDb, configDir) : locateRouterDb('9router');
+            assertControlledWriteSandbox(nineDb, 'router-db');
+            const roNine = openBetterSqlite3(nineDb, { readOnly: true, busyTimeoutMs: 2000 });
+            let nineVersion = '';
+            try {
+              nineVersion = String((roNine.prepare("SELECT value FROM _meta WHERE key = 'appVersion'").get() as { value?: unknown } | undefined)?.value ?? '');
+            } finally {
+              roNine.close();
+            }
+            const orRows = await new OpenRouterCatalogSource({ fetchFn: strictAccounting.fetchFn }).fetchCatalog();
+            const addRes = await runAutoSafeAddPass({
+              dbPath: nineDb,
+              stateDir: sDir,
+              backupsDir: defaultBackupsDir(),
+              rankingConfig: addRank.config,
+              combos: addCombos,
+              snapshots: [{ sourceUrl: 'https://openrouter.ai/api/v1/models', retrievedAt: nowIso, models: orRows }],
+              availableModels: {
+                runtimeVersion: nineVersion,
+                byProvider: new Map([[canonicalProviderId('openrouter'), new Set(orRows.map((m) => m.id))]]),
+              },
+              issueToken: (addPlanHash, addTargets) =>
+                issueStandingConsentApprovalToken({ stateDir: sDir, targetPaths: [nineDb], planHash: addPlanHash, targets: addTargets }).token,
+            });
+            if (addRes.status === 'applied') {
+              newInboxCandidates.push({
+                id: `auto-safe-added-${addRes.planHash}`,
+                title: `[AUTO-SAFE-APPLIED] Added ${addRes.insertedModels?.length ?? 0} free model(s) (planHash=${addRes.planHash})`,
+                type: 'info',
+                timestamp: nowIso,
+                body: 'Free, >=128k-context text models were registered and inserted by rank. Backup and read-back verified.',
+                label: 'AUTO-SAFE-APPLIED',
+                proposed_by: { kind: 'system', source: 'tick' },
+              });
+            } else if (addRes.status === 'failed') {
+              recordAutoSafeRollbackAndTripFreeze('router:9router/add-plan', 'router-add-plan', addRes.error, false);
+            }
+          } catch {
+            // Fail closed: a catalog/DB read problem skips additions; removals above are unaffected.
           }
         }
 

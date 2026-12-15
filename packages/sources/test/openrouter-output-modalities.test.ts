@@ -1,4 +1,4 @@
-﻿/**
+/**
  * packages/sources/test/openrouter-output-modalities.test.ts
  *
  * Red-first contract: OpenRouterCatalogSource exposes OUTPUT modalities without

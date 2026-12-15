@@ -1,0 +1,200 @@
+/**
+ * Deterministic add-plan generator (0 LLM calls) and its auto-safe apply pass.
+ * Only $0/$0, >=128k-context, text-output, chat-capable models are proposed.
+ */
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { canonicalProviderId, openBetterSqlite3 } from '@routersync/core';
+import type { WriteAuditContext } from '@routersync/adapter-sdk';
+import { isBlacklisted, isNonChat } from '../rank/filters.js';
+import { rankComboModels } from '../rank/ranker.js';
+import type { RankingConfig } from '../rank/types.js';
+import {
+  ADD_PLAN_MIN_CONTEXT_TOKENS,
+  computeAddPlanHashFromBody,
+  previewAddPlanAgainstLiveDb,
+  readAddPlanLiveStateInSnapshot,
+  type AddPlanAvailableModels,
+  type AddPlanComboInsertion,
+  type AddPlanProviderActivation,
+  type ValidatedAddPlan,
+} from './add-plan.js';
+import { applyAddPlanToNineRouterDb } from './add-plan-apply.js';
+import { cliBuildIdentifier } from './write.js';
+
+export interface CatalogModel {
+  id: string;
+  contextLength?: number | undefined;
+  outputModalities?: string[] | undefined;
+  pricing?: { promptCostPerToken?: number | undefined; completionCostPerToken?: number | undefined } | undefined;
+}
+export interface CatalogSnapshot {
+  sourceUrl: string;
+  retrievedAt: string;
+  models: CatalogModel[];
+}
+export interface GenerateAddPlanOptions {
+  dbPath: string;
+  availableModels: AddPlanAvailableModels;
+  rankingConfig: RankingConfig;
+  snapshots: readonly CatalogSnapshot[];
+  combos?: readonly string[] | undefined;
+  provider?: string | undefined;
+  maxAddsPerCombo?: number | undefined;
+}
+
+export function defaultBackupsDir(): string {
+  const base = process.env['LOCALAPPDATA'] ?? path.join(os.homedir(), 'AppData', 'Local');
+  return path.join(base, 'routersync', 'backups');
+}
+
+const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Build a hash-locked plan, or null when nothing safe qualifies (fail-closed). */
+export function generateAddPlan(o: GenerateAddPlanOptions): ValidatedAddPlan | null {
+  const provider = o.provider ?? 'openrouter';
+  const pc = canonicalProviderId(provider);
+  const cfg = o.rankingConfig;
+  const db = openBetterSqlite3(o.dbPath, { readOnly: true, busyTimeoutMs: 2000 });
+  let live;
+  try {
+    live = readAddPlanLiveStateInSnapshot(db);
+  } finally {
+    db.close();
+  }
+  if (live.blockers.length > 0) return null;
+  const { connections, combos, customModelKeys } = live.state;
+  if (!connections.some((c) => c.isActive && canonicalProviderId(c.provider) === pc)) return null;
+  const avail = o.availableModels.byProvider.get(pc) ?? new Set<string>();
+  const custom = new Set(
+    [...customModelKeys].map((k) => k.split('|')).filter((p) => canonicalProviderId(p[0] ?? '') === pc).map((p) => p[1])
+  );
+
+  const seen = new Map<string, Array<{ m: CatalogModel; s: CatalogSnapshot }>>();
+  for (const s of o.snapshots) {
+    for (const m of s.models) seen.set(m.id, [...(seen.get(m.id) ?? []), { m, s }]);
+  }
+  const cands: AddPlanProviderActivation[] = [];
+  for (const [id, rows] of seen) {
+    const free = rows.every(({ m }) => m.pricing?.promptCostPerToken === 0 && m.pricing?.completionCostPerToken === 0);
+    const ctxs = rows.map(({ m }) => m.contextLength);
+    const outs = rows.flatMap(({ m }) => m.outputModalities ?? []);
+    const everyTextOut = rows.every(({ m }) => m.outputModalities === undefined || m.outputModalities.includes('text'));
+    if (
+      !free ||
+      ctxs.some((c) => c === undefined || c < ADD_PLAN_MIN_CONTEXT_TOKENS) ||
+      !outs.includes('text') ||
+      !everyTextOut ||
+      /toolcall/i.test(id) ||
+      isNonChat(id, cfg.nonChatPatterns) ||
+      isBlacklisted(id, cfg.blacklist) ||
+      avail.has(id) ||
+      custom.has(id)
+    ) {
+      continue;
+    }
+    cands.push({
+      provider,
+      model: id,
+      type: 'llm',
+      evidence: {
+        priceUsd: { input: 0, output: 0 },
+        contextTokens: Math.min(...(ctxs as number[])),
+        outputModalities: [...new Set(outs)].sort(byText),
+        sources: rows.map(({ s }) => ({ url: s.sourceUrl, retrievedAt: s.retrievedAt })).sort((a, b) => byText(a.url, b.url)),
+      },
+    });
+  }
+  cands.sort((a, b) => b.evidence.contextTokens - a.evidence.contextTokens || byText(a.model, b.model));
+
+  const cap = o.maxAddsPerCombo ?? 3;
+  const insertions: AddPlanComboInsertion[] = [];
+  const used = new Set<string>();
+  for (const name of [...(o.combos ?? ['9Router-Agent', '9Router-Dev'])].sort(byText)) {
+    const combo = combos.get(name);
+    if (!combo?.modelsAreValid) continue;
+    const current = [...combo.models];
+    const added: string[] = [];
+    for (const c of cands) {
+      const step = `${provider}/${c.model}`;
+      if (added.length >= cap) break;
+      if (current.some((x) => x.toLowerCase() === step.toLowerCase())) continue;
+      const ranked = rankComboModels(name, '9router', [...current, step], cfg).rankedModels.map((r) => r.id);
+      const idx = ranked.indexOf(step);
+      if (idx < 0) continue;
+      const before = new Set(ranked.slice(0, idx));
+      current.splice(current.filter((x) => before.has(x)).length, 0, step);
+      added.push(step);
+      used.add(c.model);
+    }
+    for (const step of added) {
+      insertions.push({ combo: name, model: step, position: current.indexOf(step), reason: 'Auto: free, >=128k context, text output, ranked position.' });
+    }
+  }
+  if (insertions.length === 0) return null;
+
+  const body = {
+    schemaVersion: 1 as const,
+    router: '9router' as const,
+    providerActivations: cands.filter((c) => used.has(c.model)).sort((a, b) => byText(a.model, b.model)),
+    comboInsertions: insertions.sort((a, b) => byText(a.combo, b.combo) || a.position - b.position),
+  };
+  const plan: ValidatedAddPlan = { ...body, planHash: computeAddPlanHashFromBody(body) };
+  const preview = previewAddPlanAgainstLiveDb(plan, { dbPath: o.dbPath, availableModels: o.availableModels });
+  return preview.status === 'ready' ? plan : null;
+}
+
+export interface AutoSafeAddPassOptions extends GenerateAddPlanOptions {
+  stateDir: string;
+  backupsDir: string;
+  issueToken: (planHash: string, targets: string[]) => string;
+  sandboxRehearsal?: boolean | undefined;
+}
+export interface AutoSafeAddPassResult {
+  status: 'none' | 'applied' | 'blocked' | 'failed';
+  planHash?: string;
+  appliedAtLevel?: 'auto-safe';
+  insertedModels?: string[];
+  error?: string;
+}
+
+/** Generate and apply one plan under standing consent; any failure is reported, never thrown. */
+export async function runAutoSafeAddPass(o: AutoSafeAddPassOptions): Promise<AutoSafeAddPassResult> {
+  const plan = generateAddPlan(o);
+  if (!plan) return { status: 'none' };
+  const targets = [...new Set(plan.comboInsertions.map((c) => `router:9router/${c.combo}`))];
+  let approvalToken: string;
+  try {
+    approvalToken = o.issueToken(plan.planHash, targets);
+  } catch (e) {
+    return { status: 'blocked', planHash: plan.planHash, error: e instanceof Error ? e.message : String(e) };
+  }
+  const audit: WriteAuditContext = {
+    operation: 'tick-auto-safe',
+    planHash: plan.planHash,
+    source: 'routersync-tick',
+    build: cliBuildIdentifier(),
+    stateDir: o.stateDir,
+    approvalToken,
+    routerTargetId: '9router',
+    targets,
+    appliedAt: new Date().toISOString(),
+    appliedAtLevel: 'auto-safe',
+    authorizedVia: 'standing-consent',
+  };
+  try {
+    const r = await applyAddPlanToNineRouterDb({
+      dbPath: o.dbPath,
+      plan,
+      expectedPlanHash: plan.planHash,
+      backupsDir: o.backupsDir,
+      stateDir: o.stateDir,
+      availableModels: o.availableModels,
+      audit,
+      sandboxRehearsal: o.sandboxRehearsal,
+    });
+    return { status: 'applied', planHash: plan.planHash, appliedAtLevel: 'auto-safe', insertedModels: r.insertedCustomModelKeys };
+  } catch (e) {
+    return { status: 'failed', planHash: plan.planHash, error: e instanceof Error ? e.message : String(e) };
+  }
+}
