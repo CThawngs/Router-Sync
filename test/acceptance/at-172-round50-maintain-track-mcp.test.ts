@@ -21,7 +21,34 @@ import {
   type MaintainPlanInput,
   type MaintainCombo,
 } from '../../packages/cli/src/maintain/plan.js';
+import type { RouterModelState } from '@routersync/core';
 import { generatePairCode } from '../../packages/cli/src/commands/mcp-http.js';
+
+function routerState9Router(): RouterModelState {
+  return {
+    router: '9router',
+    appVersion: '0.5.119',
+    versionMismatch: false,
+    enabledModels: new Set(),
+    disabledModels: new Set(),
+    comboModels: new Set(),
+    comboNames: new Set(),
+    customModels: new Set(),
+    catalogModels: new Set(),
+    availableModels: new Set(),
+    connectionEnabledModels: new Set(),
+    availabilityProviders: new Set(),
+    diagnostics: {
+      dbResolved: true,
+      dbOpened: true,
+      missingTables: [],
+      parseErrors: 0,
+      versionMismatch: false,
+      availabilitySource: 'direct',
+    },
+    classify: () => ({ tier: 'A', inCombo: false, inconsistent: false, reason: 'ok' }),
+  };
+}
 import { startDaemonServer } from '../../packages/daemon/src/server.js';
 import { setupDaemonFixture, type DaemonFixture } from '../harness/daemon-fixture.js';
 
@@ -125,7 +152,9 @@ describe('AT-172: Round 50 Maintain, Track, and MCP HTTP Integration', () => {
 
   it('4. computePlan evaluates candidate model additions with regex filter', () => {
     const input: MaintainPlanInput = {
-      router: 'omniroute',
+      router: '9router',
+      policyMode: 'manual',
+      routerState: routerState9Router(),
       combos: [
         {
           id: 'smart',
@@ -155,7 +184,9 @@ describe('AT-172: Round 50 Maintain, Track, and MCP HTTP Integration', () => {
 
   it('5. computePlan blocks non-free additions when combo has freeOnly=true', () => {
     const input: MaintainPlanInput = {
-      router: 'omniroute',
+      router: '9router',
+      policyMode: 'manual',
+      routerState: routerState9Router(),
       combos: [
         {
           id: 'free-combo',
@@ -179,6 +210,37 @@ describe('AT-172: Round 50 Maintain, Track, and MCP HTTP Integration', () => {
     const blocked = plan.blocked.find((b) => b.combo === 'free-combo' && b.reason === 'not-free');
     expect(blocked).toBeDefined();
     expect(blocked?.model).toBe('groq/paid-model');
+  });
+
+  it('blocks additions for unsupported router kind (OmniRoute)', () => {
+    const input: MaintainPlanInput = {
+      router: 'omniroute',
+      combos: [
+        {
+          id: 'smart',
+          managed: true,
+          models: ['openai/gpt-4o', 'openai/gpt-4o-mini'],
+          rule: {
+            providers: ['openai'],
+            match: '^openai/o1',
+          },
+        },
+      ],
+      providers: {
+        openai: {
+          status: 'ok',
+          added: [
+            { id: 'openai/o1-preview' },
+            { id: 'openai/unrelated' },
+          ],
+        },
+      },
+    };
+    const plan = computePlan(input);
+    expect(plan.adds).toHaveLength(0);
+    const blocked = plan.blocked.find((b) => b.reason === 'add-unsupported-router');
+    expect(blocked).toBeDefined();
+    expect(blocked?.combo).toBe('smart');
   });
 
   it('6. computePlan enforces adoptMode=guard blocking any additions', () => {
