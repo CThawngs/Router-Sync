@@ -123,7 +123,9 @@ function makePlan(body: AddPlanBodyInput = makePlanBody()): AddPlanBodyInput & {
 
 function makeAvailableModels(
   runtimeVersion = '0.5.119',
-  providers: Readonly<Record<string, readonly string[]>> = { openrouter: [] }
+  providers: Readonly<Record<string, readonly string[]>> = {
+    openrouter: ['openai/gpt-4o'],
+  }
 ): AddPlanAvailableModels {
   return {
     runtimeVersion,
@@ -277,7 +279,7 @@ function createCliFixture(
   return { dbPath, planPath, configPath };
 }
 
-function createOpenRouterFetch(modelIds: readonly string[] = []): typeof fetch {
+function createOpenRouterFetch(modelIds: readonly string[] = ['openai/gpt-4o']): typeof fetch {
   return (async () =>
     new Response(
       JSON.stringify({
@@ -1099,10 +1101,13 @@ describe('add-plan v1: CLI boundary', () => {
         writer.close();
       }
 
-      return new Response(JSON.stringify({ data: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return new Response(
+        JSON.stringify({ data: [{ id: 'openai/gpt-4o', name: 'openai/gpt-4o' }] }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
     }) as typeof fetch;
 
     const program = createCliProgram({ fetchFn: mutatingFetch });
@@ -1138,6 +1143,45 @@ describe('add-plan v1: CLI boundary', () => {
     expect(
       payload.providerActivations[0]?.blockers.map((blocker) => blocker.code)
     ).not.toContain('model-already-custom');
+  });
+
+  it('fails closed when the runtime Available catalog is empty', async () => {
+    const plan = makePlan();
+    const { planPath, configPath } = createCliFixture(plan);
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
+
+    const program = createCliProgram({ fetchFn: createOpenRouterFetch([]) });
+    program.exitOverride();
+    program.configureOutput({
+      writeOut: () => undefined,
+      writeErr: () => undefined,
+    });
+
+    await program.parseAsync([
+      'node',
+      'routersync',
+      'add-plan',
+      '--file',
+      planPath,
+      '--expected-plan-hash',
+      plan.planHash,
+      '--config',
+      configPath,
+      '--json',
+    ]);
+
+    const payload = JSON.parse(logs.join('\n')) as {
+      status: string;
+      providerActivations: Array<{ blockers: Array<{ code: string }> }>;
+    };
+    expect(payload.status).toBe('rejected');
+    expect(
+      payload.providerActivations[0]?.blockers.map((blocker) => blocker.code)
+    ).toContain('available-models-unverified');
+    expect(process.exitCode).toBe(1);
   });
 
   it('fails closed when the runtime Available catalog cannot be verified', async () => {
