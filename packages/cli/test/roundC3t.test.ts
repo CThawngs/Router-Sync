@@ -79,6 +79,7 @@ function makeTmpDbWithConfig(tmp: string): { db: string; config: string } {
       '  - id: nine',
       '    adapter: 9router',
       '    write: db',
+      '    isolated: true',
       '    db:',
       `      path: ${db}`,
       '    reload:',
