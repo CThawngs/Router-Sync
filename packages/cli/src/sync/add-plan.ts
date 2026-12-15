@@ -539,8 +539,13 @@ export function readAddPlanLiveStateInSnapshot(db: SqliteDriver): {
   state: LiveRouterState;
   blockers: AddPlanBlocker[];
 } {
+  // BEGIN DEFERRED does not establish a read snapshot until the first read.
+  // Start the transaction with a schema read so SQLite pins the WAL snapshot
+  // before any live row is inspected. The connection remains read-only at the
+  // SQLite file level and this path performs no mutation.
   db.exec('BEGIN DEFERRED');
   try {
+    db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
     const result = readLiveRouterState(db);
     db.exec('COMMIT');
     return result;
