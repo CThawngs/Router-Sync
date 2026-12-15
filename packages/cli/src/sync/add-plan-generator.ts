@@ -45,7 +45,10 @@ export interface GenerateAddPlanOptions {
 
 export function defaultBackupsDir(stateDir?: string): string {
   if (stateDir) return path.join(path.resolve(stateDir), 'backups');
-  const base = process.env['LOCALAPPDATA'] ?? path.join(os.homedir(), 'AppData', 'Local');
+  const home = os.homedir();
+  const base = process.platform === 'win32' ? (process.env['LOCALAPPDATA'] ?? path.join(home, 'AppData', 'Local'))
+    : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+    : (process.env['XDG_STATE_HOME'] ?? path.join(home, '.local', 'state'));
   return path.join(base, 'routersync', 'backups');
 }
 

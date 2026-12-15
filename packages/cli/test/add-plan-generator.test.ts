@@ -327,6 +327,7 @@ describe('defaultBackupsDir', () => {
   it('anchors backups under an explicit stateDir (sandbox-safe) and keeps the legacy default otherwise', () => {
     const sd = path.join(os.tmpdir(), 'rs-ws2-state');
     expect(defaultBackupsDir(sd)).toBe(path.join(path.resolve(sd), 'backups'));
+    expect(path.relative(sd, defaultBackupsDir(sd)).startsWith('..')).toBe(false);
     expect(defaultBackupsDir()).toMatch(/routersync[\\/]backups$/);
   });
 });

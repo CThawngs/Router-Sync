@@ -4188,7 +4188,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             const addRes = await runAutoSafeAddPass({
               dbPath: nineDb,
               stateDir: sDir,
-              backupsDir: defaultBackupsDir(options.stateDir),
+              backupsDir: defaultBackupsDir(sDir),
               rankingConfig: addRank.config,
               combos: addCombos,
               snapshots: addSnapshots,

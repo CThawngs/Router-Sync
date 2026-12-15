@@ -222,7 +222,7 @@ async function confirmAndApply(
     dbPath,
     plan,
     expectedPlanHash: plan.planHash,
-    backupsDir: options.backupsDir ?? defaultBackupsDir(options.stateDir),
+    backupsDir: options.backupsDir ?? defaultBackupsDir(stateDir),
     stateDir,
     buildAvailableModels,
     approvalToken,
