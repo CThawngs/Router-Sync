@@ -965,7 +965,7 @@ describe('add-plan v1: combo insertion preflight', () => {
 });
 
 describe('add-plan v1: CLI boundary', () => {
-  it('exposes a preview-only command and rejects --apply', async () => {
+  it('previews read-only by default and --apply refuses without an interactive TTY', async () => {
     const plan = makePlan();
     const { planPath, configPath } = createCliFixture(plan);
 
@@ -1025,7 +1025,7 @@ describe('add-plan v1: CLI boundary', () => {
         configPath,
         '--apply',
       ])
-    ).rejects.toMatchObject({ exitCode: 1 });
+    ).rejects.toThrow(/TTY/);
   });
 
   it('uses the live 0.6.2 OpenRouter catalog for Available evidence', async () => {

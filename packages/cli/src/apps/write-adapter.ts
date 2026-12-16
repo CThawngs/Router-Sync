@@ -2161,11 +2161,7 @@ export function inspectTierAHarnessForTick(
   for (const [provId, models] of state.allProviderModels.entries()) {
     const keyPresent = state.keyedProviders.has(provId);
     if (models.length === 0 && !keyPresent) continue;
-    const lowerId = provId.toLowerCase();
-    const proxyDelegated =
-      lowerId.includes('9router') ||
-      lowerId.includes('9-router') ||
-      lowerId.includes('omniroute');
+    const proxyDelegated = isRouterDelegatedProvider(provId, state.providerUrls?.get(provId));
     providers.push({
       providerId: provId,
       models: [...models],

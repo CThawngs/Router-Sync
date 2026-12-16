@@ -13,6 +13,11 @@ export interface OpenRouterCatalogOptions {
   fetchFn?: typeof fetch | undefined;
 }
 
+/** ModelInfo plus OUTPUT modalities (`modalities` stays the input side). */
+export type OpenRouterModelInfo = ModelInfo & { outputModalities?: string[] | undefined };
+
+const splitModalities = (s: string): string[] => s.split('+').map((x) => x.trim()).filter(Boolean);
+
 export class OpenRouterCatalogSource implements CatalogSource {
   readonly name = 'openrouter';
   private endpoint: string;
@@ -23,7 +28,7 @@ export class OpenRouterCatalogSource implements CatalogSource {
     this.fetchFn = createGuardedFetch(options.fetchFn ?? globalThis.fetch);
   }
 
-  async fetchCatalog(): Promise<ModelInfo[]> {
+  async fetchCatalog(): Promise<OpenRouterModelInfo[]> {
     const res = await this.fetchFn(this.endpoint, {
       method: 'GET',
       headers: {
@@ -46,7 +51,14 @@ export class OpenRouterCatalogSource implements CatalogSource {
       const modalityStr = String(arch['modality'] ?? '');
       const modalities = modalityStr ? modalityStr.split('->')[0]?.split('+') : undefined;
 
-      return normalizeModelInfo(
+      const outArr = arch['output_modalities'];
+      const outRhs = modalityStr.split('->')[1];
+      const outputModalities = Array.isArray(outArr)
+        ? outArr.map(String)
+        : outRhs
+          ? splitModalities(outRhs)
+          : undefined;
+      const info: OpenRouterModelInfo = normalizeModelInfo(
         {
           id: raw['id'],
           name: raw['name'],
@@ -57,6 +69,8 @@ export class OpenRouterCatalogSource implements CatalogSource {
         },
         'openrouter'
       );
+      if (outputModalities?.length) info.outputModalities = outputModalities;
+      return info;
     });
   }
 }

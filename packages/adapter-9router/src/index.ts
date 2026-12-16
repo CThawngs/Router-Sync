@@ -566,7 +566,7 @@ export class NineRouterAdapter implements RouterAdapter {
               'INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)'
             );
             const updateStmt = db.prepare(
-              'UPDATE combos SET name = ?, kind = ?, models = ?, updatedAt = ? WHERE id = ?'
+              'UPDATE combos SET name = ?, models = ?, updatedAt = ? WHERE id = ?'
             );
             const deleteStmt = db.prepare('DELETE FROM combos WHERE id = ?');
 
@@ -575,7 +575,7 @@ export class NineRouterAdapter implements RouterAdapter {
               this.sessionWrittenIds.add(add.id);
             }
             for (const mod of plan.modifications) {
-              updateStmt.run(mod.name, null, JSON.stringify(mod.models), startedIso, mod.id);
+              updateStmt.run(mod.name, JSON.stringify(mod.models), startedIso, mod.id);
               this.sessionWrittenIds.add(mod.id);
             }
             for (const delId of plan.deletions) {
