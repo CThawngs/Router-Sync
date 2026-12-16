@@ -23,6 +23,7 @@ import {
   readFreezeState,
 } from '@routersync/core';
 import { runConsentGrantCommand } from '../src/commands/consent.js';
+import { recordLastAppliedFromRouters } from '../src/commands/sync/sync-state.js';
 import { runTickCommand } from '../src/commands/tick.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -707,5 +708,353 @@ describe('C162 §4: I5 UUID adopt, per-action removal skip, consent scoping, and
       inboxAfterTick3.some((i) => i.title.includes('[AUTO-SAFE-BLOCKED] REMOVAL_EVIDENCE_INVALID'))
     ).toBe(false);
     expect(readFreezeState(sb.stateDir).frozen).toBe(false);
+  });
+});
+
+describe('C164 §4: auto-safe baseline refresh, cross-tick skip dedup, SKIPPED self-heal guard, and L2 recovery cleanup', () => {
+  it('1) refreshes last-applied.json for auto-safe modified combo A so Cycle 2 emits 0 DIRECT_WRITE_DETECTED for A while still flagging external direct write on combo B', async () => {
+    const comboA = 'Baseline-Combo-A';
+    const comboB = 'Baseline-Combo-B';
+    const sb = await buildSandbox({
+      combos: [
+        {
+          id: '1111aaaa-1111-4111-8111-111111111111',
+          name: comboA,
+          models: ['openrouter/keep-1:free', 'openrouter/keep-2:free'],
+        },
+        {
+          id: '2222bbbb-2222-4222-8222-222222222222',
+          name: comboB,
+          models: ['openrouter/keep-1:free', 'openrouter/keep-2:free'],
+        },
+      ],
+      adoptedNames: [comboA, comboB],
+      consentedCombos: [comboA], // Only Combo A is auto-safe consented; Combo B stays untouched by tick
+      providers: [{ id: 'pc-or', provider: 'openrouter' }],
+    });
+
+    // Seed an existing last-applied.json baseline matching the initial DB state
+    recordLastAppliedFromRouters(['9router'], { '9router': sb.dbPath });
+
+    // Cycle 1: auto-safe modifies Combo A by adding OR_NEW_MODEL
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS,
+      minScanIntervalMs: 0,
+      fetchFn: createStandardFetch({ includeOrNewFree: true }),
+      harnessTargets: [],
+      json: true,
+    });
+
+    expect(readComboModels(sb.dbPath, comboA)).toContain(`openrouter/${OR_NEW_MODEL}`);
+    expect(readComboModels(sb.dbPath, comboB)).not.toContain(`openrouter/${OR_NEW_MODEL}`);
+
+    // Simulate an external direct write to untouched Combo B
+    const db = new Database(sb.dbPath);
+    try {
+      db.prepare('UPDATE combos SET models = ? WHERE name = ?').run(
+        JSON.stringify(['openrouter/keep-1:free', 'openrouter/keep-2:free', 'openrouter/external-direct:free']),
+        comboB
+      );
+    } finally {
+      db.close();
+    }
+
+    // Cycle 2: Combo A must emit 0 DIRECT_WRITE_DETECTED warnings; Combo B must emit 1
+    const summary2 = await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS + 60_000,
+      minScanIntervalMs: 0,
+      fetchFn: createStandardFetch({ includeOrNewFree: true }),
+      harnessTargets: [],
+      json: true,
+    });
+
+    const inbox = readInbox(sb.stateDir);
+    const driftForA = inbox.filter((i) =>
+      i.title.includes(`[DIRECT_WRITE_DETECTED] Combo 9router/${comboA}`)
+    );
+    const driftForB = inbox.filter((i) =>
+      i.title.includes(`[DIRECT_WRITE_DETECTED] Combo 9router/${comboB}`)
+    );
+    expect(driftForA).toHaveLength(0);
+    expect(driftForB).toHaveLength(1);
+    expect(
+      (summary2.directWriteDrift?.findings ?? []).some((f) => f.comboName === comboA)
+    ).toBe(false);
+    expect(
+      (summary2.directWriteDrift?.findings ?? []).some((f) => f.comboName === comboB)
+    ).toBe(true);
+  });
+
+  it('2) deduplicates [AUTO-SAFE-SKIPPED] REMOVAL_EVIDENCE_INVALID across consecutive ticks even when planHash changes', async () => {
+    const comboName = 'Dedup-Skipped-Combo';
+    const sb = await buildSandbox({
+      combos: [
+        {
+          id: '3333cccc-3333-4333-8333-333333333333',
+          name: comboName,
+          models: [
+            'oc/flint-40b-free',
+            'oc/second-flint-free',
+            ...Array.from({ length: 18 }, (_, i) => `openrouter/keep-${i + 1}:free`),
+          ],
+        },
+      ],
+      adoptedNames: [comboName],
+      consentedCombos: [comboName],
+      providers: [{ id: 'pc-or', provider: 'openrouter' }],
+    });
+
+    // Cycle 1: only oc/flint-40b-free is deprecated (<24h skipped)
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS,
+      minScanIntervalMs: 0,
+      fetchFn: createStandardFetch({
+        includeOrNewFree: false,
+        modelsDevBody: {
+          opencode: {
+            models: {
+              'flint-40b-free': { status: 'deprecated' },
+              'second-flint-free': { status: 'active' },
+            },
+          },
+        },
+      }),
+      harnessTargets: [],
+      json: true,
+    });
+
+    const plan1 = JSON.parse(
+      fs.readFileSync(path.join(sb.stateDir, 'plans', 'tick-plan.json'), 'utf8')
+    ) as { planHash?: string };
+    const skippedAfterCycle1 = readInbox(sb.stateDir).filter(
+      (i) => i.title === '[AUTO-SAFE-SKIPPED] REMOVAL_EVIDENCE_INVALID oc/flint-40b-free'
+    );
+    expect(skippedAfterCycle1).toHaveLength(1);
+
+    // Cycle 2 (+2h, >1h L2 TTL, still <24h): second model also deprecated so planHash changes
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS + 2 * 3600 * 1000,
+      minScanIntervalMs: 0,
+      fetchFn: createStandardFetch({
+        includeOrNewFree: false,
+        modelsDevBody: {
+          opencode: {
+            models: {
+              'flint-40b-free': { status: 'deprecated' },
+              'second-flint-free': { status: 'deprecated' },
+            },
+          },
+        },
+      }),
+      harnessTargets: [],
+      json: true,
+    });
+
+    const plan2 = JSON.parse(
+      fs.readFileSync(path.join(sb.stateDir, 'plans', 'tick-plan.json'), 'utf8')
+    ) as { planHash?: string };
+    expect(plan2.planHash).toBeTruthy();
+    expect(plan2.planHash).not.toBe(plan1.planHash);
+
+    const skippedAfterCycle2 = readInbox(sb.stateDir).filter(
+      (i) => i.title === '[AUTO-SAFE-SKIPPED] REMOVAL_EVIDENCE_INVALID oc/flint-40b-free'
+    );
+    expect(skippedAfterCycle2).toHaveLength(1);
+  });
+
+  it('3) prevents RS-FIELD-04 self-heal from wiping firstAbsentAt on SKIPPED unverifiable provider ocz', async () => {
+    const comboName = 'Ocz-Skipped-SelfHeal-Combo';
+    const sb = await buildSandbox({
+      combos: [
+        {
+          id: '4444dddd-4444-4444-8444-444444444444',
+          name: comboName,
+          models: tenModelsWith('ocz/flint-40b-free'),
+        },
+      ],
+      adoptedNames: [comboName],
+      consentedCombos: [comboName],
+      providers: [{ id: 'pc-or', provider: 'openrouter' }],
+    });
+
+    // Seed ocz catalog entry with lastLabel=SKIPPED, skipReason=unknown-prefix, stale ids=['flint-40b-free']
+    fs.writeFileSync(
+      path.join(sb.stateDir, 'tick-catalog.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          updatedAt: new Date(BASE_MS - 60_000).toISOString(),
+          providers: {
+            ocz: {
+              prefix: 'ocz',
+              router: '9router',
+              hash: 'stale-hash',
+              ids: ['flint-40b-free'],
+              absenceCounts: {},
+              firstAbsentAt: {},
+              consecutiveFailures: 0,
+              backoffUntilMs: 0,
+              lastStatus: 0,
+              lastLabel: 'SKIPPED',
+              skipReason: 'unknown-prefix',
+              updatedAt: new Date(BASE_MS - 60_000).toISOString(),
+            },
+          },
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    const fetchFn = createStandardFetch({
+      includeOrNewFree: false,
+      modelsDevBody: {
+        opencode: {
+          models: {
+            'flint-40b-free': { status: 'deprecated' },
+          },
+        },
+      },
+    });
+
+    // Cycle 1 at T0: records firstAbsentAt['flint-40b-free'] = T0_ISO
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS,
+      minScanIntervalMs: 0,
+      fetchFn,
+      harnessTargets: [],
+      json: true,
+    });
+
+    const catalogAfterCycle1 = JSON.parse(
+      fs.readFileSync(path.join(sb.stateDir, 'tick-catalog.json'), 'utf8')
+    );
+    expect(catalogAfterCycle1.providers?.ocz?.firstAbsentAt?.['flint-40b-free']).toBe(T0_ISO);
+
+    // Cycle 2 at T0 + 15m: must preserve exact T0_ISO without self-heal wiping and resetting it
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS + 15 * 60 * 1000,
+      minScanIntervalMs: 0,
+      fetchFn,
+      harnessTargets: [],
+      json: true,
+    });
+
+    const catalogAfterCycle2 = JSON.parse(
+      fs.readFileSync(path.join(sb.stateDir, 'tick-catalog.json'), 'utf8')
+    );
+    expect(catalogAfterCycle2.providers?.ocz?.firstAbsentAt?.['flint-40b-free']).toBe(T0_ISO);
+  });
+
+  it('4) clears firstAbsentAt when models.dev L2 status returns from deprecated to active so a later deprecation starts a fresh 24h timer', async () => {
+    const comboName = 'Reborn-L2-Recovery-Combo';
+    const sb = await buildSandbox({
+      combos: [
+        {
+          id: '5555eeee-5555-4555-8555-555555555555',
+          name: comboName,
+          models: tenModelsWith('oc/reborn-free'),
+        },
+      ],
+      adoptedNames: [comboName],
+      consentedCombos: [comboName],
+      providers: [{ id: 'pc-or', provider: 'openrouter' }],
+    });
+
+    const deprecatedFetch = createStandardFetch({
+      includeOrNewFree: false,
+      modelsDevBody: {
+        opencode: {
+          models: {
+            'reborn-free': { status: 'deprecated' },
+          },
+        },
+      },
+    });
+    const activeFetch = createStandardFetch({
+      includeOrNewFree: false,
+      modelsDevBody: {
+        opencode: {
+          models: {
+            'reborn-free': { status: 'active' },
+          },
+        },
+      },
+    });
+
+    // Tick 1 at T0: deprecated -> records firstAbsentAt = T0_ISO, not removed (<24h)
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS,
+      minScanIntervalMs: 0,
+      fetchFn: deprecatedFetch,
+      harnessTargets: [],
+      json: true,
+    });
+
+    const catalogAfterTick1 = JSON.parse(
+      fs.readFileSync(path.join(sb.stateDir, 'tick-catalog.json'), 'utf8')
+    );
+    expect(catalogAfterTick1.providers?.oc?.firstAbsentAt?.['reborn-free']).toBe(T0_ISO);
+    expect(readComboModels(sb.dbPath, comboName)).toContain('oc/reborn-free');
+
+    // Tick 2 at T0 + 2h (>1h L2 TTL): returns to active -> firstAbsentAt deleted from tick-catalog.json
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS + 2 * 3600 * 1000,
+      minScanIntervalMs: 0,
+      fetchFn: activeFetch,
+      harnessTargets: [],
+      json: true,
+    });
+
+    const catalogAfterTick2 = JSON.parse(
+      fs.readFileSync(path.join(sb.stateDir, 'tick-catalog.json'), 'utf8')
+    );
+    expect(catalogAfterTick2.providers?.oc?.firstAbsentAt?.['reborn-free']).toBeUndefined();
+    expect(readComboModels(sb.dbPath, comboName)).toContain('oc/reborn-free');
+
+    // Tick 3 at T0 + 25h: switches back to deprecated -> fresh firstAbsentAt = T3_ISO, skipped (<24h), NOT removed
+    const t3Ms = BASE_MS + 25 * 3600 * 1000;
+    const t3Iso = new Date(t3Ms).toISOString();
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => t3Ms,
+      minScanIntervalMs: 0,
+      fetchFn: deprecatedFetch,
+      harnessTargets: [],
+      json: true,
+    });
+
+    const catalogAfterTick3 = JSON.parse(
+      fs.readFileSync(path.join(sb.stateDir, 'tick-catalog.json'), 'utf8')
+    );
+    expect(catalogAfterTick3.providers?.oc?.firstAbsentAt?.['reborn-free']).toBe(t3Iso);
+    expect(readComboModels(sb.dbPath, comboName)).toContain('oc/reborn-free');
   });
 });
