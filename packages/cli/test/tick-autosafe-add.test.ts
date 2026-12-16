@@ -1,0 +1,294 @@
+/**
+ * packages/cli/test/tick-autosafe-add.test.ts
+ *
+ * Integration contract for block `1b` of `runTickCommand({ mode: 'auto-safe' })` (free-model additions):
+ *  - backups of the Branch 1 write live under `<stateDir>/backups` (never an OS-global directory);
+ *  - the REAL `rolledBack` outcome reaches the AUTO-ROLLBACK inbox entry for Branch 1 and Branch 2.
+ * Every fixture lives under os.tmpdir(); no network (fetch is mocked), no live router.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import Database from 'better-sqlite3';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { appendApplyReceipt, readFreezeState } from '@routersync/core';
+import { runConsentGrantCommand } from '../src/commands/consent.js';
+import { runTickCommand } from '../src/commands/tick.js';
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+const SCHEMA = `
+  CREATE TABLE _meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE apiKeys (id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, name TEXT, machineId TEXT, isActive INTEGER DEFAULT 1, createdAt TEXT NOT NULL, accessRestricted INTEGER DEFAULT 0, accessAllow TEXT, note TEXT, limitType TEXT, limitValue REAL, limitReset TEXT, expiresAt TEXT);
+  CREATE TABLE combos (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, kind TEXT, models TEXT NOT NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
+  CREATE TABLE kv (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (scope, key));
+  CREATE TABLE providerConnections (id TEXT PRIMARY KEY, provider TEXT NOT NULL, authType TEXT NOT NULL, name TEXT, email TEXT, priority INTEGER, isActive INTEGER DEFAULT 1, data TEXT NOT NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
+  CREATE TABLE providerNodes (id TEXT PRIMARY KEY, type TEXT, name TEXT, data TEXT NOT NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
+  CREATE TABLE proxyPools (id TEXT PRIMARY KEY, isActive INTEGER DEFAULT 1, testStatus TEXT, data TEXT NOT NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
+  CREATE TABLE requestDetails (id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, provider TEXT, model TEXT, connectionId TEXT, status TEXT, data TEXT NOT NULL);
+  CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
+  CREATE TABLE usageDaily (dateKey TEXT PRIMARY KEY, data TEXT NOT NULL);
+  CREATE TABLE usageHistory (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, provider TEXT, model TEXT, connectionId TEXT, apiKey TEXT, endpoint TEXT, promptTokens INTEGER DEFAULT 0, completionTokens INTEGER DEFAULT 0, cost REAL DEFAULT 0, status TEXT, tokens TEXT, meta TEXT);
+`;
+const T0 = '2026-12-01T00:00:00.000Z';
+const COMBO = '9Router-Agent';
+const OR_NEW_MODEL = 'vendor/brand-new-free:free';
+const GROQ_NEW_MODEL = 'brand-new-groq-free';
+
+const DIRS: string[] = [];
+afterEach(() => {
+  process.exitCode = 0;
+  vi.unstubAllEnvs();
+  while (DIRS.length) fs.rmSync(DIRS.pop()!, { recursive: true, force: true });
+});
+
+interface Sandbox {
+  root: string;
+  stateDir: string;
+  dbPath: string;
+  configPath: string;
+}
+
+async function buildSandbox(): Promise<Sandbox> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-tick-autosafe-add-'));
+  DIRS.push(root);
+  const stateDir = path.join(root, 'state');
+  const home = path.join(root, 'home');
+  const cfgHome = path.join(root, 'cfg');
+  const routerDir = path.join(root, 'router');
+  for (const d of [stateDir, home, path.join(cfgHome, 'routersync'), routerDir]) fs.mkdirSync(d, { recursive: true });
+  // A non-default ranking policy file is required before any auto-safe addition may write.
+  fs.writeFileSync(path.join(cfgHome, 'routersync', 'ranking.yaml'), 'version: 1\n', 'utf8');
+  vi.stubEnv('ROUTERSYNC_STATE_DIR', stateDir);
+  vi.stubEnv('ROUTERSYNC_HOME', home);
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
+  vi.stubEnv('APPDATA', cfgHome);
+  vi.stubEnv('XDG_CONFIG_HOME', cfgHome);
+  // A regression that falls back to the OS-default backup directory must land inside the sandbox, never a real one.
+  vi.stubEnv('LOCALAPPDATA', path.join(root, 'localappdata'));
+  vi.stubEnv('XDG_STATE_HOME', path.join(root, 'xdg-state'));
+
+  const dbPath = path.join(routerDir, 'data.sqlite');
+  const db = new Database(dbPath);
+  db.exec(SCHEMA);
+  db.prepare("INSERT INTO _meta VALUES ('appVersion','0.6.2')").run();
+  db.prepare('INSERT INTO settings VALUES (1, ?)').run('{}');
+  const conn = db.prepare('INSERT INTO providerConnections VALUES (?,?,?,?,?,?,?,?,?,?)');
+  conn.run('pc-or', 'openrouter', 'api_key', 'OR', 'x@example.invalid', 1, 1, '{}', T0, T0);
+  conn.run('pc-g', 'groq', 'api_key', 'G', 'g@example.invalid', 2, 1, '{}', T0, T0);
+  db.prepare('INSERT INTO combos VALUES (?,?,?,?,?,?)').run(
+    'c1',
+    COMBO,
+    null,
+    JSON.stringify(['openrouter/in/combo:free', 'groq/llama-a']),
+    T0,
+    T0
+  );
+  db.close();
+
+  const configPath = path.join(routerDir, 'routersync.yaml');
+  fs.writeFileSync(
+    configPath,
+    [
+      'version: 1',
+      'routers:',
+      '  - id: nine',
+      '    adapter: 9router',
+      '    isolated: false',
+      '    baseUrl: http://127.0.0.1:9',
+      '    db:',
+      `      path: ${JSON.stringify(dbPath)}`,
+      '    reload:',
+      '      type: none',
+      'schedule:',
+      '  intervalMinutes: 15',
+      'research:',
+      '  maxWeeklyResearchSessions: 5',
+      '',
+    ].join('\n'),
+    'utf8'
+  );
+
+  // Promotion gate: a verified `propose` receipt must exist before `auto-safe` can be granted.
+  const target = `router:9router/${COMBO}`;
+  appendApplyReceipt(
+    stateDir,
+    {
+      target,
+      planHash: 'a'.repeat(64),
+      appliedAt: new Date().toISOString(),
+      appliedAtLevel: 'propose',
+      authorizedVia: 'interactive-tty',
+      success: true,
+      readBackVerified: true,
+      readBackLevel: 'db-only',
+      rolledBack: false,
+      snapshotOrBackupRef: 'fixture-snapshot',
+      build: 'test-build',
+      operation: 'tick-autosafe-add-fixture',
+      source: 'routersync-test',
+      sourceOrigin: 'verified',
+    },
+    { allowSyntheticFixture: true }
+  );
+  await runConsentGrantCommand({
+    target,
+    level: 'auto-safe',
+    stateDir,
+    isTTY: true,
+    promptFn: async () => 'consent',
+    json: true,
+  });
+  return { root, stateDir, dbPath, configPath };
+}
+
+const jsonResponse = (body: unknown): Response =>
+  new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+
+const mockFetch: typeof globalThis.fetch = async (input) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  if (url.includes('openrouter.ai')) {
+    return jsonResponse({
+      data: [
+        {
+          id: OR_NEW_MODEL,
+          name: 'Brand New Free',
+          context_length: 262_144,
+          pricing: { prompt: '0', completion: '0' },
+          architecture: { modality: 'text->text', output_modalities: ['text'] },
+        },
+      ],
+    });
+  }
+  if (url.includes('models.dev')) {
+    return jsonResponse({
+      groq: {
+        models: {
+          [GROQ_NEW_MODEL]: {
+            cost: { input: 0, output: 0 },
+            limit: { context: 262_144 },
+            modalities: { output: ['text'] },
+          },
+        },
+      },
+    });
+  }
+  return jsonResponse({ data: [] });
+};
+
+function runAutoSafeTick(sb: Sandbox): ReturnType<typeof runTickCommand> {
+  return runTickCommand({
+    configPath: sb.configPath,
+    stateDir: sb.stateDir,
+    mode: 'auto-safe',
+    nowMs: Date.now(),
+    minScanIntervalMs: 0,
+    fetchFn: mockFetch,
+    json: true,
+  });
+}
+
+function readAllStateText(stateDir: string): string {
+  const chunks: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(json|jsonl|log|txt)$/i.test(entry.name)) chunks.push(fs.readFileSync(full, 'utf8'));
+    }
+  };
+  walk(stateDir);
+  return chunks.join('\n');
+}
+
+function comboModels(dbPath: string): string[] {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const row = db.prepare('SELECT models FROM combos WHERE name = ?').get(COMBO) as { models: string };
+    return JSON.parse(row.models) as string[];
+  } finally {
+    db.close();
+  }
+}
+
+/** Fires only when a step is ADDED, so restoring the pre-write combo from backup is not reverted. */
+const SABOTAGE_NEW_STEP = `
+  CREATE TRIGGER sabotage_new_step AFTER UPDATE ON combos
+  WHEN json_array_length(NEW.models) > json_array_length(OLD.models)
+  BEGIN
+    UPDATE combos SET models = OLD.models WHERE id = NEW.id;
+  END;
+`;
+
+describe('tick auto-safe block 1b (free-model additions) integration', () => {
+  it('Branch 1 (non-OpenRouter, via models.dev) writes its backup under <stateDir>/backups', async () => {
+    const sb = await buildSandbox();
+    const backupsDir = path.join(sb.stateDir, 'backups');
+    expect(fs.existsSync(backupsDir)).toBe(false);
+    await runAutoSafeTick(sb);
+    expect(comboModels(sb.dbPath)).toContain(`groq/${GROQ_NEW_MODEL}`);
+    expect(fs.existsSync(backupsDir)).toBe(true);
+    expect(fs.readdirSync(backupsDir).length).toBeGreaterThan(0);
+  });
+
+  it('Branch 1 failure that is rolled back records "Rolled back" (rolledBack === true) and trips the freeze', async () => {
+    const sb = await buildSandbox();
+    const before = comboModels(sb.dbPath);
+    const db = new Database(sb.dbPath);
+    db.exec(SABOTAGE_NEW_STEP);
+    db.close();
+    await runAutoSafeTick(sb);
+    expect(comboModels(sb.dbPath)).toEqual(before);
+    const text = readAllStateText(sb.stateDir);
+    expect(text).toContain('[AUTO-ROLLBACK] Rolled back router:9router/add-plan');
+    expect(text).not.toContain('Rollback unconfirmed for router:9router/add-plan');
+    expect(readFreezeState(sb.stateDir).frozen).toBe(true);
+  });
+
+  it('Branch 2 (OpenRouter already Available) failure that is rolled back records "Rolled back" and trips the freeze', async () => {
+    const sb = await buildSandbox();
+    // Take Branch 1 out of play (no models.dev candidates) so only the OpenRouter insertion path writes.
+    const noMd: typeof globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      return url.includes('models.dev') ? jsonResponse({}) : mockFetch(input, init);
+    };
+    const before = comboModels(sb.dbPath);
+    const db = new Database(sb.dbPath);
+    db.exec(SABOTAGE_NEW_STEP);
+    db.close();
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      nowMs: Date.now(),
+      minScanIntervalMs: 0,
+      fetchFn: noMd,
+      json: true,
+    });
+    expect(comboModels(sb.dbPath)).toEqual(before);
+    const text = readAllStateText(sb.stateDir);
+    expect(text).toContain('[AUTO-ROLLBACK] Rolled back router:9router/add-available');
+    expect(text).not.toContain('Rollback unconfirmed for router:9router/add-available');
+    expect(readFreezeState(sb.stateDir).frozen).toBe(true);
+  });
+
+  it('Branch 2 success inserts the OpenRouter free model without any rollback record', async () => {
+    const sb = await buildSandbox();
+    const noMd: typeof globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      return url.includes('models.dev') ? jsonResponse({}) : mockFetch(input, init);
+    };
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      nowMs: Date.now(),
+      minScanIntervalMs: 0,
+      fetchFn: noMd,
+      json: true,
+    });
+    expect(comboModels(sb.dbPath)).toContain(`openrouter/${OR_NEW_MODEL}`);
+    expect(readAllStateText(sb.stateDir)).not.toContain('[AUTO-ROLLBACK]');
+  });
+});
