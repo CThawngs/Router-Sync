@@ -944,12 +944,25 @@ export class NineRouterAdapter implements RouterAdapter {
             }
 
             if (snapshot.metadata && typeof snapshot.metadata['settingsData'] === 'string') {
+              let snapSettings: Record<string, unknown> | undefined;
               try {
-                const snapSettings = JSON.parse(snapshot.metadata['settingsData']) as Record<string, unknown>;
-                const snapStrategies = (snapSettings['comboStrategies'] ?? {}) as Record<string, unknown>;
+                snapSettings = JSON.parse(snapshot.metadata['settingsData']) as Record<
+                  string,
+                  unknown
+                >;
+              } catch {
+                // fallback if settings malformed
+              }
+
+              if (snapSettings) {
+                const snapStrategies = (snapSettings['comboStrategies'] ?? {}) as Record<
+                  string,
+                  unknown
+                >;
 
                 const currentSettings = this.loadSettingsObj(db);
-                const currentStrategies = (currentSettings['comboStrategies'] as Record<string, unknown>) ?? {};
+                const currentStrategies =
+                  (currentSettings['comboStrategies'] as Record<string, unknown>) ?? {};
 
                 let strategyChanged = false;
 
@@ -989,8 +1002,6 @@ export class NineRouterAdapter implements RouterAdapter {
                     JSON.stringify(currentSettings)
                   );
                 }
-              } catch {
-                // fallback if settings malformed
               }
             }
           });
