@@ -387,6 +387,17 @@ describe('candidate gates (mutation-hardening) and Branch 1 / OmniRoute wiring',
     expect(placed[0]!.current.filter((x) => x === 'openrouter/in/combo:free')).toHaveLength(1);
   });
 
+  it('OmniRoute insertions never re-add a model the user disabled on the router', () => {
+    const combos = new Map([['omni-main', ['openrouter/in/combo:free']]]);
+    const o = { provider: 'openrouter', router: 'omniroute' as const, combos, rankingConfig, snapshots: [snap(QUALIFYING)] };
+    const all = generateComboOnlyInsertions(o)[0]!.added;
+    expect(all.length).toBeGreaterThan(0);
+    const victim = all[0]!;
+    const bare = victim.replace(/^openrouter\//, '');
+    const filtered = generateComboOnlyInsertions({ ...o, disabled: new Set([bare]) });
+    expect(filtered.flatMap((p) => p.added)).not.toContain(victim);
+  });
+
   it('propagates the real rolledBack flag from a failed OmniRoute or Branch 2 write', async () => {
     const combos = new Map([['omni-main', ['openrouter/in/combo:free']]]);
     const o = { provider: 'openrouter', router: 'omniroute' as const, combos, rankingConfig, snapshots: [snap(QUALIFYING)] };

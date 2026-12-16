@@ -177,11 +177,13 @@ export interface ComboOnlyInsertionOptions {
   rankingConfig: RankingConfig;
   router: 'omniroute';
   maxAddsPerCombo?: number | undefined;
+  /** Bare model ids the user disabled on the router; never re-inserted. */
+  disabled?: ReadonlySet<string> | undefined;
 }
 
 /** Rank-based insertions for routers without a 9Router DB (OmniRoute): same $0/$0, >=128k, text, chat-only gates. */
 export function generateComboOnlyInsertions(o: ComboOnlyInsertionOptions): Placement[] {
-  const cands = pickFreeCandidates(o.provider, o.snapshots, o.rankingConfig, new Set(), () => true);
+  const cands = pickFreeCandidates(o.provider, o.snapshots, o.rankingConfig, o.disabled ?? new Set(), () => true);
   const combos = new Map([...o.combos].map(([n, m]) => [n, { models: [...m], modelsAreValid: true }]));
   return place({ combos: [...o.combos.keys()], maxAddsPerCombo: o.maxAddsPerCombo }, { provider: o.provider, cfg: o.rankingConfig, combos, cands, router: o.router }).placed;
 }

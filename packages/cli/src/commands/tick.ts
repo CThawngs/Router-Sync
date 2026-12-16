@@ -4342,12 +4342,17 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               if (omniAddCombos.includes(c.name) && c.models.some((s) => /^openrouter\//i.test(s))) omniCombos.set(c.name, [...c.models]);
             }
             if (omniCombos.size > 0) {
+              const omniDisabledBareIds = new Set<string>();
+              for (const m of getRouterStateFor('omniroute')?.disabledModels ?? []) {
+                if (m.startsWith('openrouter/')) omniDisabledBareIds.add(m.slice('openrouter/'.length));
+              }
               const omniRes = await runComboOnlyInsertPass({
                 provider: 'openrouter',
                 router: 'omniroute',
                 combos: omniCombos,
                 snapshots: addSnapshots,
                 rankingConfig: addRank.config,
+                disabled: omniDisabledBareIds,
                 applyCombo: (comboName, models, insHash) => applyComboInsert(omniCfg, omniAdapter, omniDb, comboName, models, insHash),
               });
               if (omniRes.status === 'applied') {

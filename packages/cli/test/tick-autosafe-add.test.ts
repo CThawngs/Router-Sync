@@ -212,6 +212,121 @@ function comboModels(dbPath: string): string[] {
   }
 }
 
+const OMNI_COMBO = 'Omni-Agent';
+const OMNI_SEED_STEP = 'openrouter/seed/free:free';
+const OMNI_SCHEMA = `
+  CREATE TABLE combos (id TEXT PRIMARY KEY, name TEXT, data TEXT, created_at TEXT, updated_at TEXT, sort_order INTEGER, system_message TEXT);
+  CREATE TABLE key_value (namespace TEXT, key TEXT, value TEXT);
+  CREATE TABLE provider_connections (id TEXT PRIMARY KEY, provider TEXT, name TEXT, auth_type TEXT, is_active INTEGER, api_key TEXT, provider_specific_data TEXT);
+`;
+/** Fires only when the combo payload GROWS, so restoring the pre-write payload from the snapshot is not reverted. */
+const SABOTAGE_OMNI_STEP = `
+  CREATE TRIGGER sabotage_omni_step AFTER UPDATE ON combos
+  WHEN length(NEW.data) > length(OLD.data)
+  BEGIN
+    UPDATE combos SET data = OLD.data WHERE id = NEW.id;
+  END;
+`;
+
+/** OmniRoute-only sandbox: fake DB with the real adapter schema, consent granted for router:omniroute/<combo>. */
+async function buildOmniSandbox(): Promise<Sandbox> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-tick-autosafe-omni-'));
+  DIRS.push(root);
+  const stateDir = path.join(root, 'state');
+  const home = path.join(root, 'home');
+  const cfgHome = path.join(root, 'cfg');
+  const routerDir = path.join(root, 'router');
+  for (const d of [stateDir, home, path.join(cfgHome, 'routersync'), routerDir]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(cfgHome, 'routersync', 'ranking.yaml'), 'version: 1\n', 'utf8');
+  vi.stubEnv('ROUTERSYNC_STATE_DIR', stateDir);
+  vi.stubEnv('ROUTERSYNC_HOME', home);
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
+  vi.stubEnv('APPDATA', cfgHome);
+  vi.stubEnv('XDG_CONFIG_HOME', cfgHome);
+  vi.stubEnv('LOCALAPPDATA', path.join(root, 'localappdata'));
+  vi.stubEnv('XDG_STATE_HOME', path.join(root, 'xdg-state'));
+
+  const dbPath = path.join(routerDir, 'omniroute.sqlite');
+  const db = new Database(dbPath);
+  db.exec(OMNI_SCHEMA);
+  db.prepare('INSERT INTO provider_connections VALUES (?,?,?,?,?,?,?)').run('pc1', 'openrouter', 'OR', 'api_key', 1, 'test-key-not-real', '{}');
+  db.prepare('INSERT INTO combos VALUES (?,?,?,?,?,?,?)').run(
+    'o1',
+    OMNI_COMBO,
+    JSON.stringify({ strategy: 'priority', models: [OMNI_SEED_STEP], managed: true }),
+    T0,
+    T0,
+    0,
+    null
+  );
+  db.close();
+
+  const configPath = path.join(routerDir, 'routersync.yaml');
+  fs.writeFileSync(
+    configPath,
+    [
+      'version: 1',
+      'routers:',
+      '  - id: omni',
+      '    adapter: omniroute',
+      '    write: db',
+      '    isolated: false',
+      '    baseUrl: http://127.0.0.1:9',
+      '    db:',
+      `      path: ${JSON.stringify(dbPath)}`,
+      '    reload:',
+      '      type: none',
+      'schedule:',
+      '  intervalMinutes: 15',
+      'research:',
+      '  maxWeeklyResearchSessions: 5',
+      '',
+    ].join('\n'),
+    'utf8'
+  );
+
+  const target = `router:omniroute/${OMNI_COMBO}`;
+  appendApplyReceipt(
+    stateDir,
+    {
+      target,
+      planHash: 'b'.repeat(64),
+      appliedAt: new Date().toISOString(),
+      appliedAtLevel: 'propose',
+      authorizedVia: 'interactive-tty',
+      success: true,
+      readBackVerified: true,
+      readBackLevel: 'db-only',
+      rolledBack: false,
+      snapshotOrBackupRef: 'fixture-snapshot',
+      build: 'test-build',
+      operation: 'tick-autosafe-add-fixture',
+      source: 'routersync-test',
+      sourceOrigin: 'verified',
+    },
+    { allowSyntheticFixture: true }
+  );
+  await runConsentGrantCommand({
+    target,
+    level: 'auto-safe',
+    stateDir,
+    isTTY: true,
+    promptFn: async () => 'consent',
+    json: true,
+  });
+  return { root, stateDir, dbPath, configPath };
+}
+
+function omniComboModels(dbPath: string): string[] {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const row = db.prepare('SELECT data FROM combos WHERE name = ?').get(OMNI_COMBO) as { data: string };
+    return (JSON.parse(row.data) as { models: string[] }).models;
+  } finally {
+    db.close();
+  }
+}
 /** Fires only when a step is ADDED, so restoring the pre-write combo from backup is not reverted. */
 const SABOTAGE_NEW_STEP = `
   CREATE TRIGGER sabotage_new_step AFTER UPDATE ON combos
@@ -289,6 +404,29 @@ describe('tick auto-safe block 1b (free-model additions) integration', () => {
       json: true,
     });
     expect(comboModels(sb.dbPath)).toContain(`openrouter/${OR_NEW_MODEL}`);
+    expect(readAllStateText(sb.stateDir)).not.toContain('[AUTO-ROLLBACK]');
+  });
+});
+
+describe('tick auto-safe block 1b OmniRoute path', () => {
+  it('OmniRoute failure that is rolled back records "Rolled back" (rolledBack === true) and trips the freeze', async () => {
+    const sb = await buildOmniSandbox();
+    const before = omniComboModels(sb.dbPath);
+    const db = new Database(sb.dbPath);
+    db.exec(SABOTAGE_OMNI_STEP);
+    db.close();
+    await runAutoSafeTick(sb);
+    expect(omniComboModels(sb.dbPath)).toEqual(before);
+    const text = readAllStateText(sb.stateDir);
+    expect(text).toContain('[AUTO-ROLLBACK] Rolled back router:omniroute/add-available');
+    expect(text).not.toContain('Rollback unconfirmed for router:omniroute/add-available');
+    expect(readFreezeState(sb.stateDir).frozen).toBe(true);
+  });
+
+  it('OmniRoute success inserts the ranked free model without any rollback record', async () => {
+    const sb = await buildOmniSandbox();
+    await runAutoSafeTick(sb);
+    expect(omniComboModels(sb.dbPath)).toContain(`openrouter/${OR_NEW_MODEL}`);
     expect(readAllStateText(sb.stateDir)).not.toContain('[AUTO-ROLLBACK]');
   });
 });
