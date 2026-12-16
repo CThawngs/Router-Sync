@@ -580,6 +580,76 @@ describe('tick auto-safe block 1b (free-model additions) integration', () => {
     expect(addedTotal).toHaveLength(6);
     expect(new Set(addedTotal).size).toBe(6);
   });
+
+  it('caps Block 1 routerActions ADD_MODEL additions to 3 per combo in one auto-safe tick', async () => {
+    const sb = await buildSandbox();
+    vi.stubEnv('ROUTERSYNC_9ROUTER_DB', sb.dbPath);
+    vi.stubEnv('ROUTERSYNC_OMNIROUTE_DB', path.join(sb.root, 'absent-omni.sqlite'));
+    const seedStep = 'oc/seed-opencode-free';
+    const db = new Database(sb.dbPath);
+    db.prepare('INSERT INTO providerConnections VALUES (?,?,?,?,?,?,?,?,?,?)').run(
+      'pc-oc',
+      'oc',
+      'apikey',
+      'OC',
+      'oc@example.invalid',
+      3,
+      1,
+      JSON.stringify({ apiKey: 'dummy-fixture-api-key', prefix: 'oc' }),
+      T0,
+      T0
+    );
+    db.prepare('UPDATE combos SET models = ? WHERE name = ?').run(JSON.stringify([seedStep]), COMBO);
+    db.close();
+
+    const cfgText = fs.readFileSync(sb.configPath, 'utf8');
+    fs.writeFileSync(
+      sb.configPath,
+      `${cfgText}adopt:\n  - router: nine\n    name: ${JSON.stringify(COMBO)}\n    mode: full\n`,
+      'utf8'
+    );
+
+    const ocModels = Object.fromEntries(
+      Array.from({ length: 5 }, (_, i) => [
+        `oc-block1-${i + 1}-free`,
+        {
+          status: 'active',
+          cost: { input: 0, output: 0 },
+          limit: { context: 262_144 + i },
+          modalities: { output: ['text'] },
+        },
+      ])
+    );
+    const fetchFn: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('models.dev')) {
+        return jsonResponse({ opencode: { models: ocModels } });
+      }
+      return jsonResponse({ data: [] });
+    };
+
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      nowMs: Date.now(),
+      minScanIntervalMs: 0,
+      fetchFn,
+      json: true,
+    });
+
+    const tickPlan = JSON.parse(
+      fs.readFileSync(path.join(sb.stateDir, 'plans', 'tick-plan.json'), 'utf8')
+    ) as { routerActions: Array<{ action: string; comboName: string; fullStep: string }> };
+    const block1Adds = tickPlan.routerActions.filter(
+      (a) => a.comboName === COMBO && a.action === 'ADD_MODEL'
+    );
+    expect(block1Adds.length).toBeGreaterThanOrEqual(5);
+
+    const after = comboModels(sb.dbPath);
+    const added = after.filter((step) => step !== seedStep);
+    expect(added).toHaveLength(3);
+  });
 });
 
 describe('tick auto-safe block 1b OmniRoute path', () => {
