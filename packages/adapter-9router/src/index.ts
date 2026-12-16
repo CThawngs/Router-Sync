@@ -825,7 +825,10 @@ export class NineRouterAdapter implements RouterAdapter {
     const targets =
       audit?.targets && audit.targets.length > 0 ? audit.targets : [`router:${routerKey}`];
 
-    let rollbackOk = false;
+    let mutateOk = false;
+    const deletedIds = new Set<string>();
+    const expectedRows = new Map<string, { name: string; kind: string | null; models: string }>();
+
     await executeGuardedRouterWrite({
       fnName: 'NineRouterAdapter.rollback',
       dbPath: this.dbPath,
@@ -834,6 +837,8 @@ export class NineRouterAdapter implements RouterAdapter {
       targets,
       recordReceipts: false,
       mutate: (db) => {
+        deletedIds.clear();
+        expectedRows.clear();
         try {
           db.transaction(() => {
             const rawRows = db
@@ -848,6 +853,26 @@ export class NineRouterAdapter implements RouterAdapter {
 
             const currentMap = new Map(currentRows.map((r) => [r.id, r]));
             const snapshotMap = new Map(snapshot.combos.map((c) => [c.id, c]));
+            const managedLedgerIds = new Set(getManagedIds(this.stateDir));
+            const touchedRaw = snapshot.metadata?.['touchedComboIds'];
+            const touchedIds = new Set(
+              Array.isArray(touchedRaw)
+                ? touchedRaw.filter((x): x is string => typeof x === 'string')
+                : []
+            );
+            const isTouched = (id: string): boolean => touchedIds.has(id);
+            const isInRollbackScope = (
+              id: string,
+              kind: string | null,
+              snapManaged = false
+            ): boolean =>
+              snapManaged ||
+              isTouched(id) ||
+              ((id.startsWith('routersync-') ||
+                kind === 'custom' ||
+                this.sessionWrittenIds.has(id) ||
+                managedLedgerIds.has(id)) &&
+                !id.startsWith('manual-'));
 
             const insertStmt = db.prepare(
               'INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)'
@@ -857,35 +882,25 @@ export class NineRouterAdapter implements RouterAdapter {
             );
             const deleteStmt = db.prepare('DELETE FROM combos WHERE id = ?');
 
-            const isTouched = (id: string, isManaged: boolean): boolean => {
-              if (isManaged) return true;
-              const touched = snapshot.metadata?.['touchedComboIds'];
-              return Array.isArray(touched) && touched.includes(id);
-            };
-
             for (const current of currentRows) {
-              const isManaged =
-                (current.id.startsWith('routersync-') ||
-                  current.kind === 'custom' ||
-                  this.sessionWrittenIds.has(current.id) ||
-                  getManagedIds(this.stateDir).includes(current.id)) &&
-                !current.id.startsWith('manual-');
-              if (!snapshotMap.has(current.id) && (isManaged || isTouched(current.id, isManaged))) {
+              if (!snapshotMap.has(current.id) && isInRollbackScope(current.id, current.kind)) {
                 deleteStmt.run(current.id);
+                deletedIds.add(current.id);
               }
             }
 
             for (const snapCombo of snapshot.combos) {
-              if (snapCombo.managed || isTouched(snapCombo.id, snapCombo.managed)) {
+              const rawModels =
+                typeof snapCombo.rawData?.['__rawRowModels'] === 'string'
+                  ? snapCombo.rawData['__rawRowModels']
+                  : JSON.stringify(snapCombo.models);
+              const rawKind =
+                snapCombo.rawData && 'kind' in snapCombo.rawData
+                  ? (snapCombo.rawData['kind'] as string | null)
+                  : null;
+
+              if (isInRollbackScope(snapCombo.id, rawKind, snapCombo.managed)) {
                 const current = currentMap.get(snapCombo.id);
-                const rawModels =
-                  typeof snapCombo.rawData?.['__rawRowModels'] === 'string'
-                    ? snapCombo.rawData['__rawRowModels']
-                    : JSON.stringify(snapCombo.models);
-                const rawKind =
-                  snapCombo.rawData && 'kind' in snapCombo.rawData
-                    ? (snapCombo.rawData['kind'] as string | null)
-                    : null;
                 const rawUpdatedAt =
                   (snapCombo.rawData?.['__rawRowUpdatedAt'] as string) ??
                   snapCombo.updatedAt ??
@@ -920,21 +935,43 @@ export class NineRouterAdapter implements RouterAdapter {
                     );
                   }
                 }
+                expectedRows.set(snapCombo.id, {
+                  name: snapCombo.name,
+                  kind: rawKind,
+                  models: rawModels,
+                });
               }
             }
 
             if (snapshot.metadata && typeof snapshot.metadata['settingsData'] === 'string') {
+              let snapSettings: Record<string, unknown> | undefined;
               try {
-                const snapSettings = JSON.parse(snapshot.metadata['settingsData']) as Record<string, unknown>;
-                const snapStrategies = (snapSettings['comboStrategies'] ?? {}) as Record<string, unknown>;
+                snapSettings = JSON.parse(snapshot.metadata['settingsData']) as Record<
+                  string,
+                  unknown
+                >;
+              } catch {
+                // fallback if settings malformed
+              }
+
+              if (snapSettings) {
+                const snapStrategies = (snapSettings['comboStrategies'] ?? {}) as Record<
+                  string,
+                  unknown
+                >;
 
                 const currentSettings = this.loadSettingsObj(db);
-                const currentStrategies = (currentSettings['comboStrategies'] as Record<string, unknown>) ?? {};
+                const currentStrategies =
+                  (currentSettings['comboStrategies'] as Record<string, unknown>) ?? {};
 
                 let strategyChanged = false;
 
                 for (const snapCombo of snapshot.combos) {
-                  if (snapCombo.managed || isTouched(snapCombo.id, snapCombo.managed)) {
+                  const rawKind =
+                    snapCombo.rawData && 'kind' in snapCombo.rawData
+                      ? (snapCombo.rawData['kind'] as string | null)
+                      : null;
+                  if (isInRollbackScope(snapCombo.id, rawKind, snapCombo.managed)) {
                     if (snapStrategies[snapCombo.name] !== undefined) {
                       if (
                         JSON.stringify(currentStrategies[snapCombo.name]) !==
@@ -951,13 +988,7 @@ export class NineRouterAdapter implements RouterAdapter {
                 }
 
                 for (const current of currentRows) {
-                  const isManaged =
-                    (current.id.startsWith('routersync-') ||
-                      current.kind === 'custom' ||
-                      this.sessionWrittenIds.has(current.id) ||
-                      getManagedIds(this.stateDir).includes(current.id)) &&
-                    !current.id.startsWith('manual-');
-                  if (!snapshotMap.has(current.id) && (isManaged || isTouched(current.id, isManaged))) {
+                  if (!snapshotMap.has(current.id) && isInRollbackScope(current.id, current.kind)) {
                     if (currentStrategies[current.name] !== undefined) {
                       delete currentStrategies[current.name];
                       strategyChanged = true;
@@ -971,18 +1002,55 @@ export class NineRouterAdapter implements RouterAdapter {
                     JSON.stringify(currentSettings)
                   );
                 }
-              } catch {
-                // fallback if settings malformed
               }
             }
           });
-          rollbackOk = true;
+          mutateOk = true;
         } catch {
-          rollbackOk = false;
+          mutateOk = false;
         }
       },
     });
-    return rollbackOk;
+
+    if (!mutateOk) {
+      return false;
+    }
+
+    let verifyDb: SqliteDriver | undefined;
+    try {
+      verifyDb = this.openDb(this.dbPath, { readOnly: true });
+      const rawAfter = verifyDb
+        .prepare('SELECT id, name, kind, models, createdAt, updatedAt FROM combos')
+        .all() as unknown[];
+
+      const afterMap = new Map<string, NineRouterComboRow>();
+      for (const r of rawAfter) {
+        const parsed = NineRouterComboRowSchema.safeParse(r);
+        if (!parsed.success) {
+          return false;
+        }
+        afterMap.set(parsed.data.id, parsed.data);
+      }
+
+      for (const delId of deletedIds) {
+        if (afterMap.has(delId)) {
+          return false;
+        }
+      }
+
+      for (const [id, exp] of expectedRows) {
+        const row = afterMap.get(id);
+        if (!row || row.name !== exp.name || row.kind !== exp.kind || row.models !== exp.models) {
+          return false;
+        }
+      }
+
+      return true;
+    } catch {
+      return false;
+    } finally {
+      verifyDb?.close();
+    }
   }
 
   // ------------------------------------------------------------------------
