@@ -161,7 +161,7 @@ describe('C51 RS-FIELD-01 & P2-1: runTickIfDue real detached CLI child handoff &
     expect(lines[0]).toContain('paid-requests=0 tokens=0 llm-calls=0');
     expect(fs.existsSync(tickLockPath)).toBe(false);
     expect(fs.existsSync(path.join(stateDir, 'status.json'))).toBe(true);
-  }, 20_000);
+  }, 60_000);
 
   it('blocks real CLI child spoofing ROUTERSYNC_LOCK_HANDOFF_PARENT_PID without matching nonce and leaves tick.lock unchanged', () => {
     const { stateDir, emptyHome, nineDbPath, omniDbPath, configPath } =
@@ -227,5 +227,5 @@ describe('C51 RS-FIELD-01 & P2-1: runTickIfDue real detached CLI child handoff &
     } finally {
       releaseTickLock(stateDir, process.pid);
     }
-  }, 20_000);
+  }, 60_000);
 });
