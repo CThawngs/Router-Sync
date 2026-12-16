@@ -2728,11 +2728,37 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       ) {
         const ocL2 = l2Res.state.models[`${ocMdProv}/${modelId}`];
         if (ocL2?.status === 'deprecated') {
+          let targetProvEntry = provEntry;
+          if (!targetProvEntry) {
+            targetProvEntry = {
+              prefix,
+              router: 'l2-opencode',
+              hash: '',
+              ids: [],
+              absenceCounts: {},
+              firstAbsentAt: {},
+              consecutiveFailures: 0,
+              backoffUntilMs: 0,
+              lastStatus: 0,
+              lastLabel: 'SKIPPED',
+              skipReason: 'L2_MODELS_DEV_ONLY',
+              updatedAt: nowIso,
+            };
+            catalogState.providers[prefix] = targetProvEntry;
+          }
+          if (!targetProvEntry.firstAbsentAt) {
+            targetProvEntry.firstAbsentAt = {};
+          }
+          let recordedFirstAbsentAt = lookupModelRecordValue(targetProvEntry.firstAbsentAt, modelId);
+          if (!recordedFirstAbsentAt) {
+            recordedFirstAbsentAt = nowIso;
+            targetProvEntry.firstAbsentAt[modelId] = recordedFirstAbsentAt;
+          }
           return {
             eligible: true,
             reason: 'L2_MODELS_DEV_DEPRECATED (https://models.dev/api.json)',
             sourcePublishedAt: null,
-            sourceFirstChangedAt: lookupModelRecordValue(provEntry?.firstAbsentAt, modelId) ?? nowIso,
+            sourceFirstChangedAt: recordedFirstAbsentAt,
             replacementModelId: null,
           };
         }
@@ -3804,13 +3830,29 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             .filter((entry) => entry.level === 'auto-safe')
             .map((entry) => entry.target)
         );
+        const isActionInAutoSafeTargets = (
+          action: TickRouterPlanAction | TickHarnessPlanAction
+        ): boolean => {
+          if (action.targetType === 'router') {
+            const routerCfg = config.routers.find(
+              (r) => r.id === action.router || r.adapter === action.router
+            );
+            if (!routerCfg) return false;
+            return (
+              autoSafeTargets.has(`router:${routerCfg.id}/${action.comboName}`) ||
+              autoSafeTargets.has(`router:${routerCfg.adapter}/${action.comboName}`)
+            );
+          }
+          return autoSafeTargets.has(`harness:${action.harnessId}`);
+        };
         const pendingRemovals = [...routerActions, ...harnessActions].filter(
-          (action) => action.action === 'REMOVE_MODEL'
+          (action) => action.action === 'REMOVE_MODEL' && isActionInAutoSafeTargets(action)
         );
         const removalProofs = new Map<
           TickRouterPlanAction | TickHarnessPlanAction,
           RemovedModelReceiptEvidence
         >();
+        const skippedRemovalActions = new Set<TickRouterPlanAction | TickHarnessPlanAction>();
         const hasPendingRemovals = pendingRemovals.length > 0 && autoSafeTargets.size > 0;
         // Reuse the validated write-boundary timestamp when signing the receipt.
         const writeStartedAt = new Date(hasPendingRemovals ? readPhaseClock() : nowMs);
@@ -3820,19 +3862,6 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           if (!Number.isFinite(writeStartedMs) ||
               writeStartedMs < Math.max(nowMs, Date.parse(planCreatedAtFinalIso))) {
             autoSafeCircuitTripped = true;
-          } else {
-            for (const action of pendingRemovals) {
-              const proof = removalEvidence(action, writeStartedIso);
-              const scanCount = proof.qualifyingScanCount;
-              if (deriveRemovalSettlementMs(proof, writeStartedIso, { allowSyntheticFixture: allowSyntheticNoticeFixture }) === null ||
-                  scanCount === undefined || !Number.isSafeInteger(scanCount) || scanCount < 0) {
-                autoSafeCircuitTripped = true;
-                break;
-              }
-              removalProofs.set(action, proof);
-            }
-          }
-          if (autoSafeCircuitTripped) {
             newInboxCandidates.push({
               id: `auto-safe-removal-evidence-invalid-${planHash}`,
               title: '[AUTO-SAFE-BLOCKED] REMOVAL_EVIDENCE_INVALID',
@@ -3842,6 +3871,45 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               label: 'INVARIANT-BLOCKED',
               proposed_by: { kind: 'system', source: 'tick' },
             });
+          } else {
+            const skippedWarningKeys = new Set<string>();
+            for (const action of pendingRemovals) {
+              const proof = removalEvidence(action, writeStartedIso);
+              const scanCount = proof.qualifyingScanCount;
+              const settlementMs = deriveRemovalSettlementMs(proof, writeStartedIso, {
+                allowSyntheticFixture: allowSyntheticNoticeFixture,
+              });
+              const isL2DeprecatedUnsettled =
+                action.reason.startsWith('L2_MODELS_DEV_DEPRECATED') &&
+                (settlementMs === null || settlementMs < 24 * 3600 * 1000);
+              if (
+                settlementMs === null ||
+                isL2DeprecatedUnsettled ||
+                scanCount === undefined ||
+                !Number.isSafeInteger(scanCount) ||
+                scanCount < 0
+              ) {
+                skippedRemovalActions.add(action);
+                const modelKey =
+                  action.targetType === 'router'
+                    ? action.fullStep
+                    : `${action.providerId}/${action.modelId}`;
+                if (!skippedWarningKeys.has(modelKey)) {
+                  skippedWarningKeys.add(modelKey);
+                  newInboxCandidates.push({
+                    id: `auto-safe-skipped-removal-evidence-invalid-${modelKey}-${planHash}`,
+                    title: `[AUTO-SAFE-SKIPPED] REMOVAL_EVIDENCE_INVALID ${modelKey}`,
+                    type: 'warning',
+                    timestamp: nowIso,
+                    body: `Skipped auto-safe removal of ${modelKey} because its removal settlement evidence failed validation; other valid actions continue.`,
+                    label: 'INVARIANT-BLOCKED',
+                    proposed_by: { kind: 'system', source: 'tick' },
+                  });
+                }
+                continue;
+              }
+              removalProofs.set(action, proof);
+            }
           }
         }
         const configDir = tickConfigDir;
@@ -3903,7 +3971,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           if (!liveCombo) continue;
 
           const removeSteps = new Set(
-            group.actions.filter((a) => a.action === 'REMOVE_MODEL').map((a) => a.fullStep)
+            group.actions
+              .filter((a) => a.action === 'REMOVE_MODEL' && !skippedRemovalActions.has(a))
+              .map((a) => a.fullStep)
           );
           const addSteps = group.actions
             .filter((a) => a.action === 'ADD_MODEL' || a.action === 'ENABLE_MODEL')
@@ -4005,12 +4075,15 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             reasons: { [liveCombo.id]: `tick-auto-safe:${planHash}` },
           };
 
-          const adoptedSet = new Set<string>([
-            group.comboName,
-            ...(config.adopt ?? [])
-              .filter((a) => a.router === routerCfg.id)
-              .map((a) => a.name),
-          ]);
+          const adoptedSet = new Set<string>();
+          for (const a of config.adopt ?? []) {
+            if (a.router === routerCfg.id || a.router === routerCfg.adapter) {
+              adoptedSet.add(a.name);
+              if (liveCombo.name === a.name || liveCombo.id === a.name) {
+                adoptedSet.add(liveCombo.id);
+              }
+            }
+          }
 
           // Mandatory I1..I8 pre-flight invariant check (kills M6)
           const inv = validateInvariants({
@@ -4034,8 +4107,13 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           }
 
           const removedModels = group.actions
-            .filter((action) => action.action === 'REMOVE_MODEL' &&
-              liveCombo.models.includes(action.fullStep) && !nextModels.includes(action.fullStep))
+            .filter(
+              (action) =>
+                action.action === 'REMOVE_MODEL' &&
+                !skippedRemovalActions.has(action) &&
+                liveCombo.models.includes(action.fullStep) &&
+                !nextModels.includes(action.fullStep)
+            )
             .map((action) => removalProofs.get(action)!);
           const snapshot = await adapter.createSnapshot();
           snapshot.metadata = {
@@ -4387,12 +4465,18 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           const cfgFile = hActions[0]?.configPath;
           if (!writeAdapter || !cfgFile) continue;
 
+          if (hActions.every((a) => skippedRemovalActions.has(a))) continue;
           assertControlledWriteSandbox(cfgFile, 'harness-config');
           const ht = harnessTargets.find((x) => x.harnessId === harnessId);
           const harnessCatalog: Record<string, HarnessProviderCatalog> = {};
           for (const hp of ht?.providers ?? []) {
             const rems = hActions
-              .filter((a) => a.providerId === hp.providerId && a.action === 'REMOVE_MODEL')
+              .filter(
+                (a) =>
+                  a.providerId === hp.providerId &&
+                  a.action === 'REMOVE_MODEL' &&
+                  !skippedRemovalActions.has(a)
+              )
               .map((a) => a.modelId);
             const adds = hActions
               .filter((a) => a.providerId === hp.providerId && a.action === 'ADD_MODEL')
@@ -4429,6 +4513,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             const removedModels = harnessPlan.removals.map((removal) => {
               const action = hActions.find((candidate) =>
                 candidate.action === 'REMOVE_MODEL' &&
+                !skippedRemovalActions.has(candidate) &&
                 candidate.providerId === removal.provider && candidate.modelId === removal.model
               );
               const proof = action ? removalProofs.get(action) : undefined;

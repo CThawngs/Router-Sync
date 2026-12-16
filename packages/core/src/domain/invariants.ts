@@ -132,10 +132,16 @@ export function validateInvariants(context: InvariantContext): InvariantValidati
   // --- I5: Không đụng combo không managed / không adopted ---
   if (context.plan) {
     const adoptedSet = new Set<string>(context.adoptedCombos ?? []);
-    const unmanagedIds = new Set<string>(
-      (context.unmanagedCombos ?? context.combos.filter((c) => !c.managed))
+    const unmanagedList = context.unmanagedCombos ?? context.combos.filter((c) => !c.managed);
+    const adoptedComboIds = new Set<string>(
+      unmanagedList
+        .filter((c) => adoptedSet.has(c.id) || adoptedSet.has(c.name))
         .map((c) => c.id)
-        .filter((id) => !adoptedSet.has(id))
+    );
+    const unmanagedIds = new Set<string>(
+      unmanagedList
+        .filter((c) => !adoptedSet.has(c.id) && !adoptedSet.has(c.name))
+        .map((c) => c.id)
     );
 
     for (const mod of context.plan.modifications) {
@@ -150,7 +156,7 @@ export function validateInvariants(context: InvariantContext): InvariantValidati
     }
 
     for (const delId of context.plan.deletions) {
-      if (unmanagedIds.has(delId) || adoptedSet.has(delId)) {
+      if (unmanagedIds.has(delId) || adoptedSet.has(delId) || adoptedComboIds.has(delId)) {
         violations.push({
           code: 'I5',
           severity: 'error',

@@ -159,6 +159,87 @@ describe('Invariants I1–I8 Pure Validator', () => {
     expect(i5?.message).toContain('unmanaged combo');
   });
 
+  it('I5: permits modifying an adopted combo with UUID id matched by name, while still blocking deletions and unadopted unmanaged combos', () => {
+    const adoptedUuidCombo: ComboDefinition = {
+      id: '3f1c7a22-91b0-4d4a-9c5e-111111111111',
+      name: 'User-Adopted-Combo',
+      strategy: 'priority',
+      models: ['openai/gpt-4o', 'deepseek/deepseek-chat'],
+      managed: false,
+    };
+    const unadoptedUuidCombo: ComboDefinition = {
+      id: '8a2d4e11-52c1-4b3f-8a7d-222222222222',
+      name: 'User-Unadopted-Combo',
+      strategy: 'priority',
+      models: ['openai/gpt-4o', 'deepseek/deepseek-chat'],
+      managed: false,
+    };
+
+    const allowModPlan: Plan = {
+      id: 'plan-adopted-uuid-mod',
+      target: '9router',
+      timestamp: new Date().toISOString(),
+      additions: [],
+      modifications: [
+        {
+          ...adoptedUuidCombo,
+          models: ['openai/gpt-4o', 'openai/gpt-4o-mini'],
+        },
+      ],
+      deletions: [],
+      reasons: {},
+    };
+    const allowRes = validateInvariants({
+      combos: [adoptedUuidCombo, unadoptedUuidCombo],
+      catalog: baseCatalog,
+      plan: allowModPlan,
+      adoptedCombos: ['User-Adopted-Combo'],
+    });
+    expect(allowRes.valid).toBe(true);
+    expect(allowRes.violations.filter((v) => v.code === 'I5')).toHaveLength(0);
+
+    const blockDelPlan: Plan = {
+      id: 'plan-adopted-uuid-del',
+      target: '9router',
+      timestamp: new Date().toISOString(),
+      additions: [],
+      modifications: [],
+      deletions: [adoptedUuidCombo.id],
+      reasons: {},
+    };
+    const delRes = validateInvariants({
+      combos: [adoptedUuidCombo, unadoptedUuidCombo],
+      catalog: baseCatalog,
+      plan: blockDelPlan,
+      adoptedCombos: ['User-Adopted-Combo'],
+    });
+    expect(delRes.valid).toBe(false);
+    expect(delRes.violations.some((v) => v.code === 'I5')).toBe(true);
+
+    const blockUnadoptedPlan: Plan = {
+      id: 'plan-unadopted-uuid-mod',
+      target: '9router',
+      timestamp: new Date().toISOString(),
+      additions: [],
+      modifications: [
+        {
+          ...unadoptedUuidCombo,
+          models: ['openai/gpt-4o', 'openai/gpt-4o-mini'],
+        },
+      ],
+      deletions: [],
+      reasons: {},
+    };
+    const unadoptedRes = validateInvariants({
+      combos: [adoptedUuidCombo, unadoptedUuidCombo],
+      catalog: baseCatalog,
+      plan: blockUnadoptedPlan,
+      adoptedCombos: ['User-Adopted-Combo'],
+    });
+    expect(unadoptedRes.valid).toBe(false);
+    expect(unadoptedRes.violations.some((v) => v.code === 'I5')).toBe(true);
+  });
+
   it('I6: catches metered or unknown pricing models in freeOnly combo', () => {
     const combos: ComboDefinition[] = [
       {
