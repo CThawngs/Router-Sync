@@ -11,8 +11,20 @@ function effectiveHook(t) {
   return 10000;
 }
 
-describe('C27 E0: effective vitest hook timeouts', () => {
+// Effective testTimeout: project value wins; `extends: true` inherits the root;
+// otherwise the vitest default of 5000 applies.
+function effectiveTest(t) {
+  if (t.testTimeout !== undefined) return t.testTimeout;
+  if (t.extends === true) return cfg.test.testTimeout;
+  return 5000;
+}
+
+describe('C27 E0: effective vitest hook and test timeouts', () => {
   const projects = cfg.test.projects ?? [];
+  it('root config sets hookTimeout >= 60000 and testTimeout >= 60000', () => {
+    expect(cfg.test.hookTimeout).toBeGreaterThanOrEqual(60000);
+    expect(cfg.test.testTimeout).toBeGreaterThanOrEqual(60000);
+  });
   it('projects cover root-tools, packages and ui', () => {
     const names = projects.map((p) => p.test?.name);
     expect(names).toContain('root-tools');
@@ -21,8 +33,11 @@ describe('C27 E0: effective vitest hook timeouts', () => {
   });
   for (const proj of projects.filter((p) => p.test?.name !== 'e2e')) {
     const t = proj.test ?? {};
-    it(`project ${t.name} has effective hookTimeout >= 30000`, () => {
-      expect(effectiveHook(t)).toBeGreaterThanOrEqual(30000);
+    it(`project ${t.name} has effective hookTimeout >= 60000`, () => {
+      expect(effectiveHook(t)).toBeGreaterThanOrEqual(60000);
+    });
+    it(`project ${t.name} has effective testTimeout >= 60000`, () => {
+      expect(effectiveTest(t)).toBeGreaterThanOrEqual(60000);
     });
   }
 });

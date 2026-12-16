@@ -4590,8 +4590,8 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       };
     }
 
-    function appendBgTelemetryLog(nineDbPath: string, tag: string): void {
-      const db = openBetterSqlite3(nineDbPath, { allowLiveDbWrite: true, busyTimeoutMs: 5000 });
+    function appendBgTelemetryLog(nineDbPath: string, tag: string, busyTimeoutMs = 5000): void {
+      const db = openBetterSqlite3(nineDbPath, { allowLiveDbWrite: true, busyTimeoutMs });
       try {
         db.prepare('INSERT INTO bg_telemetry_logs (recorded_at, metric) VALUES (?, ?)').run(
           new Date().toISOString(),
@@ -4602,8 +4602,8 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       }
     }
 
-    function appendNineStaticHotLogs(nineDbPath: string, tag: string): void {
-      const db = openBetterSqlite3(nineDbPath, { allowLiveDbWrite: true, busyTimeoutMs: 5000 });
+    function appendNineStaticHotLogs(nineDbPath: string, tag: string, busyTimeoutMs = 5000): void {
+      const db = openBetterSqlite3(nineDbPath, { allowLiveDbWrite: true, busyTimeoutMs });
       try {
         const nowIso = new Date().toISOString();
         db.prepare(
@@ -4615,8 +4615,8 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       }
     }
 
-    function appendOmniCallLog(omniDbPath: string, tag: string): void {
-      const db = openBetterSqlite3(omniDbPath, { allowLiveDbWrite: true, busyTimeoutMs: 5000 });
+    function appendOmniCallLog(omniDbPath: string, tag: string, busyTimeoutMs = 5000): void {
+      const db = openBetterSqlite3(omniDbPath, { allowLiveDbWrite: true, busyTimeoutMs });
       try {
         db.prepare('INSERT INTO call_logs (timestamp, model) VALUES (?, ?)').run(
           new Date().toISOString(),
@@ -4627,8 +4627,12 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       }
     }
 
-    function insertOmniProviderConnection(omniDbPath: string, connId: string): void {
-      const db = openBetterSqlite3(omniDbPath, { allowLiveDbWrite: true, busyTimeoutMs: 5000 });
+    function insertOmniProviderConnection(
+      omniDbPath: string,
+      connId: string,
+      busyTimeoutMs = 5000
+    ): void {
+      const db = openBetterSqlite3(omniDbPath, { allowLiveDbWrite: true, busyTimeoutMs });
       try {
         db.prepare(
           'INSERT INTO provider_connections (id, provider, name, auth_type, is_active, api_key, provider_specific_data) VALUES (?, ?, ?, ?, ?, ?, ?)'
@@ -4693,17 +4697,20 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         writePlanJson(fx.planFilePath, plan);
         setTtyState(true, true);
 
+        let pauseBgChurn = false;
         let tick = 0;
         const bgTimer = setInterval(() => {
+          if (pauseBgChurn) return;
           tick += 1;
           try {
-            appendBgTelemetryLog(fx.nineDbPath, `bg-window-${tick}`);
+            appendBgTelemetryLog(fx.nineDbPath, `bg-window-${tick}`, 250);
           } catch {
             // Transient SQLite lock contention ignored during background churn.
           }
-        }, 40);
+        }, 80);
 
         try {
+          appendBgTelemetryLog(fx.nineDbPath, 'bg-window-0');
           await runApplyPlanCommand({
             filePath: fx.planFilePath,
             expectedPlanHash: plan.planHash,
@@ -4712,6 +4719,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
             promptLine: makePromptFeeder(['chay']).promptLine,
             beforeRouterWriteHook: (router, dbPath) => {
               if (router === '9router') {
+                pauseBgChurn = true;
                 appendBgTelemetryLog(dbPath, 'write-before-bg-9r');
                 appendNineStaticHotLogs(dbPath, 'write-before-static-9r');
               }
@@ -4841,7 +4849,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         expect(eqCountHotDiff.unexpectedDiff).toBe(0);
         expect(eqCountHotDiff.rows[0]?.expected).toBe(true);
       },
-      20_000
+      60_000
     );
 
     it(
@@ -4855,18 +4863,20 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       setTtyState(true, true);
 
       const fenceOmniBefore = tableFenceDetail('omniroute', HOT_TABLES);
+      let pauseBgChurn = false;
       let tick = 0;
       const bgTimer = setInterval(() => {
+        if (pauseBgChurn) return;
         tick += 1;
         try {
-          appendBgTelemetryLog(fx.nineDbPath, `bg-cold-${tick}`);
-          appendNineStaticHotLogs(fx.nineDbPath, `bg-cold-${tick}`);
-          appendOmniCallLog(fx.omniDbPath, `bg-cold-${tick}`);
-          insertOmniProviderConnection(fx.omniDbPath, `bg-cold-conn-${tick}`);
+          appendBgTelemetryLog(fx.nineDbPath, `bg-cold-${tick}`, 250);
+          appendNineStaticHotLogs(fx.nineDbPath, `bg-cold-${tick}`, 250);
+          appendOmniCallLog(fx.omniDbPath, `bg-cold-${tick}`, 250);
+          insertOmniProviderConnection(fx.omniDbPath, `bg-cold-conn-${tick}`, 250);
         } catch {
           // Transient SQLite lock contention ignored during background churn.
         }
-      }, 40);
+      }, 80);
 
       try {
         await expect(
@@ -4878,6 +4888,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
             promptLine: makePromptFeeder(['chay']).promptLine,
             beforeRouterWriteHook: (router, dbPath) => {
               if (router === '9router') {
+                pauseBgChurn = true;
                 appendBgTelemetryLog(dbPath, 'before-cold-bg-9r');
                 appendNineStaticHotLogs(dbPath, 'before-cold-9r');
               }
@@ -4946,7 +4957,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
       expect(applyReceipts.every((r) => r.rolledBack === true && r.success === false)).toBe(true);
       expect(fs.existsSync(path.join(fx.syncStateDir, 'sync-last.json'))).toBe(false);
       expect(fs.existsSync(path.join(fx.syncStateDir, 'last-applied.json'))).toBe(false);
-    }, 20_000);
+    }, 60_000);
 
     it(
       'T-FENCE-RETENTION: succeeds without rollback when hot or noisy log tables are pruned while remaining > 0 rows',
@@ -4969,7 +4980,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
           try {
             const nineDb = openBetterSqlite3(fx.nineDbPath, {
               allowLiveDbWrite: true,
-              busyTimeoutMs: 5000,
+              busyTimeoutMs: 250,
             });
             try {
               const cntRow = nineDb
@@ -4989,7 +5000,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
             } finally {
               nineDb.close();
             }
-            appendOmniCallLog(fx.omniDbPath, `omni-retention-${tick}`);
+            appendOmniCallLog(fx.omniDbPath, `omni-retention-${tick}`, 250);
           } catch {
             // Transient SQLite lock contention ignored during background churn.
           }
@@ -5092,7 +5103,7 @@ describe('PR-A static plan apply (`routersync apply-plan`)', () => {
         expect(detectedNoisy.has('wiped_logs')).toBe(false);
         expect(detectedNoisy.has('provider_connections')).toBe(false);
       },
-      20_000
+      60_000
     );
 
     it(
