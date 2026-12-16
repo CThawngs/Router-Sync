@@ -14,7 +14,7 @@
 
 > [!NOTE]
 > **`1.2.0`.** Every routine discovery, verification, planning, ranking, syncing,
-> scheduled `tick`, `daemon`, `doctor`, `status`, `field-report`, `live-check`, and all 29 MCP tools
+> scheduled `tick`, `daemon`, `doctor`, `status`, `field-report`, `live-check`, and all 31 MCP tools
 > spend **0 inference tokens** (enforced by `@routersync/core` outbound guard; only explicit opt-in
 > `routersync combos probe --yes-spend-tokens` or `routersync router watch --combo <name>` sends live probes).
 > Direct CLI write commands require an interactive TTY (`isTTY`) and manual entry of `chạy`, while
@@ -71,7 +71,7 @@ make every change reviewable before it happens.
   external catalogue, upstream notice).
 - **Zero-token tracking** - `tick` watches the catalogues and writes to the
   inbox; it never calls a paid endpoint.
-- **MCP server** - 29 tools (read-only diagnostics, `tick_if_due`, `cost_report`, official-domain `submit_research`, and `planHash`-gated `apply_plan`).
+- **MCP server** - 31 tools (28 read-only, including `optimize_combo_for_intent` and `daily_digest_report`; plus `tick_if_due`, official-domain `submit_research`, and `planHash`-gated `apply_plan`).
 - **Daemon and web UI** - a local read-only dashboard.
 
 #### How it works
@@ -95,7 +95,7 @@ Only claims that the test suite proves are listed here.
 | Backup before a write | A write snapshots the router rows it is about to change before the transaction. |
 | Read-back after a write | After a write the router is read again through the same path it serves from. |
 | Bounded undo | `undo` restores the step list of the newest sync backup; it does not invent a rollback of an unrelated change. |
-| Zero inference tokens | 100% of routine scanning, `verify`, `plan`, `rank`, `sync`, scheduled `tick`, `daemon`, and all 29 MCP tools call `GET /models` and public catalogues only (`0` tokens, enforced by `@routersync/core` outbound guard). Only manual opt-in diagnostics (`routersync combos probe --yes-spend-tokens` with `max_tokens: 8`, or `routersync router watch --combo <name>`) send live probes. |
+| Zero inference tokens | 100% of routine scanning, `verify`, `plan`, `rank`, `sync`, scheduled `tick`, `daemon`, and all 31 MCP tools call `GET /models` and public catalogues only (`0` tokens, enforced by `@routersync/core` outbound guard). Only manual opt-in diagnostics (`routersync combos probe --yes-spend-tokens` with `max_tokens: 8`, or `routersync router watch --combo <name>`) send live probes. |
 | Secrets stay local | API keys are read into memory, never printed, never written to a plan or a log (see [`SECURITY.md`](SECURITY.md) and [`PRIVACY.md`](PRIVACY.md)). |
 
 > **Honest Threat Model Boundary (Same-OS-User Scope).** RouterSync's unified write gate (`WriteAuditContext` + single-use HMAC `ApprovalToken` + two-phase `apply-history.json` receipts) **blocks** accidental writes, inherited `ROUTERSYNC_ALLOW_LIVE_*` environment flags, direct `adapter.apply()` / `applyPlan()` bypasses, token replay, and cross-`planHash`/`target` reuse. It **does not block** a deliberate process running under the **same OS user** that reads `<STATE_DIR>/consent-signing.key` from disk to self-sign a token, mutates user-owned SQLite/config files directly, or spawns a pseudo-terminal (`PTY` / Windows `ConPTY` where `isTTY === true`) to feed confirmation input. Hardware/OS-level mitigations (OS keystore with user-presence gate, separate OS account ACLs for agents, and out-of-band native OS / WebAuthn confirmation) are documented as future design in [`docs/adr/ADR-C73-UNIFIED-WRITE-GATE.md`](docs/adr/ADR-C73-UNIFIED-WRITE-GATE.md) and are **not implemented yet**.
@@ -222,6 +222,9 @@ or reading `<STATE_DIR>/consent-signing.key`).
 | `routersync field-report` | Export scrubbed read-only field diagnostics bundle. | No |
 | `routersync consent` | Inspect or manage per-target standing consent (`propose` / `auto-safe` / `off`). | Policy state only |
 | `routersync freeze` | Activate or clear the emergency write kill-switch. | Policy state only |
+| `routersync add-plan --file <path> --expected-plan-hash <sha256>` | Preview a hash-locked 9Router model-registration and combo-insertion plan; `--apply` adds a write step that needs an interactive TTY and typing `chay`. | No (unless `--apply` + TTY + the word) |
+| `routersync apply-plan` | Apply a reviewed, `planHash`-bound plan through the gated write pipeline (fails closed without TTY authorization, standing consent or `ApprovalToken`). | Only with `--apply` + TTY + the word |
+| `routersync schedule install --interval-minutes 15 --mode auto-safe` | Install the OS scheduler job running `tick`; `--mode auto-safe` is accepted only after `routersync consent grant --level auto-safe` on a real TTY. | Scheduler entry only |
 | `routersync tick` | One zero-token catalogue and inbox pass (`5 x 5 MiB` log rotation). | No (unless `auto-safe` consented) |
 | `routersync rank` | Preview the new combo order. | No (unless `--apply`) |
 | `routersync sync` | Plan and, with `--apply`, write. | Only with `--apply` + TTY + the word |
@@ -233,7 +236,7 @@ or reading `<STATE_DIR>/consent-signing.key`).
 
 #### MCP client configuration
 
-RouterSync ships an MCP server with 29 tools (27 read-only diagnostic/schedule tools plus domain-verified `submit_research` and `planHash`-bound `apply_plan`). Paste this into an MCP
+RouterSync ships an MCP server with 31 tools (28 read-only diagnostic/schedule/intent tools, including `optimize_combo_for_intent` and `daily_digest_report`, plus `tick_if_due`, domain-verified `submit_research` and `planHash`-bound `apply_plan`). Paste this into an MCP
 client (the path is the one you installed from):
 
 ```json
@@ -372,7 +375,7 @@ và mọi thay đổi đều xem lại được trước khi xảy ra.
 - **Kiểm chứng** - gán nhãn cho mọi model qua ba tầng (danh sách nhà cung
   cấp, danh mục ngoài, thông báo ngừng hỗ trợ).
 - **Theo dõi 0 token** - `tick` canh danh mục và ghi vào hộp thư báo.
-- **Máy chủ MCP** - 29 công cụ (chẩn đoán chỉ đọc, `tick_if_due`, `cost_report`, nộp bằng chứng chính chủ `submit_research` và áp dụng gắn mã băm `apply_plan`).
+- **Máy chủ MCP** - 31 công cụ (28 công cụ chỉ đọc, gồm `optimize_combo_for_intent` và `daily_digest_report`; cùng `tick_if_due`, nộp bằng chứng chính chủ `submit_research` và áp dụng gắn mã băm `apply_plan`).
 - **Daemon và giao diện web** - bảng điều khiển cục bộ chỉ đọc.
 
 #### Cách hoạt động
@@ -396,7 +399,7 @@ Chỉ nêu những điều mà bộ kiểm thử chứng minh được.
 | Sao lưu trước khi ghi | Một lần ghi chụp lại những dòng router sắp thay đổi trước khi mở giao dịch. |
 | Đọc lại sau khi ghi | Sau khi ghi, router được đọc lại qua đúng đường dẫn mà nó phục vụ. |
 | Hoàn tác có giới hạn | `undo` khôi phục danh sách bước của bản sao lưu sync mới nhất. |
-| 0 token suy luận | 100% tác vụ quét định kỳ, `verify`, `plan`, `rank`, `sync`, `tick`, `daemon` và cả 29 công cụ MCP chỉ gọi `GET /models` cùng danh mục công khai (`0` token, cưỡng chế bởi outbound guard của `@routersync/core`). Chỉ lệnh chẩn đoán chủ động khi người dùng truyền cờ tường minh (`routersync combos probe --yes-spend-tokens` với `max_tokens: 8` hoặc `routersync router watch --combo <name>`) mới gửi truy vấn thử. |
+| 0 token suy luận | 100% tác vụ quét định kỳ, `verify`, `plan`, `rank`, `sync`, `tick`, `daemon` và cả 31 công cụ MCP chỉ gọi `GET /models` cùng danh mục công khai (`0` token, cưỡng chế bởi outbound guard của `@routersync/core`). Chỉ lệnh chẩn đoán chủ động khi người dùng truyền cờ tường minh (`routersync combos probe --yes-spend-tokens` với `max_tokens: 8` hoặc `routersync router watch --combo <name>`) mới gửi truy vấn thử. |
 | Khóa ở lại máy bạn | Khóa API được đọc vào bộ nhớ, không in ra, không ghi vào kế hoạch hay nhật ký (xem [`SECURITY.md`](SECURITY.md) và [`PRIVACY.md`](PRIVACY.md)). |
 
 > **Ranh giới mô hình đe dọa trung thực (cùng người dùng hệ điều hành).** Cổng ghi hợp nhất của RouterSync (`WriteAuditContext` + `ApprovalToken` HMAC đơn dụng + biên nhận 2 pha `apply-history.json`) **chặn được** ghi vô tình, kế thừa biến môi trường `ROUTERSYNC_ALLOW_LIVE_*`, gọi vòng qua `adapter.apply()` / `applyPlan()`, phát lại token hoặc dùng chéo `planHash`/`target`. Cổng này **không chặn được** tiến trình cố ý chạy dưới **cùng tài khoản hệ điều hành (same OS user)** có quyền đọc `<STATE_DIR>/consent-signing.key` để tự ký HMAC token, ghi thẳng tệp SQLite/cấu hình của người dùng, hoặc mở thiết bị đầu cuối giả lập (`PTY` / `ConPTY` khiến `isTTY === true`) để tự truyền chuỗi xác nhận. Các biện pháp giảm thiểu cấp hệ điều hành (kho khóa OS có xác thực hiện diện người dùng, tách tài khoản OS riêng kèm ACL cho tác tử, và xác nhận ngoài băng tần qua hộp thoại gốc OS / WebAuthn) mới ở mức **thiết kế định hướng, chưa triển khai mã nguồn** (xem [`docs/adr/ADR-C73-UNIFIED-WRITE-GATE.md`](docs/adr/ADR-C73-UNIFIED-WRITE-GATE.md)).
@@ -522,6 +525,9 @@ không tương tác/CI, không chặn được tiến trình cùng người dùn
 | `routersync field-report` | Xuất gói chẩn đoán thực địa chỉ đọc đã khử nhạy cảm. | Không |
 | `routersync consent` | Xem hoặc quản lý quyền đồng ý đứng theo mục tiêu (`propose` / `auto-safe` / `off`). | Chỉ tệp chính sách |
 | `routersync freeze` | Bật hoặc gỡ khóa khẩn cấp chặn mọi thao tác ghi. | Chỉ tệp chính sách |
+| `routersync add-plan --file <đường dẫn> --expected-plan-hash <sha256>` | Xem trước kế hoạch đăng ký model và chèn combo cho 9Router, khóa bằng mã băm; thêm `--apply` để ghi, cần TTY tương tác và gõ `chay`. | Không (trừ khi `--apply` + TTY + từ xác nhận) |
+| `routersync apply-plan` | Áp dụng kế hoạch đã duyệt, gắn `planHash`, qua luồng ghi có cổng (đóng an toàn nếu thiếu xác nhận TTY, quyền đồng ý đứng hoặc `ApprovalToken`). | Chỉ với `--apply` + TTY + từ xác nhận |
+| `routersync schedule install --interval-minutes 15 --mode auto-safe` | Cài tác vụ lịch của hệ điều hành chạy `tick`; `--mode auto-safe` chỉ dùng được sau khi chạy `routersync consent grant --level auto-safe` trên TTY thật. | Chỉ mục lịch |
 | `routersync tick` | Một vòng danh mục và hộp thư báo, 0 token (xoay vòng `5 x 5 MiB` tệp log). | Không (trừ mục tiêu bật `auto-safe`) |
 | `routersync rank` | Xem trước thứ tự combo mới. | Không (trừ khi `--apply`) |
 | `routersync sync` | Lập kế hoạch và, kèm `--apply`, ghi. | Chỉ khi `--apply` + TTY + từ xác nhận |
@@ -533,7 +539,7 @@ không tương tác/CI, không chặn được tiến trình cùng người dùn
 
 #### Cấu hình máy chủ MCP cho ứng dụng khách
 
-RouterSync cung cấp máy chủ MCP với 29 công cụ (27 công cụ chẩn đoán/lịch chạy chỉ đọc cùng `submit_research` kiểm miền chính chủ và `apply_plan` gắn `planHash`). Dán đoạn này vào ứng dụng
+RouterSync cung cấp máy chủ MCP với 31 công cụ (28 công cụ chẩn đoán/lịch chạy/ý định chỉ đọc, gồm `optimize_combo_for_intent` và `daily_digest_report`, cùng `tick_if_due`, `submit_research` kiểm miền chính chủ và `apply_plan` gắn `planHash`). Dán đoạn này vào ứng dụng
 khách MCP (đường dẫn là nơi bạn cài đặt):
 
 ```json

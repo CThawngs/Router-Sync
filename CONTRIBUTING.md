@@ -59,7 +59,7 @@ Do not open a public issue. Follow [SECURITY.md](SECURITY.md) instead.
 |---|---|
 | `packages/cli` | The `routersync` command line |
 | `packages/core` | Domain logic, path helpers, planner |
-| `packages/mcp-server` | The read-only MCP server |
+| `packages/mcp-server` | The MCP server: 31 tools (28 read-only, including `optimize_combo_for_intent` and `daily_digest_report`; plus `tick_if_due`, `submit_research`, and the `planHash`-gated `apply_plan`) |
 | `packages/daemon` | The local daemon and its HTTP API |
 | `packages/ui` | The web interface |
 | `packages/adapter-*` | Router adapters (9Router, OmniRoute) |
