@@ -652,6 +652,16 @@ describe('C162 §4: I5 UUID adopt, per-action removal skip, consent scoping, and
     );
     expect(catalogAfterTick1.providers?.oc?.firstAbsentAt?.['legacy-opencode-model']).toBe(T0_ISO);
     expect(readComboModels(sb.dbPath, comboName)).toContain('oc/legacy-opencode-model');
+    const inboxAfterTick1 = readInbox(sb.stateDir);
+    expect(
+      inboxAfterTick1.some(
+        (i) => i.title === '[AUTO-SAFE-SKIPPED] REMOVAL_EVIDENCE_INVALID oc/legacy-opencode-model'
+      )
+    ).toBe(true);
+    expect(
+      inboxAfterTick1.some((i) => i.title.includes('[AUTO-SAFE-BLOCKED] REMOVAL_EVIDENCE_INVALID'))
+    ).toBe(false);
+    expect(readFreezeState(sb.stateDir).frozen).toBe(false);
 
     // Tick 2 at T0 + 23h (<24h): still NOT removed, firstAbsentAt preserved
     await runTickCommand({
@@ -672,6 +682,9 @@ describe('C162 §4: I5 UUID adopt, per-action removal skip, consent scoping, and
     expect(readComboModels(sb.dbPath, comboName)).toContain('oc/legacy-opencode-model');
 
     // Tick 3 at T0 + 25h (>=24h): eligible and removed cleanly!
+    const skippedCountBeforeTick3 = readInbox(sb.stateDir).filter(
+      (i) => i.title === '[AUTO-SAFE-SKIPPED] REMOVAL_EVIDENCE_INVALID oc/legacy-opencode-model'
+    ).length;
     await runTickCommand({
       configPath: sb.configPath,
       stateDir: sb.stateDir,
@@ -684,8 +697,15 @@ describe('C162 §4: I5 UUID adopt, per-action removal skip, consent scoping, and
     });
 
     expect(readComboModels(sb.dbPath, comboName)).not.toContain('oc/legacy-opencode-model');
-    const inbox = readInbox(sb.stateDir);
-    expect(inbox.some((i) => i.title.includes('REMOVAL_EVIDENCE_INVALID'))).toBe(false);
+    const inboxAfterTick3 = readInbox(sb.stateDir);
+    expect(
+      inboxAfterTick3.filter(
+        (i) => i.title === '[AUTO-SAFE-SKIPPED] REMOVAL_EVIDENCE_INVALID oc/legacy-opencode-model'
+      )
+    ).toHaveLength(skippedCountBeforeTick3);
+    expect(
+      inboxAfterTick3.some((i) => i.title.includes('[AUTO-SAFE-BLOCKED] REMOVAL_EVIDENCE_INVALID'))
+    ).toBe(false);
     expect(readFreezeState(sb.stateDir).frozen).toBe(false);
   });
 });
