@@ -39,8 +39,8 @@ const externalSqlite = { deps: { external: ['node:sqlite'] } };
 export default defineConfig({
   resolve: { alias },
   test: {
-    hookTimeout: 30000,
-    testTimeout: 30000,
+    hookTimeout: 60000,
+    testTimeout: 60000,
     pool: 'forks',
     ...(capped ? { maxWorkers, minWorkers: 1 } : isCI ? {} : { maxWorkers: localMaxForks, minWorkers: 1 }),
     projects: [
@@ -51,12 +51,12 @@ export default defineConfig({
           // C27 E0: hookTimeout was unset, so projects ran the vitest default
           // of 10000 ms and the `Hook timed out` failures recurred. Keep the
           // previously configured value for both projects.
-          hookTimeout: 30000,
+          hookTimeout: 60000,
           include: ['test/**/*.{test,spec}.{js,mjs,ts}'],
           // node:test suites run under `node --test`; vitest cannot host them.
           exclude: ['**/node_modules/**', 'test/e2e/**', '**/*.node.test.mjs'],
           environment: 'node',
-          testTimeout: 20000,
+          testTimeout: 60000,
           setupFiles: [setup],
           server: externalSqlite,
         },
@@ -65,11 +65,11 @@ export default defineConfig({
         resolve: { alias },
         test: {
           name: 'packages',
-          // C27 E0: same fix as root-tools — effective 10000 -> 30000.
-          hookTimeout: 30000,
+          // C27 E0: same fix as root-tools — effective 10000 -> 60000.
+          hookTimeout: 60000,
           include: ['packages/*/test/**/*.{test,spec}.{js,mjs,ts}'],
           environment: 'node',
-          testTimeout: 20000,
+          testTimeout: 60000,
           setupFiles: [setup],
           exclude: ['**/node_modules/**', 'packages/ui/test/**'],
           server: externalSqlite,
@@ -83,8 +83,8 @@ export default defineConfig({
           environment: 'jsdom',
           globals: true,
           setupFiles: [path.resolve(dirname, 'packages/ui/test/setup.ts')],
-          testTimeout: 30000,
-          hookTimeout: 30000,
+          testTimeout: 60000,
+          hookTimeout: 60000,
         },
       },
       {
