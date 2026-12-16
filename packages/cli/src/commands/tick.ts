@@ -3915,6 +3915,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         const configDir = tickConfigDir;
 
         // 1. Router combo auto-safe execution
+        const MAX_AUTO_SAFE_ADDS_PER_COMBO_PER_TICK = 3;
+        const autoSafeAddedCountByCombo = new Map<string, number>();
         const groupedRouterActions = new Map<
           string,
           { routerKey: string; comboName: string; actions: TickRouterPlanAction[] }
@@ -3979,9 +3981,19 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             .filter((a) => a.action === 'ADD_MODEL' || a.action === 'ENABLE_MODEL')
             .map((a) => a.fullStep);
 
+          const comboAddKey = `${routerCfg.adapter}/${group.comboName}`;
+          const remainingAddBudget = Math.max(
+            0,
+            MAX_AUTO_SAFE_ADDS_PER_COMBO_PER_TICK - (autoSafeAddedCountByCombo.get(comboAddKey) ?? 0)
+          );
           const nextModels = liveCombo.models.filter((m) => !removeSteps.has(m));
+          let newlyAddedCount = 0;
           for (const step of addSteps) {
-            if (!nextModels.includes(step)) nextModels.push(step);
+            if (newlyAddedCount >= remainingAddBudget) break;
+            if (!nextModels.includes(step)) {
+              nextModels.push(step);
+              newlyAddedCount += 1;
+            }
           }
 
           if (
@@ -4079,9 +4091,6 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           for (const a of config.adopt ?? []) {
             if (a.router === routerCfg.id || a.router === routerCfg.adapter) {
               adoptedSet.add(a.name);
-              if (liveCombo.name === a.name || liveCombo.id === a.name) {
-                adoptedSet.add(liveCombo.id);
-              }
             }
           }
 
@@ -4206,6 +4215,12 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           if (finalSuccess && !rolledBack) markRemovalCompleted(removedModels, writeStartedIso);
 
           if (finalSuccess) {
+            if (newlyAddedCount > 0) {
+              autoSafeAddedCountByCombo.set(
+                comboAddKey,
+                (autoSafeAddedCountByCombo.get(comboAddKey) ?? 0) + newlyAddedCount
+              );
+            }
             newInboxCandidates.push({
               id: `auto-safe-applied-${group.comboName}-${planHash}`,
               title: `[AUTO-SAFE-APPLIED] Updated ${matchedScope} (planHash=${planHash})`,
@@ -4360,8 +4375,34 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 }
               }
             }
+            const buildRemainingAddCapMap = (adapterName: '9router' | 'omniroute', combos: readonly string[]): Map<string, number> => {
+              const m = new Map<string, number>();
+              for (const comboName of combos) {
+                const used = autoSafeAddedCountByCombo.get(`${adapterName}/${comboName}`) ?? 0;
+                m.set(comboName, Math.max(0, MAX_AUTO_SAFE_ADDS_PER_COMBO_PER_TICK - used));
+              }
+              return m;
+            };
+            const hasRemainingAddBudget = (capMap: ReadonlyMap<string, number>): boolean => {
+              for (const rem of capMap.values()) {
+                if (rem > 0) return true;
+              }
+              return false;
+            };
+            const recordAppliedAdds = (adapterName: '9router' | 'omniroute', addedByCombo?: Record<string, number>): void => {
+              if (!addedByCombo) return;
+              for (const [comboName, count] of Object.entries(addedByCombo)) {
+                if (count > 0) {
+                  const key = `${adapterName}/${comboName}`;
+                  autoSafeAddedCountByCombo.set(key, (autoSafeAddedCountByCombo.get(key) ?? 0) + count);
+                }
+              }
+            };
+
             let branch1Failed = false;
             for (const [canon, prefix] of [...stepPrefixes].sort((x, y) => (x[0] < y[0] ? -1 : 1))) {
+              const branch1CapMap = buildRemainingAddCapMap('9router', addCombos);
+              if (!hasRemainingAddBudget(branch1CapMap)) break;
               const mdModels = modelsDevCandidates(canon, Object.values(l2Res.state.models));
               if (mdModels.length === 0) continue;
               const res1 = await runAutoSafeAddPass({
@@ -4370,12 +4411,14 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 backupsDir,
                 rankingConfig: addRank.config,
                 combos: addCombos,
+                maxAddsByCombo: branch1CapMap,
                 provider: prefix,
                 snapshots: [{ sourceUrl: 'https://models.dev/api.json', retrievedAt: nowIso, models: mdModels }],
                 availableModels: { runtimeVersion: nineVersion, byProvider: new Map([[canon, getNineRouterAvailableModelIds(prefix)]]) },
                 issueToken: issueAddToken,
               });
               if (res1.status === 'applied') {
+                recordAppliedAdds('9router', res1.addedByCombo);
                 pushAddedInbox('auto-safe-added', res1.planHash, res1.insertedModels?.length ?? 0, `router:9router (${prefix})`);
               } else if (res1.status === 'failed') {
                 recordAutoSafeRollbackAndTripFreeze('router:9router/add-plan', 'router-add-plan', res1.error, res1.rolledBack === true);
@@ -4386,22 +4429,27 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
             // Branch 2 (0.6.2: Available == live OpenRouter catalog): enabled free models missing from the combo.
             if (orRows && !branch1Failed && !autoSafeCircuitTripped && nineVersion === '0.6.2') {
-              const addAvailable = {
-                runtimeVersion: nineVersion,
-                byProvider: new Map([[canonicalProviderId('openrouter'), new Set(orRows.map((m) => m.id))]]),
-              };
-              const insRes = await runAvailableInsertPass({
-                dbPath: nineDb,
-                rankingConfig: addRank.config,
-                combos: addCombos,
-                snapshots: addSnapshots,
-                availableModels: addAvailable,
-                applyCombo: (comboName, models, insHash) => applyComboInsert(nineCfg, nineAdapter, nineDb, comboName, models, insHash),
-              });
-              if (insRes.status === 'applied') {
-                pushAddedInbox('auto-safe-inserted', insRes.planHash, insRes.insertedModels?.length ?? 0, 'router:9router (openrouter)');
-              } else if (insRes.status === 'failed') {
-                recordAutoSafeRollbackAndTripFreeze('router:9router/add-available', 'router-add-available', insRes.error, insRes.rolledBack === true);
+              const branch2CapMap = buildRemainingAddCapMap('9router', addCombos);
+              if (hasRemainingAddBudget(branch2CapMap)) {
+                const addAvailable = {
+                  runtimeVersion: nineVersion,
+                  byProvider: new Map([[canonicalProviderId('openrouter'), new Set(orRows.map((m) => m.id))]]),
+                };
+                const insRes = await runAvailableInsertPass({
+                  dbPath: nineDb,
+                  rankingConfig: addRank.config,
+                  combos: addCombos,
+                  maxAddsByCombo: branch2CapMap,
+                  snapshots: addSnapshots,
+                  availableModels: addAvailable,
+                  applyCombo: (comboName, models, insHash) => applyComboInsert(nineCfg, nineAdapter, nineDb, comboName, models, insHash),
+                });
+                if (insRes.status === 'applied') {
+                  recordAppliedAdds('9router', insRes.addedByCombo);
+                  pushAddedInbox('auto-safe-inserted', insRes.planHash, insRes.insertedModels?.length ?? 0, 'router:9router (openrouter)');
+                } else if (insRes.status === 'failed') {
+                  recordAutoSafeRollbackAndTripFreeze('router:9router/add-available', 'router-add-available', insRes.error, insRes.rolledBack === true);
+                }
               }
             }
           } catch {
@@ -4419,7 +4467,13 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             for (const c of await omniAdapter.readCombos()) {
               if (omniAddCombos.includes(c.name) && c.models.some((s) => /^openrouter\//i.test(s))) omniCombos.set(c.name, [...c.models]);
             }
-            if (omniCombos.size > 0) {
+            const omniCapMap = new Map<string, number>();
+            for (const comboName of omniCombos.keys()) {
+              const used = autoSafeAddedCountByCombo.get(`omniroute/${comboName}`) ?? 0;
+              omniCapMap.set(comboName, Math.max(0, MAX_AUTO_SAFE_ADDS_PER_COMBO_PER_TICK - used));
+            }
+            const omniHasBudget = [...omniCapMap.values()].some((rem) => rem > 0);
+            if (omniCombos.size > 0 && omniHasBudget) {
               const omniDisabledBareIds = new Set<string>();
               for (const m of getRouterStateFor('omniroute')?.disabledModels ?? []) {
                 if (m.startsWith('openrouter/')) omniDisabledBareIds.add(m.slice('openrouter/'.length));
@@ -4428,12 +4482,21 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 provider: 'openrouter',
                 router: 'omniroute',
                 combos: omniCombos,
+                maxAddsByCombo: omniCapMap,
                 snapshots: addSnapshots,
                 rankingConfig: addRank.config,
                 disabled: omniDisabledBareIds,
                 applyCombo: (comboName, models, insHash) => applyComboInsert(omniCfg, omniAdapter, omniDb, comboName, models, insHash),
               });
               if (omniRes.status === 'applied') {
+                if (omniRes.addedByCombo) {
+                  for (const [comboName, count] of Object.entries(omniRes.addedByCombo)) {
+                    if (count > 0) {
+                      const key = `omniroute/${comboName}`;
+                      autoSafeAddedCountByCombo.set(key, (autoSafeAddedCountByCombo.get(key) ?? 0) + count);
+                    }
+                  }
+                }
                 pushAddedInbox('auto-safe-omni-inserted', omniRes.planHash, omniRes.insertedModels?.length ?? 0, 'router:omniroute');
               } else if (omniRes.status === 'failed') {
                 recordAutoSafeRollbackAndTripFreeze('router:omniroute/add-available', 'router-omni-add', omniRes.error, omniRes.rolledBack === true);

@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { canonicalProviderId, openBetterSqlite3 } from '@routersync/core';
 import type { WriteAuditContext } from '@routersync/adapter-sdk';
 import { isBlacklisted } from '../rank/filters.js';
-import { rankComboModels } from '../rank/ranker.js';
+import { rankComboModels, resolveComboConfig } from '../rank/ranker.js';
 import type { RankingConfig } from '../rank/types.js';
 import {
   ADD_PLAN_MIN_CONTEXT_TOKENS,
@@ -41,6 +41,7 @@ export interface GenerateAddPlanOptions {
   combos?: readonly string[] | undefined;
   provider?: string | undefined;
   maxAddsPerCombo?: number | undefined;
+  maxAddsByCombo?: ReadonlyMap<string, number> | undefined;
 }
 
 export function defaultBackupsDir(stateDir?: string): string {
@@ -179,6 +180,7 @@ export interface ComboOnlyInsertionOptions {
   rankingConfig: RankingConfig;
   router: 'omniroute';
   maxAddsPerCombo?: number | undefined;
+  maxAddsByCombo?: ReadonlyMap<string, number> | undefined;
   /** Bare model ids the user disabled on the router; never re-inserted. */
   disabled?: ReadonlySet<string> | undefined;
 }
@@ -187,7 +189,7 @@ export interface ComboOnlyInsertionOptions {
 export function generateComboOnlyInsertions(o: ComboOnlyInsertionOptions): Placement[] {
   const cands = pickFreeCandidates(o.provider, o.snapshots, o.rankingConfig, o.disabled ?? new Set(), () => true);
   const combos = new Map([...o.combos].map(([n, m]) => [n, { models: [...m], modelsAreValid: true }]));
-  return place({ combos: [...o.combos.keys()], maxAddsPerCombo: o.maxAddsPerCombo }, { provider: o.provider, cfg: o.rankingConfig, combos, cands, router: o.router }).placed;
+  return place({ combos: [...o.combos.keys()], maxAddsPerCombo: o.maxAddsPerCombo, maxAddsByCombo: o.maxAddsByCombo }, { provider: o.provider, cfg: o.rankingConfig, combos, cands, router: o.router }).placed;
 }
 
 export interface Placement {
@@ -197,13 +199,27 @@ export interface Placement {
 }
 
 /** Rank-based insertion (cap per combo) for every target combo. */
-function place(o: { combos?: readonly string[] | undefined; maxAddsPerCombo?: number | undefined }, c: Collected): { placed: Placement[]; used: Set<string> } {
-  const cap = o.maxAddsPerCombo ?? 3;
+function place(
+  o: { combos?: readonly string[] | undefined; maxAddsPerCombo?: number | undefined; maxAddsByCombo?: ReadonlyMap<string, number> | undefined },
+  c: Collected
+): { placed: Placement[]; used: Set<string> } {
+  const baseCap = o.maxAddsPerCombo ?? 3;
+  const providerCanon = canonicalProviderId(c.provider);
+  const providerLower = c.provider.toLowerCase();
   const placed: Placement[] = [];
   const used = new Set<string>();
   for (const name of [...(o.combos ?? ['9Router-Agent', '9Router-Dev'])].sort(byText)) {
+    const comboCap = o.maxAddsByCombo?.get(name);
+    const cap = comboCap === undefined ? baseCap : Math.min(baseCap, comboCap);
+    if (cap <= 0) continue;
     const combo = c.combos.get(name);
     if (!combo?.modelsAreValid) continue;
+    const effectiveCfg = resolveComboConfig(name, c.cfg);
+    const isProviderProfiled = effectiveCfg.providerPriority.some((p) => {
+      const trimmed = p.trim();
+      if (!trimmed) return false;
+      return trimmed.toLowerCase() === providerLower || canonicalProviderId(trimmed) === providerCanon;
+    });
     const current = [...combo.models];
     const added: string[] = [];
     for (const cand of c.cands) {
@@ -213,8 +229,12 @@ function place(o: { combos?: readonly string[] | undefined; maxAddsPerCombo?: nu
       const ranked = rankComboModels(name, c.router, [...current, step], c.cfg).rankedModels.map((r) => r.id);
       const idx = ranked.indexOf(step);
       if (idx < 0) continue;
-      const before = new Set(ranked.slice(0, idx));
-      current.splice(current.filter((x) => before.has(x)).length, 0, step);
+      if (!isProviderProfiled) {
+        current.push(step);
+      } else {
+        const before = new Set(ranked.slice(0, idx));
+        current.splice(current.filter((x) => before.has(x)).length, 0, step);
+      }
       added.push(step);
       used.add(cand.model);
     }
@@ -256,14 +276,16 @@ export interface AvailableInsertPassOptions extends GenerateAddPlanOptions {
 async function applyPlacements(placements: readonly Placement[], applyCombo: AvailableInsertPassOptions['applyCombo']): Promise<AutoSafeAddPassResult> {
   const inserted: string[] = [];
   const hashes: string[] = [];
+  const addedByCombo: Record<string, number> = {};
   for (const p of placements) {
     const planHash = computeAddPlanHashFromBody({ combo: p.combo, models: p.current });
     const r = await applyCombo(p.combo, p.current, planHash);
-    if (!r.ok) return { status: 'failed', planHash, error: r.error ?? 'apply failed', insertedModels: inserted, rolledBack: r.rolledBack === true };
+    if (!r.ok) return { status: 'failed', planHash, error: r.error ?? 'apply failed', insertedModels: inserted, addedByCombo, rolledBack: r.rolledBack === true };
     inserted.push(...p.added);
+    addedByCombo[p.combo] = (addedByCombo[p.combo] ?? 0) + p.added.length;
     hashes.push(planHash);
   }
-  return inserted.length > 0 ? { status: 'applied', planHash: hashes.join(','), appliedAtLevel: 'auto-safe', insertedModels: inserted } : { status: 'none' };
+  return inserted.length > 0 ? { status: 'applied', planHash: hashes.join(','), appliedAtLevel: 'auto-safe', insertedModels: inserted, addedByCombo } : { status: 'none' };
 }
 
 /** Apply Branch-2 insertions one combo at a time; stops at the first failure (caller trips the circuit). */
@@ -288,6 +310,7 @@ export interface AutoSafeAddPassResult {
   planHash?: string;
   appliedAtLevel?: 'auto-safe';
   insertedModels?: string[];
+  addedByCombo?: Record<string, number> | undefined;
   error?: string;
   rolledBack?: boolean;
 }
@@ -327,7 +350,11 @@ export async function runAutoSafeAddPass(o: AutoSafeAddPassOptions): Promise<Aut
       audit,
       sandboxRehearsal: o.sandboxRehearsal,
     });
-    return { status: 'applied', planHash: plan.planHash, appliedAtLevel: 'auto-safe', insertedModels: r.insertedCustomModelKeys };
+    const addedByCombo: Record<string, number> = {};
+    for (const ins of plan.comboInsertions) {
+      addedByCombo[ins.combo] = (addedByCombo[ins.combo] ?? 0) + 1;
+    }
+    return { status: 'applied', planHash: plan.planHash, appliedAtLevel: 'auto-safe', insertedModels: r.insertedCustomModelKeys, addedByCombo };
   } catch (e) {
     return {
       status: 'failed',
