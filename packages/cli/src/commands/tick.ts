@@ -2754,16 +2754,6 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             recordedFirstAbsentAt = nowIso;
             targetProvEntry.firstAbsentAt[modelId] = recordedFirstAbsentAt;
           }
-          const firstAbsentMs = Date.parse(recordedFirstAbsentAt);
-          if (!Number.isFinite(firstAbsentMs) || nowMs - firstAbsentMs < 24 * 3600 * 1000) {
-            return {
-              eligible: false,
-              reason: 'L2_MODELS_DEV_DEPRECATED_SETTLING (<24h)',
-              sourcePublishedAt: null,
-              sourceFirstChangedAt: recordedFirstAbsentAt,
-              replacementModelId: null,
-            };
-          }
           return {
             eligible: true,
             reason: 'L2_MODELS_DEV_DEPRECATED (https://models.dev/api.json)',
@@ -3886,8 +3876,19 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             for (const action of pendingRemovals) {
               const proof = removalEvidence(action, writeStartedIso);
               const scanCount = proof.qualifyingScanCount;
-              if (deriveRemovalSettlementMs(proof, writeStartedIso, { allowSyntheticFixture: allowSyntheticNoticeFixture }) === null ||
-                  scanCount === undefined || !Number.isSafeInteger(scanCount) || scanCount < 0) {
+              const settlementMs = deriveRemovalSettlementMs(proof, writeStartedIso, {
+                allowSyntheticFixture: allowSyntheticNoticeFixture,
+              });
+              const isL2DeprecatedUnsettled =
+                action.reason.startsWith('L2_MODELS_DEV_DEPRECATED') &&
+                (settlementMs === null || settlementMs < 24 * 3600 * 1000);
+              if (
+                settlementMs === null ||
+                isL2DeprecatedUnsettled ||
+                scanCount === undefined ||
+                !Number.isSafeInteger(scanCount) ||
+                scanCount < 0
+              ) {
                 skippedRemovalActions.add(action);
                 const modelKey =
                   action.targetType === 'router'
