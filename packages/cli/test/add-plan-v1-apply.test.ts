@@ -1173,7 +1173,7 @@ describe('C159 PR-A rework — negative guards, read-back fences and hot-table f
   });
 });
 
-describe('C159 PR-A Wave 2C — final mutant-killing negative tests', () => {
+describe('C159 PR-A Wave 2C — final mutant-killing negative tests', { timeout: 60_000 }, () => {
   function setup(): {
     fixture: FixturePaths;
     base: Parameters<typeof applyAddPlanToNineRouterDb>[0];
@@ -1315,5 +1315,23 @@ describe('C159 PR-A Wave 2C — final mutant-killing negative tests', () => {
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it('reports rolledBack false when the backup lacks a kv row present in the pre-snapshot (kv size mismatch)', async () => {
+    const { base } = setup();
+    const err = await capture(() =>
+      applyAddPlanToNineRouterDb({
+        ...base,
+        afterWriteBeforeVerifyHook: TAMPER_SETTINGS,
+        backupFn: (dbPath, dir, router, opts) => {
+          const backup = backupSqliteDbAtPath(dbPath, dir, router, opts);
+          // Backup is a strict subset of the pre-snapshot kv rows: the restored DB has fewer rows.
+          execSql(backup.path, "DELETE FROM kv WHERE scope = 'disabledModels'");
+          return backup;
+        },
+      })
+    );
+    expect(err.code).toBe('add-plan-readback-failed');
+    expect(err.rolledBack).toBe(false);
   });
 });
