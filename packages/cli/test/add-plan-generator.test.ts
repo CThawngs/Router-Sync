@@ -434,4 +434,48 @@ describe('candidate gates (mutation-hardening) and Branch 1 / OmniRoute wiring',
     expect(rows.map((r) => r.id)).toEqual(['live-model']);
     expect(rows[0]).toMatchObject({ contextLength: 200_000, pricing: { promptCostPerToken: 0, completionCostPerToken: 0 } });
   });
+
+  it('skips tilde alias ids (~prefix and /~segment) across generateAddPlan, generateAvailableInsertions, and generateComboOnlyInsertions while keeping pinned version ids', () => {
+    const leadingAlias = '~z-ai/glm-latest:free';
+    const scopedAlias = 'z-ai/~glm-latest:free';
+    const pinnedModel = 'z-ai/glm-5.3:free';
+    const mixedCatalog = [m(leadingAlias), m(scopedAlias), m(pinnedModel)];
+
+    expect(planFor([snap([m(leadingAlias)])])).toBeNull();
+    expect(planFor([snap([m(scopedAlias)])])).toBeNull();
+
+    const f1 = fixture();
+    const plan = generateAddPlan({
+      dbPath: f1.dbPath,
+      availableModels: available(),
+      rankingConfig,
+      snapshots: [snap(mixedCatalog)],
+      combos: ['9Router-Agent'],
+    });
+    expect(plan).not.toBeNull();
+    expect(plan!.providerActivations.map((a) => a.model)).toEqual([pinnedModel]);
+    expect(plan!.comboInsertions.map((c) => c.model)).toEqual([`openrouter/${pinnedModel}`]);
+
+    const f2 = fixture();
+    const availInsertions = generateAvailableInsertions({
+      dbPath: f2.dbPath,
+      availableModels: available([leadingAlias, scopedAlias, pinnedModel]),
+      rankingConfig,
+      snapshots: [snap(mixedCatalog)],
+      combos: ['9Router-Agent'],
+    });
+    expect(availInsertions).toHaveLength(1);
+    expect(availInsertions[0]!.added).toEqual([`openrouter/${pinnedModel}`]);
+
+    const omniCombos = new Map([['omni-main', ['openrouter/in/combo:free']]]);
+    const omniInsertions = generateComboOnlyInsertions({
+      provider: 'openrouter',
+      router: 'omniroute',
+      combos: omniCombos,
+      rankingConfig,
+      snapshots: [snap(mixedCatalog)],
+    });
+    expect(omniInsertions).toHaveLength(1);
+    expect(omniInsertions[0]!.added).toEqual([`openrouter/${pinnedModel}`]);
+  });
 });

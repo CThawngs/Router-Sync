@@ -409,6 +409,73 @@ describe('tick auto-safe block 1b (free-model additions) integration', () => {
     expect(comboModels(sb.dbPath)).toContain(`openrouter/${OR_NEW_MODEL}`);
     expect(readAllStateText(sb.stateDir)).not.toContain('[AUTO-ROLLBACK]');
   });
+
+  it('auto-safe tick skips tilde alias OpenRouter ids (~z-ai/glm-latest:free and z-ai/~glm-latest:free) while inserting pinned z-ai/glm-5.3:free', async () => {
+    const tildeFetch: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('openrouter.ai')) {
+        return jsonResponse({
+          data: [
+            {
+              id: '~z-ai/glm-latest:free',
+              name: 'GLM Latest Alias',
+              context_length: 262_144,
+              pricing: { prompt: '0', completion: '0' },
+              architecture: { modality: 'text->text', output_modalities: ['text'] },
+            },
+            {
+              id: 'z-ai/~glm-latest:free',
+              name: 'GLM Scoped Alias',
+              context_length: 262_144,
+              pricing: { prompt: '0', completion: '0' },
+              architecture: { modality: 'text->text', output_modalities: ['text'] },
+            },
+            {
+              id: 'z-ai/glm-5.3:free',
+              name: 'GLM 5.3 Pinned',
+              context_length: 262_144,
+              pricing: { prompt: '0', completion: '0' },
+              architecture: { modality: 'text->text', output_modalities: ['text'] },
+            },
+          ],
+        });
+      }
+      if (url.includes('models.dev')) {
+        return jsonResponse({});
+      }
+      return jsonResponse({ data: [] });
+    };
+
+    const sbNine = await buildSandbox();
+    await runTickCommand({
+      configPath: sbNine.configPath,
+      stateDir: sbNine.stateDir,
+      mode: 'auto-safe',
+      nowMs: Date.now(),
+      minScanIntervalMs: 0,
+      fetchFn: tildeFetch,
+      json: true,
+    });
+    const nineSteps = comboModels(sbNine.dbPath);
+    expect(nineSteps).toContain('openrouter/z-ai/glm-5.3:free');
+    expect(nineSteps).not.toContain('openrouter/~z-ai/glm-latest:free');
+    expect(nineSteps).not.toContain('openrouter/z-ai/~glm-latest:free');
+
+    const sbOmni = await buildOmniSandbox({ allowAutoSafeAdditions: true });
+    await runTickCommand({
+      configPath: sbOmni.configPath,
+      stateDir: sbOmni.stateDir,
+      mode: 'auto-safe',
+      nowMs: Date.now(),
+      minScanIntervalMs: 0,
+      fetchFn: tildeFetch,
+      json: true,
+    });
+    const omniSteps = omniComboModels(sbOmni.dbPath);
+    expect(omniSteps).toContain('openrouter/z-ai/glm-5.3:free');
+    expect(omniSteps).not.toContain('openrouter/~z-ai/glm-latest:free');
+    expect(omniSteps).not.toContain('openrouter/z-ai/~glm-latest:free');
+  });
 });
 
 describe('tick auto-safe block 1b OmniRoute path', () => {
