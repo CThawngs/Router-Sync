@@ -19,6 +19,9 @@ overrides:
   # dev/test tooling; pin the patched lines so `pnpm audit` stays clean.
   cross-spawn: ^7.1.0
   ws: ^8.23.0
+  # GHSA-rfgr-cjwv-66j6: patched semver lines.
+  'semver@>=6.0.0 <6.3.2': '^6.3.2'
+  'semver@>=7.0.0 <7.8.6': '^7.8.6'
 
 # Dependabot resolves against a minimum release age. Newly published patched
 # versions must be exempt so its updater can install this lockfile.
@@ -33,4 +36,5 @@ minimumReleaseAgeExclude:
   - zod
   - esbuild
   - tinypool
+  - semver
 
