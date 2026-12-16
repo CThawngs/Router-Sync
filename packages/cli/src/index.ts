@@ -1207,14 +1207,17 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
     .requiredOption('--expected-plan-hash <hash>', 'Expected 64-character SHA-256 hex digest of canonical plan body')
     .option('-c, --config <path>', 'Optional path to routersync configuration file')
     .option('--json', 'Output the preview as JSON')
+    .option('--apply', 'Apply after preview: needs a TTY and typing "chay" (default: read-only)')
     .action(
       async (opts: {
         file: string;
         expectedPlanHash: string;
         config?: string;
         json?: boolean;
+        apply?: boolean;
       }) => {
         await runAddPlanCommand({
+          apply: Boolean(opts.apply),
           filePath: opts.file,
           expectedPlanHash: opts.expectedPlanHash,
           configPath: opts.config,

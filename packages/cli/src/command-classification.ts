@@ -122,6 +122,7 @@ export const COMMAND_CLASSES: Record<string, CommandClass> = {
 /** Classify argv (process.argv.slice(2)). Unknown commands default to short. */
 export function classifyCommand(argv: string[]): CommandClass {
   const tokens = argv.filter((a) => !a.startsWith('-') && !a.includes('='));
+  if (tokens[0] === 'add-plan' && argv.includes('--apply')) return 'interactive';
   let best: CommandClass = 'short';
   let bestLen = 0;
   for (let start = 0; start < tokens.length; start += 1) {

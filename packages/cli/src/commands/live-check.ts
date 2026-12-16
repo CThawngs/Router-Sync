@@ -1303,12 +1303,11 @@ export async function runLiveCheckCommand(
       ...missingLiveFlagCommands,
       `routersync consent grant --target ${rTarget} --level auto-safe`,
       `routersync consent grant --target ${hTarget} --level auto-safe`,
-      'routersync tick --mode auto-safe',
     ];
   } else {
     ownerNextCommands = [
       ...missingLiveFlagCommands,
-      'routersync tick --mode auto-safe',
+      `routersync consent grant --target ${rTarget} --level auto-safe`,
       'routersync freeze --reason "live-pilot-drill"',
       'routersync rollback',
     ];

@@ -3,14 +3,17 @@
  *
  * Read-only CLI handler for `routersync add-plan`.
  *
- * The command validates a hash-locked add-plan and previews it against the
- * live 9Router database. It has no apply, backup, rollback, or write path.
+ * Validates a hash-locked add-plan and previews it against the live 9Router
+ * database (read-only). `--apply` additionally needs a real TTY and a typed
+ * confirmation, then delegates to the guarded apply layer.
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as readline from 'node:readline';
 import {
   canonicalProviderId,
+  resolveControlStateDir,
   getNineRouterAvailableModelIds,
   locateRouterDb,
 } from '@routersync/core';
@@ -26,6 +29,9 @@ import {
   type AddPlanAvailableModels,
   type AddPlanPreview,
 } from '../../sync/add-plan.js';
+import { applyAddPlanToNineRouterDb } from '../../sync/add-plan-apply.js';
+import { defaultBackupsDir } from '../../sync/add-plan-generator.js';
+import { mintCliHumanConfirmedToken } from '../../sync/write.js';
 
 export interface AddPlanCommandOptions {
   filePath: string;
@@ -33,6 +39,11 @@ export interface AddPlanCommandOptions {
   configPath?: string | undefined;
   json?: boolean | undefined;
   fetchFn?: typeof fetch | undefined;
+  apply?: boolean | undefined;
+  dbPath?: string | undefined;
+  stateDir?: string | undefined;
+  backupsDir?: string | undefined;
+  promptFn?: ((text: string) => Promise<string>) | undefined;
 }
 
 function resolveNineRouterDbPath(configPath?: string): string {
@@ -77,7 +88,7 @@ function mergeAvailableModels(
   byProvider.set(providerKey, merged);
 }
 
-async function buildAvailableModelSet(
+export async function buildAvailableModelSet(
   runtimeVersion: string | undefined,
   providerActivations: readonly { provider: string }[],
   fetchFn: typeof fetch
@@ -127,6 +138,9 @@ export async function runAddPlanCommand(
     throw new Error('--file path is required.');
   }
 
+  if (options.apply && (process.stdin.isTTY !== true || process.stdout.isTTY !== true)) {
+    throw new Error('--apply requires an interactive terminal (stdin and stdout must be a TTY).');
+  }
   const resolvedPlanPath = path.resolve(options.filePath.trim());
   if (!fs.existsSync(resolvedPlanPath)) {
     throw new Error('Add-plan JSON file does not exist.');
@@ -134,15 +148,12 @@ export async function runAddPlanCommand(
 
   const rawPlan = fs.readFileSync(resolvedPlanPath, 'utf8');
   const plan = validateAndVerifyAddPlan(rawPlan, options.expectedPlanHash);
-  const dbPath = resolveNineRouterDbPath(options.configPath);
+  const dbPath = options.dbPath ?? resolveNineRouterDbPath(options.configPath);
+  const buildAvailableModels = (runtimeVersion: string | undefined) =>
+    buildAvailableModelSet(runtimeVersion, plan.providerActivations, options.fetchFn ?? globalThis.fetch);
   const preview = await previewAddPlanAgainstLiveDbWithRuntimeCatalog(plan, {
     dbPath,
-    buildAvailableModels: (runtimeVersion) =>
-      buildAvailableModelSet(
-        runtimeVersion,
-        plan.providerActivations,
-        options.fetchFn ?? globalThis.fetch
-      ),
+    buildAvailableModels,
   });
 
   if (options.json) {
@@ -170,7 +181,51 @@ export async function runAddPlanCommand(
 
   if (preview.status !== 'ready') {
     process.exitCode = 1;
+    return preview;
   }
-
+  if (options.apply) await confirmAndApply(options, plan, dbPath, buildAvailableModels);
   return preview;
+}
+
+async function confirmAndApply(
+  options: AddPlanCommandOptions,
+  plan: ReturnType<typeof validateAndVerifyAddPlan>,
+  dbPath: string,
+  buildAvailableModels: (v: string | undefined) => Promise<AddPlanAvailableModels>
+): Promise<void> {
+  const ask =
+    options.promptFn ??
+    ((text: string) =>
+      new Promise<string>((resolve) => {
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        rl.question(text, (answer) => {
+          rl.close();
+          resolve(answer);
+        });
+      }));
+  const answer = await ask('Type "chay" to apply this plan to 9Router (automatic backup): ');
+  if (answer.trim().toLowerCase() !== 'chay') {
+    console.log('Aborted: confirmation word not typed. Nothing was written.');
+    process.exitCode = 1;
+    return;
+  }
+  const stateDir = resolveControlStateDir(options.stateDir);
+  const targets = [...new Set(plan.comboInsertions.map((c) => `router:9router/${c.combo.trim()}`))];
+  const approvalToken = mintCliHumanConfirmedToken({
+    stateDir,
+    targetPaths: [dbPath],
+    planHash: plan.planHash,
+    targets: targets.length > 0 ? targets : ['router:9router/customModels'],
+    verifiedOrigin: true,
+  });
+  const res = await applyAddPlanToNineRouterDb({
+    dbPath,
+    plan,
+    expectedPlanHash: plan.planHash,
+    backupsDir: options.backupsDir ?? defaultBackupsDir(stateDir),
+    stateDir,
+    buildAvailableModels,
+    approvalToken,
+  });
+  console.log(`Applied: ${res.insertedCustomModelKeys.length} custom model(s), ${res.updatedCombos.length} combo(s); backup + read-back verified.`);
 }
