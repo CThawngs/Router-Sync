@@ -202,10 +202,10 @@ function readAllStateText(stateDir: string): string {
   return chunks.join('\n');
 }
 
-function comboModels(dbPath: string): string[] {
+function comboModels(dbPath: string, name = COMBO): string[] {
   const db = new Database(dbPath, { readonly: true });
   try {
-    const row = db.prepare('SELECT models FROM combos WHERE name = ?').get(COMBO) as { models: string };
+    const row = db.prepare('SELECT models FROM combos WHERE name = ?').get(name) as { models: string };
     return JSON.parse(row.models) as string[];
   } finally {
     db.close();
@@ -649,6 +649,108 @@ describe('tick auto-safe block 1b (free-model additions) integration', () => {
     const after = comboModels(sb.dbPath);
     const added = after.filter((step) => step !== seedStep);
     expect(added).toHaveLength(3);
+  });
+
+  it('enforces maxAddsByCombo across Branch 1 and Branch 2 when Combo A exhausts budget in Branch 1 and Combo B still has budget', async () => {
+    const sb = await buildSandbox();
+    const comboB = '9Router-Dev';
+    const seedA = ['openrouter/in/combo:free', 'groq/llama-a'];
+    const seedB = [
+      'openrouter/in/combo:free',
+      'groq/groq-b1-1',
+      'groq/groq-b1-2',
+      'groq/groq-b1-3',
+    ];
+    const db = new Database(sb.dbPath);
+    db.prepare('INSERT INTO combos VALUES (?,?,?,?,?,?)').run(
+      'c2',
+      comboB,
+      null,
+      JSON.stringify(seedB),
+      T0,
+      T0
+    );
+    db.close();
+
+    const targetB = `router:9router/${comboB}`;
+    appendApplyReceipt(
+      sb.stateDir,
+      {
+        target: targetB,
+        planHash: 'b'.repeat(64),
+        appliedAt: new Date().toISOString(),
+        appliedAtLevel: 'propose',
+        authorizedVia: 'interactive-tty',
+        success: true,
+        readBackVerified: true,
+        readBackLevel: 'db-only',
+        rolledBack: false,
+        snapshotOrBackupRef: 'fixture-snapshot',
+        build: 'test-build',
+        operation: 'tick-autosafe-add-fixture',
+        source: 'routersync-test',
+        sourceOrigin: 'verified',
+      },
+      { allowSyntheticFixture: true }
+    );
+    await runConsentGrantCommand({
+      target: targetB,
+      level: 'auto-safe',
+      stateDir: sb.stateDir,
+      isTTY: true,
+      promptFn: async () => 'consent',
+      json: true,
+    });
+
+    const fetchFn: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('openrouter.ai')) {
+        return jsonResponse({
+          data: Array.from({ length: 4 }, (_, i) => ({
+            id: `vendor/or-b2-${i + 1}:free`,
+            name: `OR Branch2 ${i + 1}`,
+            context_length: 262_144 + i,
+            pricing: { prompt: '0', completion: '0' },
+            architecture: { modality: 'text->text', output_modalities: ['text'] },
+          })),
+        });
+      }
+      if (url.includes('models.dev')) {
+        return jsonResponse({
+          groq: {
+            models: Object.fromEntries(
+              Array.from({ length: 3 }, (_, i) => [
+                `groq-b1-${i + 1}`,
+                {
+                  cost: { input: 0, output: 0 },
+                  limit: { context: 262_144 + i },
+                  modalities: { output: ['text'] },
+                },
+              ])
+            ),
+          },
+        });
+      }
+      return jsonResponse({ data: [] });
+    };
+
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      nowMs: Date.now(),
+      minScanIntervalMs: 0,
+      fetchFn,
+      json: true,
+    });
+
+    const addedA = comboModels(sb.dbPath, COMBO).filter((s) => !seedA.includes(s));
+    const addedB = comboModels(sb.dbPath, comboB).filter((s) => !seedB.includes(s));
+    expect(addedA).toHaveLength(3);
+    expect(addedA.every((s) => s.startsWith('groq/'))).toBe(true);
+    expect(addedA.filter((s) => s.startsWith('openrouter/'))).toHaveLength(0);
+    expect(addedB).toHaveLength(3);
+    expect(addedB.every((s) => s.startsWith('openrouter/'))).toBe(true);
   });
 });
 
