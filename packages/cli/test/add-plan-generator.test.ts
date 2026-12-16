@@ -22,6 +22,7 @@ import {
   generateAddPlan,
   generateAvailableInsertions,
   generateComboOnlyInsertions,
+  modelsDevCandidates,
   runAutoSafeAddPass,
   runAvailableInsertPass,
   runComboOnlyInsertPass,
@@ -399,5 +400,27 @@ describe('candidate gates (mutation-hardening) and Branch 1 / OmniRoute wiring',
       applyCombo: async () => ({ ok: false, error: 'readback', rolledBack: true }),
     });
     expect(branch2).toMatchObject({ status: 'failed', rolledBack: true });
+  });
+
+  it('drops a model whose contextLength is missing (undefined is never assumed to be >=128k)', () => {
+    expect(planFor([snap([m('vendor/no-ctx:free', { contextLength: undefined })])])).toBeNull();
+    expect(planFor([snap([m('vendor/has-ctx:free')])])).not.toBeNull();
+  });
+
+  it('honours an exact bare-id blacklist entry (=id) that the ranker alone would not match', () => {
+    const cfg = rankingConfigSchema.parse({ blacklist: ['=vendor/bad-model:free'] });
+    expect(planFor([snap([m('vendor/bad-model:free')])], cfg)).toBeNull();
+    expect(planFor([snap([m('vendor/good-model:free')])], cfg)).not.toBeNull();
+  });
+
+  it('Branch 1 never proposes models.dev entries marked deprecated, nor OpenRouter-sourced entries', () => {
+    const rows = modelsDevCandidates('groq', [
+      { id: 'old-model', provider: 'groq', status: 'deprecated', contextLength: 200_000, outputModalities: ['text'], inputPrice: 0, outputPrice: 0 },
+      { id: 'live-model', provider: 'groq', status: 'active', contextLength: 200_000, outputModalities: ['text'], inputPrice: 0, outputPrice: 0 },
+      { id: 'or-model', provider: 'groq', source: 'openrouter', contextLength: 200_000 },
+      { id: 'other-provider-model', provider: 'openai', contextLength: 200_000 },
+    ]);
+    expect(rows.map((r) => r.id)).toEqual(['live-model']);
+    expect(rows[0]).toMatchObject({ contextLength: 200_000, pricing: { promptCostPerToken: 0, completionCostPerToken: 0 } });
   });
 });

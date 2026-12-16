@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { canonicalProviderId, openBetterSqlite3 } from '@routersync/core';
 import type { WriteAuditContext } from '@routersync/adapter-sdk';
-import { isBlacklisted, isNonChat } from '../rank/filters.js';
+import { isBlacklisted } from '../rank/filters.js';
 import { rankComboModels } from '../rank/ranker.js';
 import type { RankingConfig } from '../rank/types.js';
 import {
@@ -60,6 +60,33 @@ interface Collected {
   combos: ReadonlyMap<string, { models: readonly string[]; modelsAreValid: boolean }>;
   cands: AddPlanProviderActivation[];
   router: '9router' | 'omniroute';
+}
+
+/** Active (non-deprecated) models.dev entries of one canonical provider, as add-plan catalog rows. */
+export function modelsDevCandidates(
+  canon: string,
+  entries: Iterable<{
+    id: string;
+    source?: string | undefined;
+    provider?: string | undefined;
+    status?: string | undefined;
+    contextLength?: number | undefined;
+    outputModalities?: string[] | undefined;
+    inputPrice?: number | null | undefined;
+    outputPrice?: number | null | undefined;
+  }>
+): CatalogModel[] {
+  const out = new Map<string, CatalogModel>();
+  for (const e of entries) {
+    if (e.source === 'openrouter' || !e.provider || canonicalProviderId(e.provider) !== canon || e.status === 'deprecated') continue;
+    out.set(e.id, {
+      id: e.id,
+      contextLength: e.contextLength,
+      outputModalities: e.outputModalities,
+      pricing: { promptCostPerToken: e.inputPrice ?? undefined, completionCostPerToken: e.outputPrice ?? undefined },
+    });
+  }
+  return [...out.values()];
 }
 
 /** Free (>=128k, text-out, chat) candidates. mode 'new' = not Available yet; 'available' = Available, enabled. */
@@ -121,7 +148,6 @@ function pickFreeCandidates(
       !outs.includes('text') ||
       !everyTextOut ||
       /toolcall/i.test(id) ||
-      isNonChat(id, cfg.nonChatPatterns) ||
       isBlacklisted(id, cfg.blacklist) ||
       disabled.has(id) ||
       !wantKnown(id)

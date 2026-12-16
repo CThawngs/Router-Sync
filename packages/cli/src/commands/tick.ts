@@ -81,7 +81,7 @@ import {
 import type { ComboDefinition, HarnessProviderCatalog, Plan, WriteAuditContext } from '@routersync/adapter-sdk';
 import { cliBuildIdentifier } from '../sync/write.js';
 import { OpenRouterCatalogSource } from '@routersync/sources';
-import { defaultBackupsDir, runAutoSafeAddPass, runAvailableInsertPass, runComboOnlyInsertPass } from '../sync/add-plan-generator.js';
+import { defaultBackupsDir, modelsDevCandidates, runAutoSafeAddPass, runAvailableInsertPass, runComboOnlyInsertPass } from '../sync/add-plan-generator.js';
 import {
   detectDirectWriteDrift,
   resolveSyncStateDirReadOnly,
@@ -4284,17 +4284,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             }
             let branch1Failed = false;
             for (const [canon, prefix] of [...stepPrefixes].sort((x, y) => (x[0] < y[0] ? -1 : 1))) {
-              const mdModels = new Map<string, { id: string; contextLength?: number | undefined; outputModalities?: string[] | undefined; pricing: { promptCostPerToken?: number | undefined; completionCostPerToken?: number | undefined } }>();
-              for (const e of Object.values(l2Res.state.models)) {
-                if (e.source === 'openrouter' || !e.provider || canonicalProviderId(e.provider) !== canon) continue;
-                mdModels.set(e.id, {
-                  id: e.id,
-                  contextLength: e.contextLength,
-                  outputModalities: e.outputModalities,
-                  pricing: { promptCostPerToken: e.inputPrice ?? undefined, completionCostPerToken: e.outputPrice ?? undefined },
-                });
-              }
-              if (mdModels.size === 0) continue;
+              const mdModels = modelsDevCandidates(canon, Object.values(l2Res.state.models));
+              if (mdModels.length === 0) continue;
               const res1 = await runAutoSafeAddPass({
                 dbPath: nineDb,
                 stateDir: sDir,
@@ -4302,7 +4293,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 rankingConfig: addRank.config,
                 combos: addCombos,
                 provider: prefix,
-                snapshots: [{ sourceUrl: 'https://models.dev/api.json', retrievedAt: nowIso, models: [...mdModels.values()] }],
+                snapshots: [{ sourceUrl: 'https://models.dev/api.json', retrievedAt: nowIso, models: mdModels }],
                 availableModels: { runtimeVersion: nineVersion, byProvider: new Map([[canon, getNineRouterAvailableModelIds(prefix)]]) },
                 issueToken: issueAddToken,
               });
