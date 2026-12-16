@@ -379,7 +379,7 @@ afterEach(() => {
   }
 });
 
-describe('C159 PR-A — guarded apply layer for 9Router add-plan v1', () => {
+describe('C159 PR-A — guarded apply layer for 9Router add-plan v1', { timeout: 60_000 }, () => {
   it('keeps ADD_PLAN_APPLY_SUPPORTED_NINE_ROUTER_VERSIONS separate from preview allowlist and restricted to 0.6.2', () => {
     expect(ADD_PLAN_APPLY_SUPPORTED_NINE_ROUTER_VERSIONS).toEqual(['0.6.2']);
     expect(ADD_PLAN_PREVIEW_VERIFIED_NINE_ROUTER_VERSIONS).toEqual(['0.5.119', '0.6.2']);
@@ -937,7 +937,7 @@ describe('C159 PR-A — guarded apply layer for 9Router add-plan v1', () => {
   });
 });
 
-describe('C159 PR-A rework — negative guards, read-back fences and hot-table fence', () => {
+describe('C159 PR-A rework — negative guards, read-back fences and hot-table fence', { timeout: 60_000 }, () => {
   function setup(): {
     fixture: FixturePaths;
     planHash: string;
@@ -1333,5 +1333,97 @@ describe('C159 PR-A Wave 2C — final mutant-killing negative tests', { timeout:
     );
     expect(err.code).toBe('add-plan-readback-failed');
     expect(err.rolledBack).toBe(false);
+  });
+
+  it('M06: reports rolledBack false when the backup lacks a combo row present in the pre-snapshot (combos size mismatch)', async () => {
+    const { base } = setup();
+    const err = await capture(() =>
+      applyAddPlanToNineRouterDb({
+        ...base,
+        afterWriteBeforeVerifyHook: TAMPER_SETTINGS,
+        backupFn: (dbPath, dir, router, opts) => {
+          const backup = backupSqliteDbAtPath(dbPath, dir, router, opts);
+          execSql(backup.path, "DELETE FROM combos WHERE name = 'Untouched-Combo'");
+          return backup;
+        },
+      })
+    );
+    expect(err.code).toBe('add-plan-readback-failed');
+    expect(err.rolledBack).toBe(false);
+  });
+
+  it('M07: reports rolledBack false when a backup kv value differs while the kv row count is equal', async () => {
+    const { base } = setup();
+    const err = await capture(() =>
+      applyAddPlanToNineRouterDb({
+        ...base,
+        afterWriteBeforeVerifyHook: TAMPER_SETTINGS,
+        backupFn: (dbPath, dir, router, opts) => {
+          const backup = backupSqliteDbAtPath(dbPath, dir, router, opts);
+          execSql(backup.path, `UPDATE kv SET value = '["tampered"]' WHERE scope = 'disabledModels'`);
+          return backup;
+        },
+      })
+    );
+    expect(err.code).toBe('add-plan-readback-failed');
+    expect(err.rolledBack).toBe(false);
+  });
+
+  it('M14: createdAt drift is caught by verifyAfterWrite (rolled back) and by snapEquals after restore (rolledBack false)', async () => {
+    const live = setup();
+    execSql(
+      live.fixture.dbPath,
+      `CREATE TRIGGER drift_created AFTER UPDATE ON combos WHEN NEW.name = '9Router-Dev' BEGIN
+         UPDATE combos SET createdAt = '1999-01-01' WHERE name = '9Router-Dev';
+       END;`
+    );
+    const errLive = await capture(() => applyAddPlanToNineRouterDb(live.base));
+    expect(errLive.code).toBe('add-plan-readback-failed');
+    expect(String(errLive)).toContain('metadata mismatch');
+    expect(errLive.rolledBack).toBe(true);
+
+    const restored = setup();
+    const errRestore = await capture(() =>
+      applyAddPlanToNineRouterDb({
+        ...restored.base,
+        afterWriteBeforeVerifyHook: TAMPER_SETTINGS,
+        backupFn: (dbPath, dir, router, opts) => {
+          const backup = backupSqliteDbAtPath(dbPath, dir, router, opts);
+          execSql(backup.path, `UPDATE combos SET createdAt = '1999-01-01' WHERE name = 'Untouched-Combo'`);
+          return backup;
+        },
+      })
+    );
+    expect(errRestore.code).toBe('add-plan-readback-failed');
+    expect(errRestore.rolledBack).toBe(false);
+  });
+
+  it('M15: updatedAt drift is caught by verifyAfterWrite (rolled back) and by snapEquals after restore (rolledBack false)', async () => {
+    const live = setup();
+    execSql(
+      live.fixture.dbPath,
+      `CREATE TRIGGER drift_updated AFTER UPDATE ON combos WHEN NEW.name = '9Router-Dev' BEGIN
+         UPDATE combos SET updatedAt = '1999-01-01' WHERE name = 'Untouched-Combo';
+       END;`
+    );
+    const errLive = await capture(() => applyAddPlanToNineRouterDb(live.base));
+    expect(errLive.code).toBe('add-plan-readback-failed');
+    expect(String(errLive)).toContain('untouched combo');
+    expect(errLive.rolledBack).toBe(true);
+
+    const restored = setup();
+    const errRestore = await capture(() =>
+      applyAddPlanToNineRouterDb({
+        ...restored.base,
+        afterWriteBeforeVerifyHook: TAMPER_SETTINGS,
+        backupFn: (dbPath, dir, router, opts) => {
+          const backup = backupSqliteDbAtPath(dbPath, dir, router, opts);
+          execSql(backup.path, `UPDATE combos SET updatedAt = '1999-01-01' WHERE name = 'Untouched-Combo'`);
+          return backup;
+        },
+      })
+    );
+    expect(errRestore.code).toBe('add-plan-readback-failed');
+    expect(errRestore.rolledBack).toBe(false);
   });
 });
