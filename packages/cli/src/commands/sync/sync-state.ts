@@ -13,6 +13,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
+import { atomicWriteFileSync } from '@routersync/core';
 import {
   computeComboContentHash,
   computeRouterCombosDigest,
@@ -215,6 +216,99 @@ export function recordLastAppliedFromRouters(
   };
   writeLastApplied(record);
   return record;
+}
+
+export interface RefreshLastAppliedCombosOptions {
+  router: RouterName;
+  dbPath?: string | undefined;
+  comboNames: readonly string[];
+  syncStateDir?: string | undefined;
+}
+
+/**
+ * Refresh ONLY the specified combos in an existing `<SYNC_STATE_DIR>/last-applied.json`
+ * baseline after a verified `tick --mode auto-safe` write, preserving every other router
+ * and untouched combo verbatim. Does nothing if `last-applied.json` does not exist.
+ */
+export function refreshLastAppliedCombos(options: RefreshLastAppliedCombosOptions): boolean {
+  const uniqueNames = [
+    ...new Set(options.comboNames.map((n) => n.trim()).filter((n) => n.length > 0)),
+  ];
+  if (uniqueNames.length === 0) return false;
+
+  const dir = options.syncStateDir ?? resolveSyncStateDirReadOnly();
+  const filePath = path.join(dir, 'last-applied.json');
+  if (!fs.existsSync(filePath)) return false;
+
+  const existing = readLastAppliedBaselineReadOnly(dir);
+  if (!existing) return false;
+
+  let metaMap: ReturnType<typeof readCombosWithMetadata>;
+  try {
+    metaMap = readCombosWithMetadata(options.router, options.dbPath);
+  } catch {
+    return false;
+  }
+
+  const combos: Record<string, string> = {};
+  const comboContentHashes: Record<string, string> = {};
+  const comboUpdatedAt: Record<string, string | null> = {};
+
+  for (const [key, steps] of Object.entries(existing.comboSteps)) {
+    combos[key] = JSON.stringify(steps);
+    if (existing.comboContentHashes[key]) {
+      comboContentHashes[key] = existing.comboContentHashes[key]!;
+    }
+    if (Object.prototype.hasOwnProperty.call(existing.comboUpdatedAt, key)) {
+      comboUpdatedAt[key] = existing.comboUpdatedAt[key] ?? null;
+    }
+  }
+
+  let updated = false;
+  for (const comboName of uniqueNames) {
+    const detail = metaMap.get(comboName);
+    if (!detail) continue;
+    const key = `${options.router}/${comboName}`;
+    combos[key] = JSON.stringify(detail.models);
+    comboContentHashes[key] = computeComboContentHash({
+      router: options.router,
+      name: comboName,
+      models: detail.rawPayload,
+      updatedAt: detail.updatedAt,
+    });
+    comboUpdatedAt[key] = detail.updatedAt;
+    updated = true;
+  }
+
+  if (!updated) return false;
+
+  const digestInputs: ComboContentInput[] = [];
+  for (const [rawKey, rawSteps] of Object.entries(combos)) {
+    const slashIdx = rawKey.indexOf('/');
+    const routerCandidate =
+      slashIdx > 0 ? rawKey.slice(0, slashIdx).trim().toLowerCase() : existing.router.toLowerCase();
+    const comboName = slashIdx > 0 ? rawKey.slice(slashIdx + 1).trim() : rawKey.trim();
+    if ((routerCandidate === '9router' || routerCandidate === 'omniroute') && comboName) {
+      digestInputs.push({
+        router: routerCandidate as ComboRouterKind,
+        name: comboName,
+        models: extractOrderedComboSteps(rawSteps),
+      });
+    }
+  }
+
+  const enriched: LastAppliedRecord = {
+    version: 2,
+    router: existing.router,
+    appliedAt: new Date().toISOString(),
+    routersDigest: computeRouterCombosDigest(digestInputs),
+    combos,
+    comboContentHashes,
+    comboUpdatedAt,
+  };
+
+  atomicWriteFileSync(filePath, `${JSON.stringify(enriched, null, 2)}\n`);
+  return true;
 }
 
 export function readPendingPlan(): PendingPlan | null {

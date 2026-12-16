@@ -97,6 +97,7 @@ import {
   resolveEffectiveHarnessHomeDir,
 } from '../apps/write-adapter.js';
 import { buildViews } from './sync/sync-plan.js';
+import { refreshLastAppliedCombos } from './sync/sync-state.js';
 import { canonicalPrefix, fetchModelList, withProviderTargetRouter, type ProviderTarget } from '../sync/providers.js';
 import { loadRouterDisabledModels, resolveModelTier } from '../sync/model-tier.js';
 
@@ -1227,8 +1228,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           : locateRouterDb(rCfg.adapter);
       }
     }
+    const tickSyncStateDir = options.env ? resolveSyncStateDirReadOnly(options.env) : undefined;
     const directWriteDrift = detectDirectWriteDrift({
-      syncStateDir: options.env ? resolveSyncStateDirReadOnly(options.env) : undefined,
+      syncStateDir: tickSyncStateDir,
       controlStateDir: sDir,
       dbPaths: tickDbPaths,
     });
@@ -1256,6 +1258,13 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     // entry.ids (own raw key absenceCounts === 0) while a namespace-mismatched stale key exists
     // in absenceCounts / firstAbsentAt / pendingEpisodes, without touching real grace-absent ids.
     for (const [provKey, entry] of Object.entries(catalogState.providers)) {
+      if (
+        entry.lastLabel === 'SKIPPED' &&
+        entry.skipReason !== 'MIN_INTERVAL_SKIPPED' &&
+        entry.skipReason !== '304_NOT_MODIFIED'
+      ) {
+        continue;
+      }
       const liveBareIds = new Set<string>();
       for (const rawId of entry.ids ?? []) {
         if ((entry.absenceCounts?.[rawId] ?? 0) === 0) {
@@ -2761,6 +2770,13 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             sourceFirstChangedAt: recordedFirstAbsentAt,
             replacementModelId: null,
           };
+        } else if (ocL2 && ocL2.status !== 'deprecated' && provEntry?.firstAbsentAt) {
+          const targetNorm = stripModelsNamespace(modelId);
+          for (const key of Object.keys(provEntry.firstAbsentAt)) {
+            if (key === modelId || stripModelsNamespace(key) === targetNorm) {
+              delete provEntry.firstAbsentAt[key];
+            }
+          }
         }
       }
 
@@ -3897,7 +3913,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 if (!skippedWarningKeys.has(modelKey)) {
                   skippedWarningKeys.add(modelKey);
                   newInboxCandidates.push({
-                    id: `auto-safe-skipped-removal-evidence-invalid-${modelKey}-${planHash}`,
+                    id: `auto-safe-skipped-removal-evidence-invalid-${modelKey}`,
                     title: `[AUTO-SAFE-SKIPPED] REMOVAL_EVIDENCE_INVALID ${modelKey}`,
                     type: 'warning',
                     timestamp: nowIso,
@@ -4221,6 +4237,14 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 (autoSafeAddedCountByCombo.get(comboAddKey) ?? 0) + newlyAddedCount
               );
             }
+            if (routerCfg.adapter === '9router' || routerCfg.adapter === 'omniroute') {
+              refreshLastAppliedCombos({
+                router: routerCfg.adapter,
+                dbPath,
+                comboNames: [group.comboName],
+                syncStateDir: tickSyncStateDir,
+              });
+            }
             newInboxCandidates.push({
               id: `auto-safe-applied-${group.comboName}-${planHash}`,
               title: `[AUTO-SAFE-APPLIED] Updated ${matchedScope} (planHash=${planHash})`,
@@ -4419,6 +4443,12 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               });
               if (res1.status === 'applied') {
                 recordAppliedAdds('9router', res1.addedByCombo);
+                refreshLastAppliedCombos({
+                  router: '9router',
+                  dbPath: nineDb,
+                  comboNames: addCombos,
+                  syncStateDir: tickSyncStateDir,
+                });
                 pushAddedInbox('auto-safe-added', res1.planHash, res1.insertedModels?.length ?? 0, `router:9router (${prefix})`);
               } else if (res1.status === 'failed') {
                 recordAutoSafeRollbackAndTripFreeze('router:9router/add-plan', 'router-add-plan', res1.error, res1.rolledBack === true);
@@ -4446,6 +4476,12 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 });
                 if (insRes.status === 'applied') {
                   recordAppliedAdds('9router', insRes.addedByCombo);
+                  refreshLastAppliedCombos({
+                    router: '9router',
+                    dbPath: nineDb,
+                    comboNames: addCombos,
+                    syncStateDir: tickSyncStateDir,
+                  });
                   pushAddedInbox('auto-safe-inserted', insRes.planHash, insRes.insertedModels?.length ?? 0, 'router:9router (openrouter)');
                 } else if (insRes.status === 'failed') {
                   recordAutoSafeRollbackAndTripFreeze('router:9router/add-available', 'router-add-available', insRes.error, insRes.rolledBack === true);
@@ -4497,6 +4533,12 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                     }
                   }
                 }
+                refreshLastAppliedCombos({
+                  router: 'omniroute',
+                  dbPath: omniDb,
+                  comboNames: [...omniCombos.keys()],
+                  syncStateDir: tickSyncStateDir,
+                });
                 pushAddedInbox('auto-safe-omni-inserted', omniRes.planHash, omniRes.insertedModels?.length ?? 0, 'router:omniroute');
               } else if (omniRes.status === 'failed') {
                 recordAutoSafeRollbackAndTripFreeze('router:omniroute/add-available', 'router-omni-add', omniRes.error, omniRes.rolledBack === true);
