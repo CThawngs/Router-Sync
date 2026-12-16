@@ -771,4 +771,121 @@ describe('NineRouterAdapter.rollback read-back verification', () => {
     expect(okLedgerSession).toBe(true);
     expect((await adapterB.readCombos()).find((c) => c.id === 'plain-adopted-combo')?.models).toEqual(['m0']);
   });
+
+  it('direct rollback returns false when settings table write aborts during strategy restore even if combos already match', async () => {
+    seedCombo({
+      id: 'routersync-settings-rb',
+      name: 'Settings Rollback Target',
+      kind: 'free',
+      models: ['m0'],
+    });
+    execSql(
+      `UPDATE settings SET data = '{"comboStrategies":{"Settings Rollback Target":{"fallbackStrategy":"priority"}}}' WHERE id = 1;`
+    );
+
+    const adapter = new NineRouterAdapter({ dbPath: tmpDbPath, isolated: true, stateDir });
+    const snapshot = await adapter.createSnapshot();
+    expect(
+      snapshot.combos.find((c) => c.id === 'routersync-settings-rb')?.strategy
+    ).toBe('priority');
+
+    const plan: Plan = {
+      id: 'plan_rb_strategy_only',
+      target: '9router',
+      timestamp: new Date().toISOString(),
+      additions: [],
+      modifications: [
+        {
+          id: 'routersync-settings-rb',
+          name: 'Settings Rollback Target',
+          strategy: 'round-robin',
+          models: ['m0'],
+          managed: true,
+        },
+      ],
+      deletions: [],
+      reasons: {},
+    };
+
+    const applyRes = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: '9router', plan, stateDir })
+    );
+    expect(applyRes.success).toBe(true);
+
+    execSql(`
+      CREATE TRIGGER abort_settings_rollback_insert BEFORE INSERT ON settings
+      BEGIN
+        SELECT RAISE(ABORT, 'settings_write_aborted');
+      END;
+      CREATE TRIGGER abort_settings_rollback_update BEFORE UPDATE ON settings
+      BEGIN
+        SELECT RAISE(ABORT, 'settings_write_aborted');
+      END;
+    `);
+
+    const rollbackOk = await adapter.rollback(
+      snapshot,
+      sandboxRouterRollbackAudit({ dbPath: tmpDbPath, routerName: '9router', snapshot, stateDir })
+    );
+    expect(rollbackOk).toBe(false);
+  });
+
+  it('restores a non-prefixed combo via in-memory sessionWrittenIds when managed-ids.json is absent on disk', async () => {
+    seedCombo({
+      id: 'adopted-session-only',
+      name: 'Adopted Session Only',
+      kind: null,
+      models: ['m0'],
+    });
+
+    const adapter = new NineRouterAdapter({ dbPath: tmpDbPath, isolated: true, stateDir });
+    const snapBefore = await adapter.createSnapshot();
+    expect(snapBefore.combos.find((c) => c.id === 'adopted-session-only')?.managed).toBe(false);
+    expect(snapBefore.metadata?.['touchedComboIds']).toBeUndefined();
+
+    const plan: Plan = {
+      id: 'plan_rb_session_only',
+      target: '9router',
+      timestamp: new Date().toISOString(),
+      additions: [],
+      modifications: [
+        {
+          id: 'adopted-session-only',
+          name: 'Adopted Session Only',
+          strategy: 'fallback',
+          models: ['m0', 'm3'],
+          managed: true,
+        },
+      ],
+      deletions: [],
+      reasons: {},
+    };
+
+    const applyRes = await adapter.applyPlan(
+      plan,
+      sandboxRouterPlanAudit({ dbPath: tmpDbPath, routerName: '9router', plan, stateDir })
+    );
+    expect(applyRes.success).toBe(true);
+
+    const ledgerFile = path.join(stateDir, 'managed-ids.json');
+    if (fs.existsSync(ledgerFile)) {
+      fs.unlinkSync(ledgerFile);
+    }
+    expect(getManagedIds(stateDir)).toEqual([]);
+
+    const rollbackOk = await adapter.rollback(
+      snapBefore,
+      sandboxRouterRollbackAudit({
+        dbPath: tmpDbPath,
+        routerName: '9router',
+        snapshot: snapBefore,
+        stateDir,
+      })
+    );
+    expect(rollbackOk).toBe(true);
+    expect(
+      (await adapter.readCombos()).find((c) => c.id === 'adopted-session-only')?.models
+    ).toEqual(['m0']);
+  });
 });
