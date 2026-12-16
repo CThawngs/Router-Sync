@@ -23,6 +23,7 @@ export const RouterConfigSchema = z.object({
    * Setting only db.path keeps probing enabled.
    */
   isolated: z.boolean().default(false),
+  allowAutoSafeAdditions: z.boolean().default(false),
   /**
    * Owner brief 2026-10-15 §4a: serving-path wait ceiling in ms. Default in
    * the adapter is 60000 (>= 60 s) — Gate L / AT-111 measured 9Router

@@ -11,7 +11,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { appendApplyReceipt, readFreezeState } from '@routersync/core';
+import { appendApplyReceipt, readApplyHistory, readFreezeState } from '@routersync/core';
 import { runConsentGrantCommand } from '../src/commands/consent.js';
 import { runTickCommand } from '../src/commands/tick.js';
 
@@ -229,7 +229,7 @@ const SABOTAGE_OMNI_STEP = `
 `;
 
 /** OmniRoute-only sandbox: fake DB with the real adapter schema, consent granted for router:omniroute/<combo>. */
-async function buildOmniSandbox(): Promise<Sandbox> {
+async function buildOmniSandbox(opts?: { allowAutoSafeAdditions?: boolean }): Promise<Sandbox> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-tick-autosafe-omni-'));
   DIRS.push(root);
   const stateDir = path.join(root, 'state');
@@ -272,6 +272,9 @@ async function buildOmniSandbox(): Promise<Sandbox> {
       '    adapter: omniroute',
       '    write: db',
       '    isolated: false',
+      ...(opts?.allowAutoSafeAdditions !== undefined
+        ? [`    allowAutoSafeAdditions: ${opts.allowAutoSafeAdditions}`]
+        : []),
       '    baseUrl: http://127.0.0.1:9',
       '    db:',
       `      path: ${JSON.stringify(dbPath)}`,
@@ -410,7 +413,7 @@ describe('tick auto-safe block 1b (free-model additions) integration', () => {
 
 describe('tick auto-safe block 1b OmniRoute path', () => {
   it('OmniRoute failure that is rolled back records "Rolled back" (rolledBack === true) and trips the freeze', async () => {
-    const sb = await buildOmniSandbox();
+    const sb = await buildOmniSandbox({ allowAutoSafeAdditions: true });
     const before = omniComboModels(sb.dbPath);
     const db = new Database(sb.dbPath);
     db.exec(SABOTAGE_OMNI_STEP);
@@ -424,9 +427,22 @@ describe('tick auto-safe block 1b OmniRoute path', () => {
   });
 
   it('OmniRoute success inserts the ranked free model without any rollback record', async () => {
-    const sb = await buildOmniSandbox();
+    const sb = await buildOmniSandbox({ allowAutoSafeAdditions: true });
     await runAutoSafeTick(sb);
     expect(omniComboModels(sb.dbPath)).toContain(`openrouter/${OR_NEW_MODEL}`);
     expect(readAllStateText(sb.stateDir)).not.toContain('[AUTO-ROLLBACK]');
+  });
+
+  it('OmniRoute keeps combos untouched with zero write receipts when allowAutoSafeAdditions is omitted or false', async () => {
+    for (const flag of [undefined, false] as const) {
+      const sb = await buildOmniSandbox(flag === undefined ? undefined : { allowAutoSafeAdditions: flag });
+      const before = omniComboModels(sb.dbPath);
+      await runAutoSafeTick(sb);
+      expect(omniComboModels(sb.dbPath)).toEqual(before);
+      const writeReceipts = readApplyHistory(sb.stateDir).receipts.filter(
+        (r) => r.operation !== 'tick-autosafe-add-fixture'
+      );
+      expect(writeReceipts).toHaveLength(0);
+    }
   });
 });

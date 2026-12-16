@@ -4332,7 +4332,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         }
 
         // OmniRoute: same $0/$0, >=128k, text-output, chat-only, <=3/combo gates; only combos already routing via OpenRouter.
-        if (!autoSafeCircuitTripped && omniCfg && omniAddCombos.length > 0 && !addRank.isDefault && orRows) {
+        if (!autoSafeCircuitTripped && omniCfg && omniCfg.allowAutoSafeAdditions === true && omniAddCombos.length > 0 && !addRank.isDefault && orRows) {
           try {
             const omniDb = resolveAddDb(omniCfg);
             assertControlledWriteSandbox(omniDb, 'router-db');
