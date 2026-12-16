@@ -70,9 +70,9 @@ describe('C45 WP5 + WP6 MCP — list_strategies, profile_interview & adaptive pr
     };
   }
 
-  it('keeps READ_ONLY_TOOL_NAMES=26 and ALL_MCP_TOOL_NAMES=29 while upgrading list_strategies with 9router, omniroute, and litellm capabilities', async () => {
-    expect(READ_ONLY_TOOL_NAMES).toHaveLength(26);
-    expect(ALL_MCP_TOOL_NAMES).toHaveLength(29);
+  it('keeps READ_ONLY_TOOL_NAMES=28 and ALL_MCP_TOOL_NAMES=31 while upgrading list_strategies with 9router, omniroute, and litellm capabilities', async () => {
+    expect(READ_ONLY_TOOL_NAMES).toHaveLength(28);
+    expect(ALL_MCP_TOOL_NAMES).toHaveLength(31);
 
     const conn = await connectClient();
     try {

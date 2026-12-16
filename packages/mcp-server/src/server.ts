@@ -59,6 +59,7 @@ import {
   readConfiguredMaxWeeklySessionsReadOnly,
   registerCostReportTool,
 } from './cost-report.js';
+import { registerIntentAndDigestTools, type BuildDigestFn } from './intent-and-digest.js';
 import { registerTickIfDueTool, type SpawnTickFn } from './tick-if-due.js';
 import {
   buildListStrategiesPayload,
@@ -112,6 +113,8 @@ export const READ_ONLY_TOOL_NAMES = [
   'get_schema',
   'profile_interview',
   'cost_report',
+  'optimize_combo_for_intent',
+  'daily_digest_report',
 ] as const;
 
 export const LEDGER_APPEND_TOOL_NAMES = ['submit_research', 'tick_if_due'] as const;
@@ -135,6 +138,7 @@ export interface ServerOptions {
   mockCatalog?: ModelInfo[] | undefined;
   nowMs?: (() => number) | number | undefined;
   spawnTickFn?: SpawnTickFn | undefined;
+  buildDigestFn?: BuildDigestFn | undefined;
 }
 
 interface ToolResponse {
@@ -1795,6 +1799,14 @@ export function createRouterSyncMcpServer(options: ServerOptions = {}): McpServe
   registerCostReportTool(server, {
     configPath: options.configPath,
     resolveNowMs,
+  });
+
+  // 27. optimize_combo_for_intent & daily_digest_report (WS-3 Read-Only Agent Intent & Digest Tools)
+  registerIntentAndDigestTools(server, {
+    getAllCombos,
+    getAllCatalog,
+    resolveNowMs,
+    buildDigestFn: options.buildDigestFn,
   });
 
   // 28. tick_if_due (Tier 3 Freshness-Gated Detached Tick Trigger — C45-WP7)

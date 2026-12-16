@@ -65,12 +65,12 @@ describe('C45-WP7+WP8: MCP tick_if_due, cost_report & Weekly Research Cap', () =
     };
   }
 
-  it('registers 26 read-only + 2 ledger-append + 1 controlled-write = 29 total tools', () => {
-    expect(READ_ONLY_TOOL_NAMES).toHaveLength(26);
+  it('registers 28 read-only + 2 ledger-append + 1 controlled-write = 31 total tools', () => {
+    expect(READ_ONLY_TOOL_NAMES).toHaveLength(28);
     expect(READ_ONLY_TOOL_NAMES).toContain('cost_report');
     expect(LEDGER_APPEND_TOOL_NAMES).toEqual(['submit_research', 'tick_if_due']);
     expect(CONTROLLED_WRITE_TOOL_NAMES).toEqual(['apply_plan']);
-    expect(ALL_MCP_TOOL_NAMES).toHaveLength(29);
+    expect(ALL_MCP_TOOL_NAMES).toHaveLength(31);
   });
 
   it('cost_report creates ZERO files or directories when stateDir does not exist (kills M7)', async () => {

@@ -103,3 +103,5 @@ export { normalizeCanonicalTargetPaths } from './consent/approval-token-store.js
 export * from './schedule/index.js';
 // C45-WP8: Atomic Token/Network Cost Ledger & Outbound Domain Allowlist Guard (S7)
 export * from './cost/index.js';
+export * from './profile/intent-optimizer.js';
+export * from './consent/daily-digest.js';

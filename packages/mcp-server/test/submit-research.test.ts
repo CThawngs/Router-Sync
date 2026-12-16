@@ -104,11 +104,11 @@ describe('C45-WP3 Part 2: MCP submit_research, research_queue & research_evidenc
     };
   }
 
-  it('exports separated READ_ONLY_TOOL_NAMES (26), LEDGER_APPEND_TOOL_NAMES (2), CONTROLLED_WRITE_TOOL_NAMES (1), and ALL_MCP_TOOL_NAMES (29)', () => {
-    expect(READ_ONLY_TOOL_NAMES).toHaveLength(26);
+  it('exports separated READ_ONLY_TOOL_NAMES (28), LEDGER_APPEND_TOOL_NAMES (2), CONTROLLED_WRITE_TOOL_NAMES (1), and ALL_MCP_TOOL_NAMES (31)', () => {
+    expect(READ_ONLY_TOOL_NAMES).toHaveLength(28);
     expect(LEDGER_APPEND_TOOL_NAMES).toEqual(['submit_research', 'tick_if_due']);
     expect(CONTROLLED_WRITE_TOOL_NAMES).toEqual(['apply_plan']);
-    expect(ALL_MCP_TOOL_NAMES).toHaveLength(29);
+    expect(ALL_MCP_TOOL_NAMES).toHaveLength(31);
   });
 
   it('accepts official URL, writes ONLY research-evidence.json, and touches zero router/harness/inbox/verify files', async () => {
