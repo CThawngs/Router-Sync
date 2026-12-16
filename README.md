@@ -56,7 +56,7 @@ make every change reviewable before it happens.
 
 **Benefits.**
 
-- One declarative file (`config.yaml`) describes the routers and the combos (a legacy `routersync.yaml` in the working directory is also accepted by the loader). Each router entry in `config.yaml` must use a distinct adapter (e.g. one `9router` and one `omniroute`); multiple routers sharing the same adapter are rejected with a clear error.
+- One declarative file (`config.yaml`) describes the routers and the combos (a legacy `routersync.yaml` in the working directory is also accepted by the loader). Each router entry in `config.yaml` must use a distinct adapter (e.g. one `9router` and one `omniroute`); multiple routers sharing the same adapter are rejected with a clear error. Optional `routers[].allowAutoSafeAdditions` defaults to `false`; set `allowAutoSafeAdditions: true` on the `omniroute` router entry in `config.yaml` when you want `tick --mode auto-safe` to automatically insert qualifying free models into OmniRoute combos.
 - A plan shows exactly which steps are added, moved or dropped before anything
   is written.
 - Every write is preceded by a snapshot and followed by a read-back.
@@ -362,7 +362,7 @@ và mọi thay đổi đều xem lại được trước khi xảy ra.
 
 **Lợi ích.**
 
-- Một tệp khai báo (`config.yaml`) mô tả router và combo (bộ nạp cấu hình vẫn nhận `routersync.yaml` ở thư mục làm việc nếu có). Mỗi router trong `config.yaml` phải dùng một adapter khác nhau (ví dụ một `9router` và một `omniroute`); cấu hình có nhiều router cùng adapter sẽ bị từ chối kèm lỗi rõ ràng.
+- Một tệp khai báo (`config.yaml`) mô tả router và combo (bộ nạp cấu hình vẫn nhận `routersync.yaml` ở thư mục làm việc nếu có). Mỗi router trong `config.yaml` phải dùng một adapter khác nhau (ví dụ một `9router` và một `omniroute`); cấu hình có nhiều router cùng adapter sẽ bị từ chối kèm lỗi rõ ràng. Cờ tùy chọn `routers[].allowAutoSafeAdditions` mặc định là `false`; đặt `allowAutoSafeAdditions: true` trên mục router `omniroute` trong `config.yaml` khi muốn cho phép `tick --mode auto-safe` tự động chèn các model miễn phí đủ chuẩn vào combo của OmniRoute.
 - Kế hoạch cho biết chính xác bước nào được thêm, đổi vị trí hoặc bỏ.
 - Mỗi lần ghi đều có bản sao lưu trước và đọc lại sau.
 - Khám phá model không tốn token suy luận: chỉ lấy danh sách model.

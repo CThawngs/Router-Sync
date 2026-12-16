@@ -147,6 +147,8 @@ function pickFreeCandidates(
       ctxs.some((c) => c === undefined || c < ADD_PLAN_MIN_CONTEXT_TOKENS) ||
       !outs.includes('text') ||
       !everyTextOut ||
+      id.startsWith('~') ||
+      id.includes('/~') ||
       /toolcall/i.test(id) ||
       isBlacklisted(id, cfg.blacklist) ||
       disabled.has(id) ||
