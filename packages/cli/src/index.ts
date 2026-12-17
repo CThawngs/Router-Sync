@@ -289,6 +289,40 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
       await runConsentRevokeCommand(opts);
     });
 
+  // auto command group (C171 §2 — lazy loaded; reuses consent/schedule handlers and their prompts)
+  const autoCmd = program
+    .command('auto')
+    .description('One-step auto-safe automation: status | enable | stop');
+
+  autoCmd
+    .command('status')
+    .description('Single-screen read-only summary of consent, schedule, ticks, inbox and receipts')
+    .option('--state-dir <dir>', 'Custom control-plane state directory')
+    .action(async (opts: { stateDir?: string }) => {
+      const { runAutoStatusCommand } = await import('./commands/auto.js');
+      process.exitCode = await runAutoStatusCommand(opts);
+    });
+
+  autoCmd
+    .command('enable')
+    .description('Grant auto-safe consent then install the 15-minute schedule (both confirmations stay interactive)')
+    .option('--target <target>', 'Target scope (router:<routerId>/<combo>)', 'router:9router/9Router-Agent')
+    .option('--days <days>', 'Consent TTL in days (1..90)', '7')
+    .option('--state-dir <dir>', 'Custom control-plane state directory')
+    .action(async (opts: { target?: string; days?: string; stateDir?: string }) => {
+      const { runAutoEnableCommand } = await import('./commands/auto.js');
+      process.exitCode = await runAutoEnableCommand(opts);
+    });
+
+  autoCmd
+    .command('stop')
+    .description('Revoke all standing consents and uninstall the schedule')
+    .option('--state-dir <dir>', 'Custom control-plane state directory')
+    .action(async (opts: { stateDir?: string }) => {
+      const { runAutoStopCommand } = await import('./commands/auto.js');
+      process.exitCode = await runAutoStopCommand(opts);
+    });
+
   // freeze & unfreeze commands (C45-WP4 §3.3.2 — lazy loaded)
   program
     .command('freeze')

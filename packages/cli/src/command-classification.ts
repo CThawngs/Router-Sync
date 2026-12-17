@@ -16,6 +16,12 @@ export const COMMAND_CLASSES: Record<string, CommandClass> = {
   apply: 'interactive',
   rollback: 'interactive',
   status: 'short',
+  // C171: `auto enable` / `auto stop` drive the interactive consent and schedule prompts,
+  // so the watchdog must never cut them; `auto status` is a quick local read.
+  auto: 'interactive',
+  'auto status': 'short',
+  'auto enable': 'interactive',
+  'auto stop': 'interactive',
   consent: 'interactive',
   'consent grant': 'interactive',
   'consent status': 'short',
