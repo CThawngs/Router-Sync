@@ -281,6 +281,7 @@ use samples live in [`examples/schedule/`](examples/schedule/):
 
 | Document | Content |
 |---|---|
+| [`docs/PROJECT_PURPOSE.md`](docs/PROJECT_PURPOSE.md) | Project purpose, zero-LLM loop, free-model definition, and quota policy |
 | [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | Complete bilingual guide for humans and all 10 AI coding agents |
 | [`SKILL.md`](SKILL.md) | Universal AI Agent skill (`All AI Agent first`) and MCP quick reference |
 | [`docs/SETUP.md`](docs/SETUP.md) | Prerequisites, New-User Read-Only Quickstart, and hook setup |
@@ -585,6 +586,7 @@ Các mẫu dùng ngay nằm ở [`examples/schedule/`](examples/schedule/):
 
 | Tài liệu | Nội dung |
 |---|---|
+| [`docs/PROJECT_PURPOSE.md`](docs/PROJECT_PURPOSE.md) | Mục đích dự án, vòng lặp 0-LLM, định nghĩa miễn phí và chính sách hạn mức |
 | [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | Cẩm nang toàn diện song ngữ cho con người và cả 10 AI Coding Agent |
 | [`SKILL.md`](SKILL.md) | Bộ kỹ năng chuẩn chung (`SKILL.md`) cho mọi AI Agent và bảng tra cứu MCP |
 | [`docs/SETUP.md`](docs/SETUP.md) | Điều kiện tiên quyết, Quickstart chỉ đọc cho người mới và cài đặt hook |
