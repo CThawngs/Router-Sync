@@ -3795,6 +3795,34 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       };
     };
 
+    // C173: transparency. When active auto-safe consent exists but a gate silently skips additions,
+    // emit ONE deduplicated inbox warning per reason (id has no planHash, so ticks never multiply it).
+    const AUTO_SAFE_NOT_RUN_BODIES: Record<'SANDBOX_OUTSIDE_TMPDIR' | 'MISSING_RANKING_POLICY' | 'DETECTION_HISTORY_CAP_EXCEEDED', string> = {
+      SANDBOX_OUTSIDE_TMPDIR:
+        'Auto-safe additions were skipped: the router database is outside the sandbox and live router writes are not enabled. Gate defaults are unchanged.',
+      MISSING_RANKING_POLICY:
+        'Auto-safe additions were skipped: no ranking policy file (ranking.yaml) is configured. Gate defaults are unchanged; nothing was created.',
+      DETECTION_HISTORY_CAP_EXCEEDED:
+        'The whole auto-safe block was skipped: the detection history exceeds its cap. Gate defaults are unchanged.',
+    };
+    const pushAutoSafeNotRun = (reasonCode: keyof typeof AUTO_SAFE_NOT_RUN_BODIES): void => {
+      newInboxCandidates.push({
+        id: `auto-safe-not-run-${reasonCode}`,
+        title: `[AUTO-SAFE-NOT-RUN] ${reasonCode}`,
+        type: 'warning',
+        timestamp: nowIso,
+        body: AUTO_SAFE_NOT_RUN_BODIES[reasonCode],
+        label: 'AUTO-SAFE-NOT-RUN',
+        proposed_by: { kind: 'system', source: 'tick' },
+      });
+    };
+    const isSandboxGateError = (err: unknown): boolean =>
+      typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'SANDBOX_OUTSIDE_TMPDIR';
+    if (effectiveMode === 'auto-safe' && detectionHistoryCapExceeded) {
+      const capConsent = readStandingConsent(sDir, nowMs);
+      if (capConsent.valid && capConsent.activeTargets.length > 0) pushAutoSafeNotRun('DETECTION_HISTORY_CAP_EXCEEDED');
+    }
+
     // C45-WP4 §3.1: Controlled auto-safe execution phase (strictly gated per target)
     if (effectiveMode === 'auto-safe' && !detectionHistoryCapExceeded) {
       const consent = readStandingConsent(sDir, nowMs);
@@ -4295,6 +4323,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         };
         let orRows: Awaited<ReturnType<OpenRouterCatalogSource['fetchCatalog']>> | undefined;
         const wantsAdds = (nineCfg && addCombos.length > 0) || (omniCfg && omniAddCombos.length > 0);
+        const wantsRankedAdds =
+          (nineCfg && addCombos.length > 0) || (omniCfg && omniCfg.allowAutoSafeAdditions === true && omniAddCombos.length > 0);
+        if (!autoSafeCircuitTripped && wantsRankedAdds && addRank.isDefault) pushAutoSafeNotRun('MISSING_RANKING_POLICY');
         if (!autoSafeCircuitTripped && wantsAdds && !addRank.isDefault) {
           try {
             orRows = await new OpenRouterCatalogSource({ fetchFn: strictAccounting.fetchFn }).fetchCatalog();
@@ -4492,8 +4523,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 }
               }
             }
-          } catch {
+          } catch (err) {
             // Fail closed: a catalog/DB read problem skips additions; removals above are unaffected.
+            if (isSandboxGateError(err)) pushAutoSafeNotRun('SANDBOX_OUTSIDE_TMPDIR');
           }
         }
 
@@ -4550,8 +4582,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 recordAutoSafeRollbackAndTripFreeze('router:omniroute/add-available', 'router-omni-add', omniRes.error, omniRes.rolledBack === true);
               }
             }
-          } catch {
+          } catch (err) {
             // Fail closed.
+            if (isSandboxGateError(err)) pushAutoSafeNotRun('SANDBOX_OUTSIDE_TMPDIR');
           }
         }
 
