@@ -24,6 +24,7 @@ import {
 } from '@routersync/core';
 import { runConsentGrantCommand } from '../src/commands/consent.js';
 import { recordLastAppliedFromRouters } from '../src/commands/sync/sync-state.js';
+import { readLastAppliedBaselineReadOnly } from '../src/sync/combo-content-hash.js';
 import { runTickCommand } from '../src/commands/tick.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -1056,5 +1057,305 @@ describe('C164 §4: auto-safe baseline refresh, cross-tick skip dedup, SKIPPED s
     );
     expect(catalogAfterTick3.providers?.oc?.firstAbsentAt?.['reborn-free']).toBe(t3Iso);
     expect(readComboModels(sb.dbPath, comboName)).toContain('oc/reborn-free');
+  });
+});
+
+describe('C166 §2: Branch 1 (P5), Block 1 (P4), and narrow refreshLastAppliedCombos scope (§2c)', () => {
+  it('§2a (P5): refreshes last-applied.json after verified Branch 1 (runAutoSafeAddPass) addition so next tick emits 0 DIRECT_WRITE_DETECTED', async () => {
+    const comboName = 'Branch1-Baseline-Combo';
+    const sb = await buildSandbox({
+      combos: [
+        {
+          id: '6666aaaa-6666-4666-8666-666666666661',
+          name: comboName,
+          models: ['groq/llama-seed', 'openrouter/keep-1:free'],
+        },
+      ],
+      adoptedNames: [comboName],
+      consentedCombos: [comboName],
+      providers: [
+        { id: 'pc-or', provider: 'openrouter' },
+        { id: 'pc-groq', provider: 'groq' },
+      ],
+    });
+
+    const initialBaseline = recordLastAppliedFromRouters(['9router'], { '9router': sb.dbPath });
+    const initialHash = initialBaseline.comboContentHashes?.[`9router/${comboName}`];
+    expect(initialHash).toBeTruthy();
+
+    // OpenRouter returns only the already-present keep-1:free so Branch 2 adds 0 models;
+    // ONLY Branch 1 (runAutoSafeAddPass via models.dev groq) modifies the combo.
+    const fetchFn: typeof globalThis.fetch = async (input) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes('openrouter.ai')) {
+        return jsonResponse({
+          data: [
+            {
+              id: 'keep-1:free',
+              name: 'Keep 1',
+              context_length: 131_072,
+              pricing: { prompt: '0', completion: '0' },
+              architecture: { modality: 'text->text', output_modalities: ['text'] },
+            },
+          ],
+        });
+      }
+      if (url.includes('models.dev')) {
+        return jsonResponse({
+          groq: {
+            models: {
+              'groq-branch1-new': {
+                cost: { input: 0, output: 0 },
+                limit: { context: 262_144 },
+                modalities: { output: ['text'] },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({ data: [] });
+    };
+
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS,
+      minScanIntervalMs: 0,
+      fetchFn,
+      harnessTargets: [],
+      json: true,
+    });
+
+    expect(readComboModels(sb.dbPath, comboName)).toContain('groq/groq-branch1-new');
+    const refreshedBaseline = readLastAppliedBaselineReadOnly();
+    const refreshedHash = refreshedBaseline?.comboContentHashes?.[`9router/${comboName}`];
+    expect(refreshedHash).toBeTruthy();
+    expect(refreshedHash).not.toBe(initialHash);
+
+    const summary2 = await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS + 60_000,
+      minScanIntervalMs: 0,
+      fetchFn,
+      harnessTargets: [],
+      json: true,
+    });
+
+    const driftInbox = readInbox(sb.stateDir).filter((i) =>
+      i.title.includes(`[DIRECT_WRITE_DETECTED] Combo 9router/${comboName}`)
+    );
+    expect(driftInbox).toHaveLength(0);
+    expect(
+      (summary2.directWriteDrift?.findings ?? []).some((f) => f.comboName === comboName)
+    ).toBe(false);
+  });
+
+  it('§2b (P4): refreshes last-applied.json after verified Block 1 (applyPlanSafe) combo write so next tick emits 0 DIRECT_WRITE_DETECTED', async () => {
+    const comboName = 'Block1-Baseline-Combo';
+    const sb = await buildSandbox({
+      combos: [
+        {
+          id: '6666bbbb-6666-4666-8666-666666666662',
+          name: comboName,
+          models: tenModelsWith('openai/gpt-legacy-dead'),
+        },
+      ],
+      adoptedNames: [comboName],
+      consentedCombos: [comboName],
+    });
+
+    appendResearchEvidence(sb.stateDir, {
+      provider: 'openai',
+      modelId: 'gpt-legacy-dead',
+      verdict: 'deprecated',
+      url: 'https://platform.openai.com/docs/deprecations',
+      quote: 'gpt-legacy-dead is deprecated and retired.',
+      publishedAt: new Date(BASE_MS - 48 * 3600 * 1000).toISOString(),
+      submittedAt: new Date(BASE_MS - 47 * 3600 * 1000).toISOString(),
+      submittedVia: 'cli',
+    });
+
+    const initialBaseline = recordLastAppliedFromRouters(['9router'], { '9router': sb.dbPath });
+    const initialHash = initialBaseline.comboContentHashes?.[`9router/${comboName}`];
+    expect(initialHash).toBeTruthy();
+
+    const fetchFn = createStandardFetch({
+      includeOrNewFree: false,
+      openaiLiveIds: ['gpt-4.1'],
+    });
+
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS,
+      minScanIntervalMs: 0,
+      fetchFn,
+      harnessTargets: [],
+      json: true,
+    });
+
+    expect(readComboModels(sb.dbPath, comboName)).not.toContain('openai/gpt-legacy-dead');
+    const refreshedBaseline = readLastAppliedBaselineReadOnly();
+    const refreshedHash = refreshedBaseline?.comboContentHashes?.[`9router/${comboName}`];
+    expect(refreshedHash).toBeTruthy();
+    expect(refreshedHash).not.toBe(initialHash);
+
+    const summary2 = await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS + 60_000,
+      minScanIntervalMs: 0,
+      fetchFn,
+      harnessTargets: [],
+      json: true,
+    });
+
+    const driftInbox = readInbox(sb.stateDir).filter((i) =>
+      i.title.includes(`[DIRECT_WRITE_DETECTED] Combo 9router/${comboName}`)
+    );
+    expect(driftInbox).toHaveLength(0);
+    expect(
+      (summary2.directWriteDrift?.findings ?? []).some((f) => f.comboName === comboName)
+    ).toBe(false);
+  });
+
+  it('§2c: refreshes ONLY combos with count > 0 in addedByCombo so externally modified consented combo B with 0 additions still triggers DIRECT_WRITE_DETECTED', async () => {
+    const comboA = 'Narrow-Scope-Combo-A';
+    const comboB = 'Narrow-Scope-Combo-B';
+    const sb = await buildSandbox({
+      combos: [
+        {
+          id: '6666cccc-6666-4666-8666-666666666663',
+          name: comboA,
+          models: ['openrouter/keep-1:free', 'openrouter/keep-2:free'],
+        },
+        {
+          id: '6666dddd-6666-4666-8666-666666666664',
+          name: comboB,
+          models: ['openrouter/keep-1:free', 'openrouter/keep-2:free', `openrouter/${OR_NEW_MODEL}`],
+        },
+      ],
+      adoptedNames: [comboA, comboB],
+      consentedCombos: [comboA, comboB], // Both are consented addCombos
+      providers: [{ id: 'pc-or', provider: 'openrouter' }],
+    });
+
+    const initialBaseline = recordLastAppliedFromRouters(['9router'], { '9router': sb.dbPath });
+    const initialHashA = initialBaseline.comboContentHashes?.[`9router/${comboA}`];
+    const initialHashB = initialBaseline.comboContentHashes?.[`9router/${comboB}`];
+    expect(initialHashA).toBeTruthy();
+    expect(initialHashB).toBeTruthy();
+
+    // Externally modify Combo B in DB outside tick (still contains OR_NEW_MODEL so tick adds 0 to B)
+    const db = new Database(sb.dbPath);
+    try {
+      db.prepare('UPDATE combos SET models = ? WHERE name = ?').run(
+        JSON.stringify([
+          'openrouter/keep-1:free',
+          'openrouter/keep-2:free',
+          `openrouter/${OR_NEW_MODEL}`,
+          'openrouter/external-tamper:free',
+        ]),
+        comboB
+      );
+    } finally {
+      db.close();
+    }
+
+    const fetchFn: typeof globalThis.fetch = async (input) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes('openrouter.ai')) {
+        return jsonResponse({
+          data: [
+            {
+              id: 'keep-1:free',
+              name: 'Keep 1',
+              context_length: 131_072,
+              pricing: { prompt: '0', completion: '0' },
+              architecture: { modality: 'text->text', output_modalities: ['text'] },
+            },
+            {
+              id: 'keep-2:free',
+              name: 'Keep 2',
+              context_length: 131_072,
+              pricing: { prompt: '0', completion: '0' },
+              architecture: { modality: 'text->text', output_modalities: ['text'] },
+            },
+            {
+              id: OR_NEW_MODEL,
+              name: 'Brand New Free',
+              context_length: 262_144,
+              pricing: { prompt: '0', completion: '0' },
+              architecture: { modality: 'text->text', output_modalities: ['text'] },
+            },
+          ],
+        });
+      }
+      if (url.includes('models.dev')) {
+        return jsonResponse({});
+      }
+      return jsonResponse({ data: [] });
+    };
+
+    // Cycle 1: Combo A receives OR_NEW_MODEL (>=1 added); Combo B receives 0 additions
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS,
+      minScanIntervalMs: 0,
+      fetchFn,
+      harnessTargets: [],
+      json: true,
+    });
+
+    expect(readComboModels(sb.dbPath, comboA)).toContain(`openrouter/${OR_NEW_MODEL}`);
+    expect(readComboModels(sb.dbPath, comboB)).toEqual([
+      'openrouter/keep-1:free',
+      'openrouter/keep-2:free',
+      `openrouter/${OR_NEW_MODEL}`,
+      'openrouter/external-tamper:free',
+    ]);
+    const afterBaseline = readLastAppliedBaselineReadOnly();
+    expect(afterBaseline?.comboContentHashes?.[`9router/${comboA}`]).not.toBe(initialHashA);
+    expect(afterBaseline?.comboContentHashes?.[`9router/${comboB}`]).toBe(initialHashB);
+
+    // Cycle 2: Combo A emits 0 DIRECT_WRITE_DETECTED; Combo B STILL triggers DIRECT_WRITE_DETECTED
+    const summary2 = await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      clock: () => BASE_MS + 60_000,
+      minScanIntervalMs: 0,
+      fetchFn,
+      harnessTargets: [],
+      json: true,
+    });
+
+    const driftForA = readInbox(sb.stateDir).filter((i) =>
+      i.title.includes(`[DIRECT_WRITE_DETECTED] Combo 9router/${comboA}`)
+    );
+    expect(driftForA).toHaveLength(0);
+    expect(
+      (summary2.directWriteDrift?.findings ?? []).some((f) => f.comboName === comboA)
+    ).toBe(false);
+    expect(
+      (summary2.directWriteDrift?.findings ?? []).some((f) => f.comboName === comboB)
+    ).toBe(true);
   });
 });
