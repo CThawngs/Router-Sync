@@ -34,6 +34,10 @@ export const AUTO_DEFAULT_DAYS = 7;
 export const AUTO_INTERVAL_MINUTES = '15';
 export const AUTO_SCHEDULE_MODE = 'auto-safe';
 
+// C175: kept as plain strings (not imported from schedule.ts) so `auto status` never loads the scheduler module.
+const LIVE_ROUTER_WRITE_ENV_NAME = 'ROUTERSYNC_ALLOW_LIVE_ROUTER_WRITE';
+const WINDOWS_WRAPPER_FILE_NAME = 'run-tick-headless.vbs';
+
 const INBOX_CATEGORIES = [
   'AUTO-SAFE-APPLIED',
   'AUTO-SAFE-SKIPPED',
@@ -221,6 +225,26 @@ async function defaultComboSteps(target: string): Promise<ComboStepInfo[] | null
 // auto status
 // ---------------------------------------------------------------------------
 
+/**
+ * C175: reads the Windows wrapper file only (0 network, 0 writes) and reports whether it has an
+ * uncommented line that sets the live router write flag to "1".
+ */
+function scheduledLiveRouterWriteEnabled(stateDir: string): boolean {
+  try {
+    const wrapper = fs.readFileSync(path.join(stateDir, WINDOWS_WRAPPER_FILE_NAME), 'utf8');
+    return wrapper.split(/\r?\n/).some((rawLine) => {
+      const line = rawLine.trim();
+      return (
+        !line.startsWith("'") &&
+        line.includes(`"${LIVE_ROUTER_WRITE_ENV_NAME}"`) &&
+        /=\s*"1"\s*$/.test(line)
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** Distinct `[AUTO-SAFE-NOT-RUN] <reason>` codes in inbox order: the tick unshifts each new item, so the most recently added item is listed first. */
 function readAutoSafeNotRunReasons(stateDir: string): string[] {
   const reasons: string[] = [];
@@ -298,6 +322,12 @@ export async function runAutoStatusCommand(
   } else {
     say('Lịch tick: không đọc được');
   }
+
+  say(
+    scheduledLiveRouterWriteEnabled(stateDir)
+      ? 'ghi router thật cho tick lịch: bật (cờ trong tệp bọc)'
+      : 'ghi router thật cho tick lịch: tắt'
+  );
 
   const tickLock = fs.existsSync(path.join(stateDir, 'tick.lock'));
   say(`Frozen: ${freeze.frozen ? 'yes' : 'no'} | tick.lock: ${tickLock ? 'có' : 'không'}`);
