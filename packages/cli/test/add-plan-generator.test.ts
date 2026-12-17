@@ -478,4 +478,67 @@ describe('candidate gates (mutation-hardening) and Branch 1 / OmniRoute wiring',
     expect(omniInsertions).toHaveLength(1);
     expect(omniInsertions[0]!.added).toEqual([`openrouter/${pinnedModel}`]);
   });
+
+  it('places unprofiled provider candidates strictly at the end of the combo while keeping ranked placement for profiled providers', () => {
+    const unprofiledCfg = rankingConfigSchema.parse({
+      providerPriority: ['groq'],
+      tierRules: { tier1: ['mega-strong'] },
+    });
+    const profiledCfg = rankingConfigSchema.parse({
+      providerPriority: ['openrouter', 'groq'],
+      tierRules: { tier1: ['mega-strong'] },
+    });
+    const candId = 'vendor/mega-strong:free';
+    const candStep = `openrouter/${candId}`;
+    const snapCand = [snap([m(candId, { contextLength: 1_048_576 })])];
+
+    // generateAddPlan: unprofiled provider must append at the very end (index 2), never cutting ahead of existing models
+    const f1 = fixture();
+    const unprofiledPlan = generateAddPlan({
+      dbPath: f1.dbPath,
+      availableModels: available(),
+      rankingConfig: unprofiledCfg,
+      snapshots: snapCand,
+      combos: ['9Router-Dev'],
+    });
+    expect(unprofiledPlan).not.toBeNull();
+    expect(unprofiledPlan!.comboInsertions).toHaveLength(1);
+    expect(unprofiledPlan!.comboInsertions[0]!.model).toBe(candStep);
+    expect(unprofiledPlan!.comboInsertions[0]!.position).toBe(2);
+
+    // generateAvailableInsertions: unprofiled provider appends at end
+    const f2 = fixture();
+    const unprofiledAvail = generateAvailableInsertions({
+      dbPath: f2.dbPath,
+      availableModels: available([candId]),
+      rankingConfig: unprofiledCfg,
+      snapshots: snapCand,
+      combos: ['9Router-Dev'],
+    });
+    expect(unprofiledAvail).toHaveLength(1);
+    expect(unprofiledAvail[0]!.current).toEqual(['groq/llama-b', 'groq/llama-c', candStep]);
+
+    // generateComboOnlyInsertions: unprofiled provider appends at end
+    const omniCombos = new Map([['omni-main', ['groq/llama-b', 'groq/llama-c']]]);
+    const unprofiledOmni = generateComboOnlyInsertions({
+      provider: 'openrouter',
+      router: 'omniroute',
+      combos: omniCombos,
+      rankingConfig: unprofiledCfg,
+      snapshots: snapCand,
+    });
+    expect(unprofiledOmni).toHaveLength(1);
+    expect(unprofiledOmni[0]!.current).toEqual(['groq/llama-b', 'groq/llama-c', candStep]);
+
+    // Profiled provider keeps ranked placement (tier-1 candidate placed at index 0)
+    const profiledAvail = generateAvailableInsertions({
+      dbPath: f2.dbPath,
+      availableModels: available([candId]),
+      rankingConfig: profiledCfg,
+      snapshots: snapCand,
+      combos: ['9Router-Dev'],
+    });
+    expect(profiledAvail).toHaveLength(1);
+    expect(profiledAvail[0]!.current[0]).toBe(candStep);
+  });
 });

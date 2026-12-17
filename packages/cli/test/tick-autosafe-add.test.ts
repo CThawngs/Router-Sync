@@ -202,10 +202,10 @@ function readAllStateText(stateDir: string): string {
   return chunks.join('\n');
 }
 
-function comboModels(dbPath: string): string[] {
+function comboModels(dbPath: string, name = COMBO): string[] {
   const db = new Database(dbPath, { readonly: true });
   try {
-    const row = db.prepare('SELECT models FROM combos WHERE name = ?').get(COMBO) as { models: string };
+    const row = db.prepare('SELECT models FROM combos WHERE name = ?').get(name) as { models: string };
     return JSON.parse(row.models) as string[];
   } finally {
     db.close();
@@ -475,6 +475,282 @@ describe('tick auto-safe block 1b (free-model additions) integration', () => {
     expect(omniSteps).toContain('openrouter/z-ai/glm-5.3:free');
     expect(omniSteps).not.toContain('openrouter/~z-ai/glm-latest:free');
     expect(omniSteps).not.toContain('openrouter/z-ai/~glm-latest:free');
+  });
+
+  async function buildFourProviderSandbox(): Promise<{
+    sb: Sandbox;
+    seedSteps: string[];
+    fetchFn: typeof globalThis.fetch;
+  }> {
+    const sb = await buildSandbox();
+    const seedSteps = [
+      'openrouter/in/combo:free',
+      'groq/llama-a',
+      'cerebras/seed-cer',
+      'mistral/seed-mis',
+    ];
+    const db = new Database(sb.dbPath);
+    const conn = db.prepare('INSERT INTO providerConnections VALUES (?,?,?,?,?,?,?,?,?,?)');
+    conn.run('pc-cer', 'cerebras', 'api_key', 'CER', 'c@example.invalid', 3, 1, '{}', T0, T0);
+    conn.run('pc-mis', 'mistral', 'api_key', 'MIS', 'm@example.invalid', 4, 1, '{}', T0, T0);
+    db.prepare('UPDATE combos SET models = ? WHERE name = ?').run(JSON.stringify(seedSteps), COMBO);
+    db.close();
+
+    const makeMdModels = (prefix: string) =>
+      Object.fromEntries(
+        Array.from({ length: 5 }, (_, i) => [
+          `${prefix}-free-${i + 1}`,
+          {
+            cost: { input: 0, output: 0 },
+            limit: { context: 262_144 + i },
+            modalities: { output: ['text'] },
+          },
+        ])
+      );
+
+    const fetchFn: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('openrouter.ai')) {
+        return jsonResponse({
+          data: Array.from({ length: 5 }, (_, i) => ({
+            id: `vendor/or-free-${i + 1}:free`,
+            name: `OR Free ${i + 1}`,
+            context_length: 262_144 + i,
+            pricing: { prompt: '0', completion: '0' },
+            architecture: { modality: 'text->text', output_modalities: ['text'] },
+          })),
+        });
+      }
+      if (url.includes('models.dev')) {
+        return jsonResponse({
+          groq: { models: makeMdModels('groq') },
+          cerebras: { models: makeMdModels('cerebras') },
+          mistral: { models: makeMdModels('mistral') },
+        });
+      }
+      return jsonResponse({ data: [] });
+    };
+
+    return { sb, seedSteps, fetchFn };
+  }
+
+  it('caps total additions per combo to 3 in one auto-safe tick across 4 providers (20 candidates total)', async () => {
+    const { sb, seedSteps, fetchFn } = await buildFourProviderSandbox();
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      nowMs: Date.now(),
+      minScanIntervalMs: 0,
+      fetchFn,
+      json: true,
+    });
+    const after = comboModels(sb.dbPath);
+    const added = after.filter((step) => !seedSteps.includes(step));
+    expect(added).toHaveLength(3);
+  });
+
+  it('adds 3 models on tick 1 and up to 3 more (6 total) on tick 2 across consecutive auto-safe ticks', async () => {
+    const { sb, seedSteps, fetchFn } = await buildFourProviderSandbox();
+    const t1 = Date.now();
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      nowMs: t1,
+      minScanIntervalMs: 0,
+      fetchFn,
+      json: true,
+    });
+    const afterTick1 = comboModels(sb.dbPath);
+    const addedTick1 = afterTick1.filter((step) => !seedSteps.includes(step));
+    expect(addedTick1).toHaveLength(3);
+
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      nowMs: t1 + 60_000,
+      minScanIntervalMs: 0,
+      fetchFn,
+      json: true,
+    });
+    const afterTick2 = comboModels(sb.dbPath);
+    const addedTotal = afterTick2.filter((step) => !seedSteps.includes(step));
+    expect(addedTotal).toHaveLength(6);
+    expect(new Set(addedTotal).size).toBe(6);
+  });
+
+  it('caps Block 1 routerActions ADD_MODEL additions to 3 per combo in one auto-safe tick', async () => {
+    const sb = await buildSandbox();
+    vi.stubEnv('ROUTERSYNC_9ROUTER_DB', sb.dbPath);
+    vi.stubEnv('ROUTERSYNC_OMNIROUTE_DB', path.join(sb.root, 'absent-omni.sqlite'));
+    const seedStep = 'oc/seed-opencode-free';
+    const db = new Database(sb.dbPath);
+    db.prepare('INSERT INTO providerConnections VALUES (?,?,?,?,?,?,?,?,?,?)').run(
+      'pc-oc',
+      'oc',
+      'apikey',
+      'OC',
+      'oc@example.invalid',
+      3,
+      1,
+      JSON.stringify({ apiKey: 'dummy-fixture-api-key', prefix: 'oc' }),
+      T0,
+      T0
+    );
+    db.prepare('UPDATE combos SET models = ? WHERE name = ?').run(JSON.stringify([seedStep]), COMBO);
+    db.close();
+
+    const cfgText = fs.readFileSync(sb.configPath, 'utf8');
+    fs.writeFileSync(
+      sb.configPath,
+      `${cfgText}adopt:\n  - router: nine\n    name: ${JSON.stringify(COMBO)}\n    mode: full\n`,
+      'utf8'
+    );
+
+    const ocModels = Object.fromEntries(
+      Array.from({ length: 5 }, (_, i) => [
+        `oc-block1-${i + 1}-free`,
+        {
+          status: 'active',
+          cost: { input: 0, output: 0 },
+          limit: { context: 262_144 + i },
+          modalities: { output: ['text'] },
+        },
+      ])
+    );
+    const fetchFn: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('models.dev')) {
+        return jsonResponse({ opencode: { models: ocModels } });
+      }
+      return jsonResponse({ data: [] });
+    };
+
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      nowMs: Date.now(),
+      minScanIntervalMs: 0,
+      fetchFn,
+      json: true,
+    });
+
+    const tickPlan = JSON.parse(
+      fs.readFileSync(path.join(sb.stateDir, 'plans', 'tick-plan.json'), 'utf8')
+    ) as { routerActions: Array<{ action: string; comboName: string; fullStep: string }> };
+    const block1Adds = tickPlan.routerActions.filter(
+      (a) => a.comboName === COMBO && a.action === 'ADD_MODEL'
+    );
+    expect(block1Adds.length).toBeGreaterThanOrEqual(5);
+
+    const after = comboModels(sb.dbPath);
+    const added = after.filter((step) => step !== seedStep);
+    expect(added).toHaveLength(3);
+  });
+
+  it('enforces maxAddsByCombo across Branch 1 and Branch 2 when Combo A exhausts budget in Branch 1 and Combo B still has budget', async () => {
+    const sb = await buildSandbox();
+    const comboB = '9Router-Dev';
+    const seedA = ['openrouter/in/combo:free', 'groq/llama-a'];
+    const seedB = [
+      'openrouter/in/combo:free',
+      'groq/groq-b1-1',
+      'groq/groq-b1-2',
+      'groq/groq-b1-3',
+    ];
+    const db = new Database(sb.dbPath);
+    db.prepare('INSERT INTO combos VALUES (?,?,?,?,?,?)').run(
+      'c2',
+      comboB,
+      null,
+      JSON.stringify(seedB),
+      T0,
+      T0
+    );
+    db.close();
+
+    const targetB = `router:9router/${comboB}`;
+    appendApplyReceipt(
+      sb.stateDir,
+      {
+        target: targetB,
+        planHash: 'b'.repeat(64),
+        appliedAt: new Date().toISOString(),
+        appliedAtLevel: 'propose',
+        authorizedVia: 'interactive-tty',
+        success: true,
+        readBackVerified: true,
+        readBackLevel: 'db-only',
+        rolledBack: false,
+        snapshotOrBackupRef: 'fixture-snapshot',
+        build: 'test-build',
+        operation: 'tick-autosafe-add-fixture',
+        source: 'routersync-test',
+        sourceOrigin: 'verified',
+      },
+      { allowSyntheticFixture: true }
+    );
+    await runConsentGrantCommand({
+      target: targetB,
+      level: 'auto-safe',
+      stateDir: sb.stateDir,
+      isTTY: true,
+      promptFn: async () => 'consent',
+      json: true,
+    });
+
+    const fetchFn: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('openrouter.ai')) {
+        return jsonResponse({
+          data: Array.from({ length: 4 }, (_, i) => ({
+            id: `vendor/or-b2-${i + 1}:free`,
+            name: `OR Branch2 ${i + 1}`,
+            context_length: 262_144 + i,
+            pricing: { prompt: '0', completion: '0' },
+            architecture: { modality: 'text->text', output_modalities: ['text'] },
+          })),
+        });
+      }
+      if (url.includes('models.dev')) {
+        return jsonResponse({
+          groq: {
+            models: Object.fromEntries(
+              Array.from({ length: 3 }, (_, i) => [
+                `groq-b1-${i + 1}`,
+                {
+                  cost: { input: 0, output: 0 },
+                  limit: { context: 262_144 + i },
+                  modalities: { output: ['text'] },
+                },
+              ])
+            ),
+          },
+        });
+      }
+      return jsonResponse({ data: [] });
+    };
+
+    await runTickCommand({
+      configPath: sb.configPath,
+      stateDir: sb.stateDir,
+      mode: 'auto-safe',
+      nowMs: Date.now(),
+      minScanIntervalMs: 0,
+      fetchFn,
+      json: true,
+    });
+
+    const addedA = comboModels(sb.dbPath, COMBO).filter((s) => !seedA.includes(s));
+    const addedB = comboModels(sb.dbPath, comboB).filter((s) => !seedB.includes(s));
+    expect(addedA).toHaveLength(3);
+    expect(addedA.every((s) => s.startsWith('groq/'))).toBe(true);
+    expect(addedA.filter((s) => s.startsWith('openrouter/'))).toHaveLength(0);
+    expect(addedB).toHaveLength(3);
+    expect(addedB.every((s) => s.startsWith('openrouter/'))).toBe(true);
   });
 });
 
