@@ -221,7 +221,7 @@ async function defaultComboSteps(target: string): Promise<ComboStepInfo[] | null
 // auto status
 // ---------------------------------------------------------------------------
 
-/** Latest `[AUTO-SAFE-NOT-RUN] <reason>` codes, newest first (the tick prepends new inbox items). */
+/** Distinct `[AUTO-SAFE-NOT-RUN] <reason>` codes in inbox order: the tick unshifts each new item, so the most recently added item is listed first. */
 function readAutoSafeNotRunReasons(stateDir: string): string[] {
   const reasons: string[] = [];
   try {
