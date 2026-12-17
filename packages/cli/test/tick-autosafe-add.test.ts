@@ -908,4 +908,59 @@ describe('tick auto-safe transparency: AUTO-SAFE-NOT-RUN (C173)', () => {
     expect(comboModels(sb.dbPath)).toEqual(before);
     expectSingleNotRunItem(sb, 'DETECTION_HISTORY_CAP_EXCEEDED', [sb.root, os.homedir()]);
   });
-});
+
+  it('R2: an arbitrary non-sandbox error in the addition branch does NOT emit SANDBOX_OUTSIDE_TMPDIR', async () => {
+    const sb = await buildSandbox();
+    // Break the router DB schema so the addition branch throws a plain SQLite error (code SQLITE_ERROR), not the sandbox gate error.
+    const db = new Database(sb.dbPath);
+    try {
+      db.exec('DROP TABLE _meta');
+    } finally {
+      db.close();
+    }
+    await runAutoSafeTick(sb);
+    await runAutoSafeTick(sb);
+
+    const inboxPath = path.join(sb.stateDir, 'inbox.json');
+    const items = fs.existsSync(inboxPath) ? readInboxItems(sb.stateDir) : [];
+    expect(items.filter((i) => i.title === '[AUTO-SAFE-NOT-RUN] SANDBOX_OUTSIDE_TMPDIR')).toHaveLength(0);
+    expect(items.filter((i) => i.label === 'AUTO-SAFE-NOT-RUN' && i.id.endsWith('SANDBOX_OUTSIDE_TMPDIR'))).toHaveLength(0);
+  });
+
+  it('R4: DETECTION_HISTORY_CAP_EXCEEDED without effective auto-safe consent does NOT emit the AUTO-SAFE-NOT-RUN warning', async () => {
+    const sb = await buildSandbox();
+    // Remove the granted standing consent so no auto-safe consent is in force.
+    fs.rmSync(path.join(sb.stateDir, 'standing-consent.json'), { force: true });
+    const before = comboModels(sb.dbPath);
+    const openEpisodes = Array.from({ length: 500 }, (_, index) => ({
+      episodeId: `ep-cap-fixture-${index}`,
+      provider: 'cap-fixture',
+      modelId: `model-${index}`,
+      fullStep: `cap-fixture/model-${index}`,
+      status: 'model_pending',
+      scanStartedAt: T0,
+      modelPendingAt: T0,
+      detectionMs: 1,
+      targetsAffected: [`router:9router/${COMBO}`],
+    }));
+    fs.writeFileSync(
+      path.join(sb.stateDir, 'tick-catalog.json'),
+      JSON.stringify({
+        version: 1,
+        updatedAt: T0,
+        providers: {},
+        detectionHistoryError: 'DETECTION_HISTORY_CAP_EXCEEDED',
+        absenceDetections: openEpisodes,
+        officialNoticeDetections: [],
+      }),
+      'utf8'
+    );
+    await runAutoSafeTick(sb);
+    await runAutoSafeTick(sb);
+
+    expect(comboModels(sb.dbPath)).toEqual(before);
+    const inboxPath = path.join(sb.stateDir, 'inbox.json');
+    const items = fs.existsSync(inboxPath) ? readInboxItems(sb.stateDir) : [];
+    expect(items.filter((i) => i.title === '[AUTO-SAFE-NOT-RUN] DETECTION_HISTORY_CAP_EXCEEDED')).toHaveLength(0);
+    expect(items.filter((i) => i.label === 'AUTO-SAFE-NOT-RUN')).toHaveLength(0);
+  });});
