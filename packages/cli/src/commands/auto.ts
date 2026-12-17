@@ -247,7 +247,7 @@ export async function runAutoStatusCommand(
   const write = deps.out ?? ((line: string) => console.log(line));
   const say = (line: string): void => write(maskAutoOutput(line, stateDir));
 
-  say('ROUTERSYNC AUTO STATUS (chỉ đọc, 0 ghi, 0 mạng, 0 LLM)');
+  say('ROUTERSYNC AUTO STATUS (chỉ đọc: SQLite chỉ-đọc cục bộ, 0 ghi, 0 HTTP, 0 LLM)');
   say(`Thư mục trạng thái: ${stateDir}`);
 
   const consent = readStandingConsent(stateDir);
