@@ -81,9 +81,10 @@ Every controlled write snapshots the router database before modifying rows and r
 
 ## 7. Project Definition of "Free"
 
-- A model is treated as **strictly free** only when **both public input and output prices equal `0`** (`$0/$0`).
-- Models with **no public pricing data** are **not** counted as free (`PRICE_UNVERIFIED`).
-- **Provider free-tier / trial quota is not `$0/$0`:** Some providers (such as free-tier API keys on commercial endpoints) list non-zero L2 catalog prices while offering a rate-limited free tier. Operators should distinguish zero-priced models from commercial-priced models accessed via free-tier quotas and verify billing settings on each provider account.
+- A model is **free** when **both public input and output prices equal `$0`** (`$0/$0`), even if its name or ID does not contain the word `free`.
+- Models with **no public pricing data** are **not** treated as free (`PRICE_UNVERIFIED`).
+- **Provider free-tier / trial quota (e.g., Gemini, Groq, Cohere, and similar providers):** Providers whose public catalog lists non-zero prices while offering free usage within rate limits when no billing card is attached are treated as **free within quota**. Confirming that the provider account has no billing attached is the owner's responsibility; RouterSync may display an informational warning only and must never automatically remove or exclude these steps by default.
+- **Quota exhaustion (`HTTP 429`) is not unhealthiness:** Rate limits or `HTTP 429` responses reflect temporary quota exhaustion, not a broken or deprecated model, and must never trigger automatic removal.
 
 ## 8. Network Exposure Warning (`9Router` on `0.0.0.0:20128`)
 

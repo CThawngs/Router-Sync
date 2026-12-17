@@ -1,5 +1,7 @@
 # Agent Rules for Working on RouterSync
 
+> **Read [`docs/PROJECT_PURPOSE.md`](PROJECT_PURPOSE.md) first** so every change stays aligned with the project's purpose, zero-LLM routine loop, and free-model policy.
+
 Plain, strict rules for any AI coding or operations agent working on this repository. Follow these literally.
 
 ## 1. Hard Write Boundaries
