@@ -4446,7 +4446,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 refreshLastAppliedCombos({
                   router: '9router',
                   dbPath: nineDb,
-                  comboNames: addCombos,
+                  comboNames: Object.entries(res1.addedByCombo ?? {})
+                    .filter(([, count]) => count > 0)
+                    .map(([name]) => name),
                   syncStateDir: tickSyncStateDir,
                 });
                 pushAddedInbox('auto-safe-added', res1.planHash, res1.insertedModels?.length ?? 0, `router:9router (${prefix})`);
@@ -4479,7 +4481,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                   refreshLastAppliedCombos({
                     router: '9router',
                     dbPath: nineDb,
-                    comboNames: addCombos,
+                    comboNames: Object.entries(insRes.addedByCombo ?? {})
+                      .filter(([, count]) => count > 0)
+                      .map(([name]) => name),
                     syncStateDir: tickSyncStateDir,
                   });
                   pushAddedInbox('auto-safe-inserted', insRes.planHash, insRes.insertedModels?.length ?? 0, 'router:9router (openrouter)');
@@ -4536,7 +4540,9 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 refreshLastAppliedCombos({
                   router: 'omniroute',
                   dbPath: omniDb,
-                  comboNames: [...omniCombos.keys()],
+                  comboNames: Object.entries(omniRes.addedByCombo ?? {})
+                    .filter(([, count]) => count > 0)
+                    .map(([name]) => name),
                   syncStateDir: tickSyncStateDir,
                 });
                 pushAddedInbox('auto-safe-omni-inserted', omniRes.planHash, omniRes.insertedModels?.length ?? 0, 'router:omniroute');
