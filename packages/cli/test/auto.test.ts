@@ -21,6 +21,7 @@ import {
   runAutoStopCommand,
   type AutoDeps,
 } from '../src/commands/auto.js';
+import { WINDOWS_HEADLESS_VBS_NAME, buildTickScheduleArtifacts } from '../src/commands/schedule.js';
 
 const TARGET = 'router:9router/9Router-Agent';
 
@@ -297,5 +298,56 @@ describe('auto status: local read-only SQLite, zero HTTP (CTO P2)', () => {
 
     const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'commands', 'auto.ts'), 'utf8');
     expect(source).not.toMatch(/checkHealth|fetch\(|https?:\/\//);
+  });
+});
+
+describe('auto status: scheduled live router write line (C175)', () => {
+  const ENABLED_LINE = 'ghi router thật cho tick lịch: bật (cờ trong tệp bọc)';
+  const DISABLED_LINE = 'ghi router thật cho tick lịch: tắt';
+  const FLAG = 'ROUTERSYNC_ALLOW_LIVE_ROUTER_WRITE';
+
+  async function statusLines(): Promise<string[]> {
+    const code = await runAutoStatusCommand({}, makeDeps());
+    expect(code).toBe(0);
+    return outLines.filter((line) => line.includes('ghi router thật cho tick lịch'));
+  }
+
+  function writeWrapper(mode: string): void {
+    const { windowsHeadlessVbs } = buildTickScheduleArtifacts({ mode, stateDir });
+    fs.writeFileSync(path.join(stateDir, WINDOWS_HEADLESS_VBS_NAME), windowsHeadlessVbs, 'utf8');
+  }
+
+  it('prints "bật" when the wrapper file contains the flag line', async () => {
+    writeWrapper('auto-safe');
+    expect(await statusLines()).toEqual([ENABLED_LINE]);
+  });
+
+  it('prints "tắt" for a propose wrapper without the flag line', async () => {
+    writeWrapper('propose');
+    expect(await statusLines()).toEqual([DISABLED_LINE]);
+  });
+
+  it('prints "tắt" when no wrapper file exists', async () => {
+    expect(await statusLines()).toEqual([DISABLED_LINE]);
+  });
+
+  it('prints "tắt" when the flag name only appears in a comment or is not set to 1', async () => {
+    const wrapper = path.join(stateDir, WINDOWS_HEADLESS_VBS_NAME);
+    fs.writeFileSync(wrapper, `' env("${FLAG}") = "1"\r\nenv("${FLAG}") = "0"\r\n`, 'utf8');
+    expect(await statusLines()).toEqual([DISABLED_LINE]);
+  });
+
+  it('reads the wrapper only: the state directory is unchanged and no network call is made', async () => {
+    writeWrapper('auto-safe');
+    const fetchSpy = vi.fn(async () => {
+      throw new Error('network is forbidden in auto status');
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const before = snapshotTree(stateDir);
+    await runAutoStatusCommand({}, makeDeps());
+    const after = snapshotTree(stateDir);
+    vi.unstubAllGlobals();
+    expect(after).toEqual(before);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
