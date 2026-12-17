@@ -47,7 +47,7 @@ Bộ công cụ, mã thoát, luật phân loại và ngưỡng nền hiện tạ
 ## 4. Khi nào được rerun
 
 Chỉ khi `ci-watch` trả `10` và bằng chứng là hạ tầng. Một lần cho mỗi head. Đỏ
-lại cùng chỗ, hoặc `11` → sửa nguyên nhân; rerun để lấy màu xanh là chặn.
+lại cùng chỗ, hoặc `11` → sửa nguyên nhân; rerun để lấy màu xanh là chặn. Riêng với tác vụ `macos-latest` kẹt hàng đợi không nhận được runner, chờ hết phiên hoặc hủy/chạy lại tối đa một lần cho mỗi head và không dùng `--admin`.
 
 ## 5. Tỷ lệ xanh lần đầu (`ci-stats`)
 

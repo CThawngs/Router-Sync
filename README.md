@@ -284,6 +284,7 @@ use samples live in [`examples/schedule/`](examples/schedule/):
 | [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | Complete bilingual guide for humans and all 10 AI coding agents |
 | [`SKILL.md`](SKILL.md) | Universal AI Agent skill (`All AI Agent first`) and MCP quick reference |
 | [`docs/SETUP.md`](docs/SETUP.md) | Prerequisites, New-User Read-Only Quickstart, and hook setup |
+| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) / [`docs/AGENT_RULES.md`](docs/AGENT_RULES.md) | Automated `auto-safe` operations runbook and strict AI agent rules |
 | [`SECURITY.md`](SECURITY.md) | Security boundary, human-gated writes, and data-minimization contract |
 | [`PRIVACY.md`](PRIVACY.md) | Local-first zero-telemetry design & data-handling facts (describes local design facts only; not legal advice, does not certify compliance) |
 | [`TERMS.md`](TERMS.md) | MIT license context, user responsibility for third-party ToS, `routersync.com` non-affiliation, and "AS IS" disclaimers (operational facts only; not legal advice, does not certify compliance) |
