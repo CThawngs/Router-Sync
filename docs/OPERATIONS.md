@@ -97,3 +97,12 @@ netstat -ano | findstr :20128
 ```
 
 If `0.0.0.0:20128` appears, consider restricting access via host firewall rules or binding 9Router to `127.0.0.1` in its own settings.
+
+## 9. Scoped Live Router Write for Windows Scheduled `auto-safe` Tick
+
+By owner decision (see [`docs/adr/ADR-C175-SCOPED-LIVE-ROUTER-WRITE-FOR-SCHEDULED-TICK.md`](adr/ADR-C175-SCOPED-LIVE-ROUTER-WRITE-FOR-SCHEDULED-TICK.md)), `routersync schedule install --mode auto-safe` on **Windows** sets `ROUTERSYNC_ALLOW_LIVE_ROUTER_WRITE=1` strictly inside the child tick process environment (`Environment("PROCESS")`) of the generated `run-tick-headless.vbs` wrapper.
+
+- **Scope:** Applies **only** to the Windows scheduled task wrapper when installed in `auto-safe` mode. It is never set for `--mode propose`, never set at the Windows user/machine level, and never sets `ROUTERSYNC_ALLOW_LIVE_HOME_WRITE` (harness configs remain locked).
+- **Non-Windows platforms (`cron`, `launchd`, `systemd`):** Unchanged — no live-write flag is written by `schedule install`.
+- **Remaining safety layers:** The environment variable alone never authorizes writes; active HMAC-signed `auto-safe` consent, pre-write backups, read-back verification, auto-rollback, the 3-model per-cycle cap, the 10% shrink cap, and `freeze` all remain enforced.
+- **How to disable:** Run `routersync auto stop` (revokes consent and removes the scheduled task and wrapper), `routersync schedule uninstall`, or reinstall the task in read-only mode with `routersync schedule install --interval-minutes 15 --mode propose`.

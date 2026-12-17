@@ -56,6 +56,8 @@ export interface ScheduleOptions {
   /** Optional path to `run-tick-headless.vbs` so Windows Task Scheduler invokes `wscript.exe //B //NoLogo` windowlessly with real exit-code propagation. */
   windowsHeadlessWrapperPath?: string | undefined;
   watchdogMs?: number | undefined;
+  /** C175: when true, the Windows wrapper sets the live router write flag for its child tick process only. */
+  allowLiveRouterWrite?: boolean | undefined;
 }
 
 export interface HarnessNativeScheduleArtifact {
@@ -98,6 +100,16 @@ export const DEFAULT_WINDOWS_WATCHDOG_MS = 240_000;
 export const WINDOWS_HEADLESS_VBS_NAME = 'run-tick-headless.vbs';
 export const WINDOWS_TASK_NAME = 'RouterSync';
 export const LINUX_CRON_MARKER = '# routersync-tick';
+/** C175: name of the process-scoped flag that the Windows `auto-safe` wrapper sets for its tick child. */
+export const LIVE_ROUTER_WRITE_ENV_NAME = 'ROUTERSYNC_ALLOW_LIVE_ROUTER_WRITE';
+
+/** C175: Vietnamese warning shown before the `chay` question (and in `--dry-run`) for `auto-safe`. */
+export const LIVE_ROUTER_WRITE_WARNING = [
+  `CẢNH BÁO: chế độ auto-safe đặt ${LIVE_ROUTER_WRITE_ENV_NAME}=1 chỉ cho tiến trình tick của lịch`,
+  `(tệp bọc ${WINDOWS_HEADLESS_VBS_NAME} trên Windows), kể cả khi 'routersync auto enable' gọi lệnh này.`,
+  'Cờ này không được lưu ở mức người dùng hay máy, không mở khóa ghi cấu hình harness,',
+  "và mọi lần ghi vẫn cần consent auto-safe còn hiệu lực. Gỡ bằng 'routersync auto stop' hoặc 'routersync schedule uninstall'.",
+].join('\n');
 
 export function resolveStateDir(env: NodeJS.ProcessEnv = process.env): string {
   return env['ROUTERSYNC_STATE_DIR'] || path.join(os.homedir(), '.routersync');
@@ -229,6 +241,7 @@ export function buildWindowsHeadlessVbs(options: {
   invocation?: TickInvocation | undefined;
   commandArgs?: string[] | undefined;
   watchdogMs?: number | undefined;
+  allowLiveRouterWrite?: boolean | undefined;
 } = {}): string {
   const inv = options.invocation ?? resolveTickInvocation();
   const node = assertSafeValue('node path', inv.node);
@@ -251,6 +264,8 @@ export function buildWindowsHeadlessVbs(options: {
     'If env("ROUTERSYNC_WATCHDOG_MS") = "" Then',
     `  env("ROUTERSYNC_WATCHDOG_MS") = "${watchdogMs}"`,
     'End If',
+    // C175: process-scoped only (WshShell PROCESS environment), never setx, registry or user/machine scope.
+    ...(options.allowLiveRouterWrite ? [`env("${LIVE_ROUTER_WRITE_ENV_NAME}") = "1"`] : []),
     `cmd = ${cmdLiteral}`,
     'WScript.Quit sh.Run(cmd, 0, True)',
     '',
@@ -277,6 +292,7 @@ export function buildScheduleArtifacts(options: ScheduleOptions = {}): ScheduleA
     invocation: inv,
     commandArgs: cmdArgs,
     watchdogMs: options.watchdogMs,
+    allowLiveRouterWrite: options.allowLiveRouterWrite,
   });
 
   // LogonTrigger + TimeTrigger. No task is created by this function, on any OS.
@@ -389,6 +405,8 @@ export function buildTickScheduleArtifacts(
   } = {}
 ): ScheduleArtifacts {
   const mode = resolveAutonomyMode(options.mode, { allowAutoSafe: true });
+  // C175: only the `auto-safe` wrapper may carry the process-scoped live router write flag.
+  const allowLiveRouterWrite = mode === 'auto-safe';
   const args = ['tick', '--mode', mode];
   if (options.configPath) {
     args.push('-c', path.resolve(options.configPath));
@@ -404,6 +422,7 @@ export function buildTickScheduleArtifacts(
     logDir: options.logDir ?? (options.stateDir ? path.resolve(options.stateDir) : undefined),
     windowsHeadlessWrapperPath: options.windowsHeadlessWrapperPath,
     watchdogMs: options.watchdogMs,
+    allowLiveRouterWrite,
   });
 }
 
@@ -727,8 +746,13 @@ export async function runScheduleCommand(options: RunScheduleCommandOptions = {}
           console.log(harnessPlan.nativePreview);
         }
       }
+      if (mode === 'auto-safe') {
+        console.log(LIVE_ROUTER_WRITE_WARNING);
+      }
       console.log('--- windowsXml (Windows Task Scheduler) ---');
       console.log(artifacts.windowsXml);
+      console.log(`--- windowsHeadlessVbs (${WINDOWS_HEADLESS_VBS_NAME}) ---`);
+      console.log(artifacts.windowsHeadlessVbs);
       console.log('--- launchdPlist (macOS launchd) ---');
       console.log(artifacts.launchdPlist);
       console.log('--- systemdUnit (Linux systemd --user service) ---');
@@ -750,6 +774,9 @@ export async function runScheduleCommand(options: RunScheduleCommandOptions = {}
       return;
     }
 
+    if (action === 'install' && mode === 'auto-safe' && targetPlatform === 'win32') {
+      console.log(LIVE_ROUTER_WRITE_WARNING);
+    }
     const ok = await askTypeChay(`Xác nhận thực thi 'routersync schedule ${action}' trên hệ điều hành? Gõ 'chay' để tiếp tục: `);
     if (!ok) {
       console.log(`[routersync schedule] Đã hủy '${action}'. Không có thay đổi nào được thực hiện.`);
