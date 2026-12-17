@@ -14,6 +14,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { upsertStandingConsentTarget } from '@routersync/core';
+import { COMMAND_CLASSES } from '../src/command-classification.js';
 import {
   runAutoEnableCommand,
   runAutoStatusCommand,
@@ -245,5 +246,56 @@ describe('auto stop', () => {
     const text = outLines.join('\n');
     expect(text).toMatch(/consent/i);
     expect(text).toMatch(/schedule/i);
+  });
+});
+
+describe('auto enable: failing dry-run (QA M2b)', () => {
+  it('does not grant consent or run the real install, and exits 1, when schedule install --dry-run returns false', async () => {
+    const consentGrant = vi.fn(async () => undefined);
+    const consentRevoke = vi.fn(async () => undefined);
+    const runSchedule = vi.fn(async () => false);
+
+    const code = await runAutoEnableCommand(
+      { target: TARGET, days: 7 },
+      makeDeps({ consentGrant, consentRevoke, runSchedule })
+    );
+
+    expect(code).toBe(1);
+    expect(consentGrant).not.toHaveBeenCalled();
+    expect(consentRevoke).not.toHaveBeenCalled();
+    expect(runSchedule).toHaveBeenCalledTimes(1);
+    expect(runSchedule).toHaveBeenCalledWith(expect.objectContaining({ action: 'install', dryRun: true }));
+    for (const call of runSchedule.mock.calls) {
+      expect((call[0] as { dryRun?: boolean }).dryRun).toBe(true);
+    }
+  });
+});
+
+describe('auto command classification (CTO P1)', () => {
+  it('registers auto commands so the watchdog cannot kill an interactive prompt', () => {
+    expect(COMMAND_CLASSES['auto']).toBe('interactive');
+    expect(COMMAND_CLASSES['auto status']).toBe('short');
+    expect(COMMAND_CLASSES['auto enable']).toBe('interactive');
+    expect(COMMAND_CLASSES['auto stop']).toBe('interactive');
+  });
+});
+
+describe('auto status: local read-only SQLite, zero HTTP (CTO P2)', () => {
+  it('says so in its header and the implementation never pings a router over HTTP', async () => {
+    const fetchSpy = vi.fn(async () => {
+      throw new Error('HTTP is forbidden in auto status');
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    await runAutoStatusCommand({}, makeDeps());
+    vi.unstubAllGlobals();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const header = outLines[0] ?? '';
+    expect(header).toContain('SQLite');
+    expect(header).toContain('0 HTTP');
+    expect(header).not.toMatch(/0 mạng/);
+
+    const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'commands', 'auto.ts'), 'utf8');
+    expect(source).not.toMatch(/checkHealth|fetch\(|https?:\/\//);
   });
 });
