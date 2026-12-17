@@ -831,7 +831,9 @@ describe('tick auto-safe transparency: AUTO-SAFE-NOT-RUN (C173)', () => {
     try {
       // The live-write opt-in must be off so the sandbox gate refuses a DB outside os.tmpdir().
       vi.stubEnv('ROUTERSYNC_ALLOW_LIVE_ROUTER_WRITE', '');
-      expect(path.relative(fs.realpathSync(os.tmpdir()), fs.realpathSync(routerDir)).startsWith('..')).toBe(true);
+      const rel = path.relative(fs.realpathSync(os.tmpdir()), fs.realpathSync(routerDir));
+      // Different Windows drives yield an absolute relative path instead of a '..' prefix.
+      expect(path.isAbsolute(rel) || rel.startsWith('..')).toBe(true);
       await body(routerDir);
     } finally {
       fs.rmSync(routerDir, { recursive: true, force: true });

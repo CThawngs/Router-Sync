@@ -319,6 +319,19 @@ describe('auto status: AUTO-SAFE-NOT-RUN transparency (C173)', () => {
     expect(text).toContain('SANDBOX_OUTSIDE_TMPDIR');
   });
 
+  it('prints a repeated reason only once when several items share it', async () => {
+    upsertStandingConsentTarget(stateDir, { target: TARGET, level: 'propose', ttlDays: 7 });
+    const makeItem = (id: string) => ({ id, title: '[AUTO-SAFE-NOT-RUN] SANDBOX_OUTSIDE_TMPDIR', type: 'warning', timestamp: 'now', body: '', label: 'AUTO-SAFE-NOT-RUN' });
+    fs.writeFileSync(
+      path.join(stateDir, 'inbox.json'),
+      JSON.stringify({ updatedAt: new Date(0).toISOString(), items: [makeItem('auto-safe-not-run-a'), makeItem('auto-safe-not-run-b')] })
+    );
+    await runAutoStatusCommand({}, makeDeps());
+    const text = outLines.join('\n');
+    expect(text).toContain('AUTO-SAFE-NOT-RUN=2');
+    expect(text.split('SANDBOX_OUTSIDE_TMPDIR').length - 1).toBe(1);
+  });
+
   it('prints no reason line when there are zero AUTO-SAFE-NOT-RUN items', async () => {
     upsertStandingConsentTarget(stateDir, { target: TARGET, level: 'propose', ttlDays: 7 });
     await runAutoStatusCommand({}, makeDeps());
