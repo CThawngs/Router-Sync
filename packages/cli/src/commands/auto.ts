@@ -44,7 +44,10 @@ const INBOX_CATEGORIES = [
   'AUTO-ROLLBACK',
   'DIRECT_WRITE_DETECTED',
   'AUTO-SAFE-BLOCKED',
+  'AUTO-SAFE-NOT-RUN',
 ] as const;
+
+const MAX_NOT_RUN_REASONS_SHOWN = 3;
 
 export interface ScheduleSnapshot {
   installed: boolean;
@@ -242,6 +245,27 @@ function scheduledLiveRouterWriteEnabled(stateDir: string): boolean {
   }
 }
 
+/** Distinct `[AUTO-SAFE-NOT-RUN] <reason>` codes in inbox order: the tick unshifts each new item, so the most recently added item is listed first. */
+function readAutoSafeNotRunReasons(stateDir: string): string[] {
+  const reasons: string[] = [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(stateDir, 'inbox.json'), 'utf8')) as unknown;
+    const items = Array.isArray(raw) ? raw : (raw as { items?: unknown[] } | null)?.items;
+    if (!Array.isArray(items)) return reasons;
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as { label?: unknown; title?: unknown };
+      const title = typeof rec.title === 'string' ? rec.title : '';
+      if (rec.label !== 'AUTO-SAFE-NOT-RUN' && !title.startsWith('[AUTO-SAFE-NOT-RUN]')) continue;
+      const reason = title.replace(/^\[AUTO-SAFE-NOT-RUN\]\s*/, '').trim();
+      if (reason && !reasons.includes(reason)) reasons.push(reason);
+    }
+  } catch {
+    // Missing or unreadable inbox: no reasons.
+  }
+  return reasons.slice(0, MAX_NOT_RUN_REASONS_SHOWN);
+}
+
 function countInboxCategories(stateDir: string): Record<string, number> {
   const counts: Record<string, number> = Object.fromEntries(INBOX_CATEGORIES.map((c) => [c, 0]));
   try {
@@ -315,6 +339,10 @@ export async function runAutoStatusCommand(
 
   const counts = countInboxCategories(stateDir);
   say(`Inbox: ${INBOX_CATEGORIES.map((c) => `${c}=${counts[c]}`).join(' ')}`);
+
+  if ((counts['AUTO-SAFE-NOT-RUN'] ?? 0) > 0) {
+    say(`Lý do auto-safe chưa chạy (mới nhất): ${readAutoSafeNotRunReasons(stateDir).join(', ')}`);
+  }
 
   const history = readApplyHistory(stateDir);
   const latest = history.valid ? history.receipts[history.receipts.length - 1] : undefined;

@@ -49,13 +49,13 @@ interface Sandbox {
   configPath: string;
 }
 
-async function buildSandbox(): Promise<Sandbox> {
+async function buildSandbox(routerDirOverride?: string): Promise<Sandbox> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-tick-autosafe-add-'));
   DIRS.push(root);
   const stateDir = path.join(root, 'state');
   const home = path.join(root, 'home');
   const cfgHome = path.join(root, 'cfg');
-  const routerDir = path.join(root, 'router');
+  const routerDir = routerDirOverride ?? path.join(root, 'router');
   for (const d of [stateDir, home, path.join(cfgHome, 'routersync'), routerDir]) fs.mkdirSync(d, { recursive: true });
   // A non-default ranking policy file is required before any auto-safe addition may write.
   fs.writeFileSync(path.join(cfgHome, 'routersync', 'ranking.yaml'), 'version: 1\n', 'utf8');
@@ -229,13 +229,14 @@ const SABOTAGE_OMNI_STEP = `
 `;
 
 /** OmniRoute-only sandbox: fake DB with the real adapter schema, consent granted for router:omniroute/<combo>. */
-async function buildOmniSandbox(opts?: { allowAutoSafeAdditions?: boolean }): Promise<Sandbox> {
+async function buildOmniSandbox(opts?: { allowAutoSafeAdditions?: boolean; routerDirOverride?: string }): Promise<Sandbox> {
+  const routerDirOverride = opts?.routerDirOverride;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-tick-autosafe-omni-'));
   DIRS.push(root);
   const stateDir = path.join(root, 'state');
   const home = path.join(root, 'home');
   const cfgHome = path.join(root, 'cfg');
-  const routerDir = path.join(root, 'router');
+  const routerDir = routerDirOverride ?? path.join(root, 'router');
   for (const d of [stateDir, home, path.join(cfgHome, 'routersync'), routerDir]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(cfgHome, 'routersync', 'ranking.yaml'), 'version: 1\n', 'utf8');
   vi.stubEnv('ROUTERSYNC_STATE_DIR', stateDir);
@@ -789,3 +790,177 @@ describe('tick auto-safe block 1b OmniRoute path', () => {
     }
   });
 });
+describe('tick auto-safe transparency: AUTO-SAFE-NOT-RUN (C173)', () => {
+  const readInboxItems = (stateDir: string): Array<{ id: string; title: string; type: string; label?: string; body: string }> => {
+    const raw = JSON.parse(fs.readFileSync(path.join(stateDir, 'inbox.json'), 'utf8')) as { items: never[] };
+    return raw.items;
+  };
+
+  it('emits exactly one deduplicated warning when the ranking policy file is missing, across repeated ticks', async () => {
+    const sb = await buildSandbox();
+    fs.rmSync(path.join(sb.root, 'cfg', 'routersync', 'ranking.yaml'));
+    const before = comboModels(sb.dbPath);
+    await runAutoSafeTick(sb);
+    await runAutoSafeTick(sb);
+    await runAutoSafeTick(sb);
+
+    // Gate defaults are unchanged: nothing was added and no ranking file was created.
+    expect(comboModels(sb.dbPath)).toEqual(before);
+    expect(fs.existsSync(path.join(sb.root, 'cfg', 'routersync', 'ranking.yaml'))).toBe(false);
+
+    const notRun = readInboxItems(sb.stateDir).filter((i) => i.label === 'AUTO-SAFE-NOT-RUN');
+    expect(notRun).toHaveLength(1);
+    expect(notRun[0]?.id).toBe('auto-safe-not-run-MISSING_RANKING_POLICY');
+    expect(notRun[0]?.title).toBe('[AUTO-SAFE-NOT-RUN] MISSING_RANKING_POLICY');
+    expect(notRun[0]?.type).toBe('warning');
+    expect(notRun[0]?.body).not.toContain(sb.root);
+    expect(notRun[0]?.body).not.toContain(os.homedir());
+  });
+
+  it('emits no AUTO-SAFE-NOT-RUN item when the ranking policy exists and additions are allowed to run', async () => {
+    const sb = await buildSandbox();
+    await runAutoSafeTick(sb);
+    const items = fs.existsSync(path.join(sb.stateDir, 'inbox.json')) ? readInboxItems(sb.stateDir) : [];
+    expect(items.filter((i) => i.label === 'AUTO-SAFE-NOT-RUN')).toHaveLength(0);
+  });
+
+  /** Runs `body` with a router DB directory inside the worktree (outside os.tmpdir()), always removed in `finally`. */
+  const withOutsideTmpRouterDir = async (body: (routerDir: string) => Promise<void>): Promise<void> => {
+    const routerDir = path.join(process.cwd(), `.tmp-sandbox-outside-test-${Date.now()}-${process.pid}`);
+    fs.mkdirSync(routerDir, { recursive: true });
+    try {
+      // The live-write opt-in must be off so the sandbox gate refuses a DB outside os.tmpdir().
+      vi.stubEnv('ROUTERSYNC_ALLOW_LIVE_ROUTER_WRITE', '');
+      const rel = path.relative(fs.realpathSync(os.tmpdir()), fs.realpathSync(routerDir));
+      // Different Windows drives yield an absolute relative path instead of a '..' prefix.
+      expect(path.isAbsolute(rel) || rel.startsWith('..')).toBe(true);
+      await body(routerDir);
+    } finally {
+      fs.rmSync(routerDir, { recursive: true, force: true });
+    }
+  };
+
+  const expectSingleNotRunItem = (sb: Sandbox, reason: string, forbiddenFragments: string[]): void => {
+    const notRun = readInboxItems(sb.stateDir).filter((i) => i.label === 'AUTO-SAFE-NOT-RUN');
+    expect(notRun).toHaveLength(1);
+    expect(notRun[0]?.id).toBe(`auto-safe-not-run-${reason}`);
+    expect(notRun[0]?.title).toBe(`[AUTO-SAFE-NOT-RUN] ${reason}`);
+    expect(notRun[0]?.type).toBe('warning');
+    for (const fragment of forbiddenFragments) expect(JSON.stringify(notRun[0])).not.toContain(fragment);
+  };
+
+  it('emits exactly one deduplicated SANDBOX_OUTSIDE_TMPDIR warning for a 9router DB outside os.tmpdir(), across repeated ticks', async () => {
+    await withOutsideTmpRouterDir(async (routerDir) => {
+      const sb = await buildSandbox(routerDir);
+      const before = comboModels(sb.dbPath);
+      await runAutoSafeTick(sb);
+      await runAutoSafeTick(sb);
+      await runAutoSafeTick(sb);
+
+      expect(comboModels(sb.dbPath)).toEqual(before);
+      expectSingleNotRunItem(sb, 'SANDBOX_OUTSIDE_TMPDIR', [routerDir, process.cwd(), sb.root, os.homedir()]);
+    });
+  });
+
+  it('emits exactly one deduplicated SANDBOX_OUTSIDE_TMPDIR warning for an OmniRoute DB outside os.tmpdir(), across repeated ticks', async () => {
+    await withOutsideTmpRouterDir(async (routerDir) => {
+      const sb = await buildOmniSandbox({ allowAutoSafeAdditions: true, routerDirOverride: routerDir });
+      const before = omniComboModels(sb.dbPath);
+      await runAutoSafeTick(sb);
+      await runAutoSafeTick(sb);
+      await runAutoSafeTick(sb);
+
+      expect(omniComboModels(sb.dbPath)).toEqual(before);
+      expectSingleNotRunItem(sb, 'SANDBOX_OUTSIDE_TMPDIR', [routerDir, process.cwd(), sb.root, os.homedir()]);
+    });
+  });
+
+  it('emits exactly one deduplicated DETECTION_HISTORY_CAP_EXCEEDED warning when the detection history is at its cap, across repeated ticks', async () => {
+    const sb = await buildSandbox();
+    const before = comboModels(sb.dbPath);
+    // 500 open (non-terminal) episodes are never pruned, so the persisted cap error stays in force.
+    const openEpisodes = Array.from({ length: 500 }, (_, index) => ({
+      episodeId: `ep-cap-fixture-${index}`,
+      provider: 'cap-fixture',
+      modelId: `model-${index}`,
+      fullStep: `cap-fixture/model-${index}`,
+      status: 'model_pending',
+      scanStartedAt: T0,
+      modelPendingAt: T0,
+      detectionMs: 1,
+      targetsAffected: [`router:9router/${COMBO}`],
+    }));
+    fs.writeFileSync(
+      path.join(sb.stateDir, 'tick-catalog.json'),
+      JSON.stringify({
+        version: 1,
+        updatedAt: T0,
+        providers: {},
+        detectionHistoryError: 'DETECTION_HISTORY_CAP_EXCEEDED',
+        absenceDetections: openEpisodes,
+        officialNoticeDetections: [],
+      }),
+      'utf8'
+    );
+    await runAutoSafeTick(sb);
+    await runAutoSafeTick(sb);
+
+    expect(comboModels(sb.dbPath)).toEqual(before);
+    expectSingleNotRunItem(sb, 'DETECTION_HISTORY_CAP_EXCEEDED', [sb.root, os.homedir()]);
+  });
+
+  it('R2: an arbitrary non-sandbox error in the addition branch does NOT emit SANDBOX_OUTSIDE_TMPDIR', async () => {
+    const sb = await buildSandbox();
+    // Break the router DB schema so the addition branch throws a plain SQLite error (code SQLITE_ERROR), not the sandbox gate error.
+    const db = new Database(sb.dbPath);
+    try {
+      db.exec('DROP TABLE _meta');
+    } finally {
+      db.close();
+    }
+    await runAutoSafeTick(sb);
+    await runAutoSafeTick(sb);
+
+    const inboxPath = path.join(sb.stateDir, 'inbox.json');
+    const items = fs.existsSync(inboxPath) ? readInboxItems(sb.stateDir) : [];
+    expect(items.filter((i) => i.title === '[AUTO-SAFE-NOT-RUN] SANDBOX_OUTSIDE_TMPDIR')).toHaveLength(0);
+    expect(items.filter((i) => i.label === 'AUTO-SAFE-NOT-RUN' && i.id.endsWith('SANDBOX_OUTSIDE_TMPDIR'))).toHaveLength(0);
+  });
+
+  it('R4: DETECTION_HISTORY_CAP_EXCEEDED without effective auto-safe consent does NOT emit the AUTO-SAFE-NOT-RUN warning', async () => {
+    const sb = await buildSandbox();
+    // Remove the granted standing consent so no auto-safe consent is in force.
+    fs.rmSync(path.join(sb.stateDir, 'standing-consent.json'), { force: true });
+    const before = comboModels(sb.dbPath);
+    const openEpisodes = Array.from({ length: 500 }, (_, index) => ({
+      episodeId: `ep-cap-fixture-${index}`,
+      provider: 'cap-fixture',
+      modelId: `model-${index}`,
+      fullStep: `cap-fixture/model-${index}`,
+      status: 'model_pending',
+      scanStartedAt: T0,
+      modelPendingAt: T0,
+      detectionMs: 1,
+      targetsAffected: [`router:9router/${COMBO}`],
+    }));
+    fs.writeFileSync(
+      path.join(sb.stateDir, 'tick-catalog.json'),
+      JSON.stringify({
+        version: 1,
+        updatedAt: T0,
+        providers: {},
+        detectionHistoryError: 'DETECTION_HISTORY_CAP_EXCEEDED',
+        absenceDetections: openEpisodes,
+        officialNoticeDetections: [],
+      }),
+      'utf8'
+    );
+    await runAutoSafeTick(sb);
+    await runAutoSafeTick(sb);
+
+    expect(comboModels(sb.dbPath)).toEqual(before);
+    const inboxPath = path.join(sb.stateDir, 'inbox.json');
+    const items = fs.existsSync(inboxPath) ? readInboxItems(sb.stateDir) : [];
+    expect(items.filter((i) => i.title === '[AUTO-SAFE-NOT-RUN] DETECTION_HISTORY_CAP_EXCEEDED')).toHaveLength(0);
+    expect(items.filter((i) => i.label === 'AUTO-SAFE-NOT-RUN')).toHaveLength(0);
+  });});
