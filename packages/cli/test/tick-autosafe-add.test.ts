@@ -789,3 +789,37 @@ describe('tick auto-safe block 1b OmniRoute path', () => {
     }
   });
 });
+describe('tick auto-safe transparency: AUTO-SAFE-NOT-RUN (C173)', () => {
+  const readInboxItems = (stateDir: string): Array<{ id: string; title: string; type: string; label?: string; body: string }> => {
+    const raw = JSON.parse(fs.readFileSync(path.join(stateDir, 'inbox.json'), 'utf8')) as { items: never[] };
+    return raw.items;
+  };
+
+  it('emits exactly one deduplicated warning when the ranking policy file is missing, across repeated ticks', async () => {
+    const sb = await buildSandbox();
+    fs.rmSync(path.join(sb.root, 'cfg', 'routersync', 'ranking.yaml'));
+    const before = comboModels(sb.dbPath);
+    await runAutoSafeTick(sb);
+    await runAutoSafeTick(sb);
+    await runAutoSafeTick(sb);
+
+    // Gate defaults are unchanged: nothing was added and no ranking file was created.
+    expect(comboModels(sb.dbPath)).toEqual(before);
+    expect(fs.existsSync(path.join(sb.root, 'cfg', 'routersync', 'ranking.yaml'))).toBe(false);
+
+    const notRun = readInboxItems(sb.stateDir).filter((i) => i.label === 'AUTO-SAFE-NOT-RUN');
+    expect(notRun).toHaveLength(1);
+    expect(notRun[0]?.id).toBe('auto-safe-not-run-MISSING_RANKING_POLICY');
+    expect(notRun[0]?.title).toBe('[AUTO-SAFE-NOT-RUN] MISSING_RANKING_POLICY');
+    expect(notRun[0]?.type).toBe('warning');
+    expect(notRun[0]?.body).not.toContain(sb.root);
+    expect(notRun[0]?.body).not.toContain(os.homedir());
+  });
+
+  it('emits no AUTO-SAFE-NOT-RUN item when the ranking policy exists and additions are allowed to run', async () => {
+    const sb = await buildSandbox();
+    await runAutoSafeTick(sb);
+    const items = fs.existsSync(path.join(sb.stateDir, 'inbox.json')) ? readInboxItems(sb.stateDir) : [];
+    expect(items.filter((i) => i.label === 'AUTO-SAFE-NOT-RUN')).toHaveLength(0);
+  });
+});
