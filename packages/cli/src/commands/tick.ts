@@ -1178,8 +1178,18 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     const fieldProviderTelemetry: TickFieldProviderTelemetry[] = [];
     const tickCfgDirEarly = loadedConfigFilePath ? path.dirname(path.resolve(loadedConfigFilePath)) : undefined;
     const nineCfgEarly = config.routers.find((r) => r.adapter === '9router');
-    const nineDbEarly = nineCfgEarly ? (nineCfgEarly.db?.path?.trim() ? resolveSingleConfiguredDbPath(nineCfgEarly.db.path.trim(), tickCfgDirEarly) : locateRouterDb('9router')) : undefined;
-    const nineCompat = nineCfgEarly ? probeNineRouterDbCompatibility(nineDbEarly, 'write') : undefined;
+    let nineCompat: ReturnType<typeof probeNineRouterDbCompatibility> | undefined;
+    if (nineCfgEarly) {
+      try {
+        const rawEarlyDb = nineCfgEarly.db?.path?.trim();
+        nineCompat = probeNineRouterDbCompatibility(
+          rawEarlyDb ? resolveSingleConfiguredDbPath(rawEarlyDb, tickCfgDirEarly) : locateRouterDb('9router'),
+          'write'
+        );
+      } catch {
+        nineCompat = probeNineRouterDbCompatibility(undefined, 'write');
+      }
+    }
     let views: Awaited<ReturnType<typeof buildViews>>;
     try {
       views = await buildViews(config, 'all');
@@ -1258,10 +1268,14 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     const tickDbPaths: Partial<Record<ComboRouterKind, string>> = {};
     for (const rCfg of config.routers) {
       if (rCfg.adapter === '9router' || rCfg.adapter === 'omniroute') {
-        const rawDbPath = rCfg.db?.path?.trim();
-        tickDbPaths[rCfg.adapter] = rawDbPath
-          ? resolveSingleConfiguredDbPath(rawDbPath, tickConfigDir)
-          : locateRouterDb(rCfg.adapter);
+        try {
+          const rawDbPath = rCfg.db?.path?.trim();
+          tickDbPaths[rCfg.adapter] = rawDbPath
+            ? resolveSingleConfiguredDbPath(rawDbPath, tickConfigDir)
+            : locateRouterDb(rCfg.adapter);
+        } catch {
+          // Degrade gracefully when locateRouterDb fails
+        }
       }
     }
     const tickSyncStateDir = options.env ? resolveSyncStateDirReadOnly(options.env) : undefined;
