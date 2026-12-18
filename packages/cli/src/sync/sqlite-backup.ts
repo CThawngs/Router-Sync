@@ -11,6 +11,8 @@ import { pruneRouterBackupsSafely } from './write.js';
 
 export const DEFAULT_SQLITE_BACKUP_RETENTION = 5;
 export const BRANCH2_BACKUP_PREFIX = 'branch2-9router';
+export const DEFAULT_BACKUP_WARN_MAX_FILES = 10;
+export const DEFAULT_BACKUP_WARN_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 
 export interface SqliteBackupFileEntry { name: string; path: string; bytes: number; mtimeMs: number; }
 export interface CreateOnlineSqliteBackupResult { path: string; bytes: number; quickCheck: 'ok'; prunedPaths: string[]; }
@@ -44,6 +46,50 @@ export function resolveBackupsDirForState(stateDir: string, explicitBackupsDir?:
   if (explicitBackupsDir) return path.resolve(explicitBackupsDir);
   const def = defaultBackupsDir();
   return isInsideOsTmpDir(stateDir) && !isInsideOsTmpDir(def) ? path.join(path.resolve(stateDir), 'backups-branch2') : def;
+}
+
+export interface InspectSqliteBackupUsageOptions {
+  backupsDir?: string | undefined;
+  maxFiles?: number | undefined;
+  maxBytes?: number | undefined;
+}
+
+export interface SqliteBackupUsageReport {
+  fileCount: number;
+  totalBytes: number;
+  formattedSize: string;
+  maxFiles: number;
+  maxBytes: number;
+  countExceeded: boolean;
+  bytesExceeded: boolean;
+  exceeded: boolean;
+  reasonCodes: Array<'BACKUP_COUNT_EXCEEDED' | 'BACKUP_SIZE_EXCEEDED'>;
+  warningMessage: string;
+}
+
+function formatBackupBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+/** Strictly read-only backup count & size check across all `*.sqlite` backups (`0` writes, `0` deletions). */
+export function inspectSqliteBackupUsage(options: InspectSqliteBackupUsageOptions = {}): SqliteBackupUsageReport {
+  const files = listSqliteBackups(options.backupsDir);
+  const fileCount = files.length;
+  const totalBytes = files.reduce((sum, entry) => sum + entry.bytes, 0);
+  const maxFiles = options.maxFiles !== undefined ? Math.max(1, Math.floor(options.maxFiles)) : DEFAULT_BACKUP_WARN_MAX_FILES;
+  const maxBytes = options.maxBytes !== undefined ? Math.max(1, Math.floor(options.maxBytes)) : DEFAULT_BACKUP_WARN_MAX_BYTES;
+  const countExceeded = fileCount >= maxFiles;
+  const bytesExceeded = totalBytes >= maxBytes;
+  const exceeded = countExceeded || bytesExceeded;
+  const reasonCodes: Array<'BACKUP_COUNT_EXCEEDED' | 'BACKUP_SIZE_EXCEEDED'> = [];
+  if (countExceeded) reasonCodes.push('BACKUP_COUNT_EXCEEDED');
+  if (bytesExceeded) reasonCodes.push('BACKUP_SIZE_EXCEEDED');
+  const formattedSize = formatBackupBytes(totalBytes);
+  const warningMessage = exceeded
+    ? `[BACKUP-USAGE-WARNING] SQLite backups reached warning threshold: files=${fileCount}/${maxFiles}, totalSize=${formattedSize}/${formatBackupBytes(maxBytes)}. Warning-only (0 files deleted); preview safe cleanup read-only via planRouterBackupPrune.`
+    : '';
+  return { fileCount, totalBytes, formattedSize, maxFiles, maxBytes, countExceeded, bytesExceeded, exceeded, reasonCodes, warningMessage };
 }
 
 export function listSqliteBackups(explicitBackupsDir?: string): SqliteBackupFileEntry[] {

@@ -33,6 +33,7 @@ import {
 } from '@routersync/core';
 import type { ConsentGrantOptions, ConsentRevokeOptions } from './consent.js';
 import type { RunScheduleCommandOptions } from './schedule.js';
+import { inspectSqliteBackupUsage, resolveBackupsDirForState } from '../sync/sqlite-backup.js';
 
 export const AUTO_DEFAULT_TARGET = 'router:9router/9Router-Agent';
 export const AUTO_DEFAULT_DAYS = 7;
@@ -83,6 +84,7 @@ export interface AutoScheduleRequest {
 
 export interface AutoDeps {
   stateDir?: string | undefined;
+  backupsDir?: string | undefined;
   platform?: NodeJS.Platform | undefined;
   out?: ((line: string) => void) | undefined;
   err?: ((line: string) => void) | undefined;
@@ -98,6 +100,9 @@ export interface AutoDeps {
 
 export interface AutoStatusOptions {
   stateDir?: string | undefined;
+  backupsDir?: string | undefined;
+  backupWarnMaxFiles?: number | undefined;
+  backupWarnMaxBytes?: number | undefined;
 }
 
 export interface AutoEnableOptions {
@@ -347,6 +352,16 @@ export async function runAutoStatusCommand(
 
   if ((counts['AUTO-SAFE-NOT-RUN'] ?? 0) > 0) {
     say(`Lý do auto-safe chưa chạy (mới nhất): ${readAutoSafeNotRunReasons(stateDir).join(', ')}`);
+  }
+
+  const backupUsage = inspectSqliteBackupUsage({
+    backupsDir: resolveBackupsDirForState(stateDir, deps.backupsDir ?? options.backupsDir),
+    maxFiles: options.backupWarnMaxFiles,
+    maxBytes: options.backupWarnMaxBytes,
+  });
+  say(`Sao lưu SQLite: ${backupUsage.fileCount} tệp (${backupUsage.formattedSize})`);
+  if (backupUsage.exceeded) {
+    say(backupUsage.warningMessage);
   }
 
   const history = readApplyHistory(stateDir);
