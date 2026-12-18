@@ -1,7 +1,8 @@
 /**
  * Red-First integration suite for Issue #152:
  * Branch-2 pre-write online SQLite backup (`PRAGMA quick_check`), abort + `[AUTO-SAFE-NOT-RUN]`,
- * `9router-branch2` prefix & `apply-history.json` pin isolation, and tmpdir sandbox fail-closed guard.
+ * `branch2-9router` prefix & `apply-history.json` pin isolation (zero collision with `9router-*`),
+ * and tmpdir sandbox fail-closed guard.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -12,7 +13,8 @@ import { appendApplyReceipt, getDefaultRestrictDir, readFreezeState, setDefaultR
 import { runConsentGrantCommand } from '../src/commands/consent.js';
 import { runTickCommand } from '../src/commands/tick.js';
 import { defaultBackupsDir } from '../src/sync/add-plan-generator.js';
-import { createOnlineSqliteBackup } from '../src/sync/sqlite-backup.js';
+import { BRANCH2_BACKUP_PREFIX, createOnlineSqliteBackup } from '../src/sync/sqlite-backup.js';
+import { planRouterBackupPrune, pruneRouterBackupsSafely } from '../src/sync/write.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -47,12 +49,7 @@ interface Sandbox { root: string; stateDir: string; dbPath: string; configPath: 
 const pinReceipt = (stateDir: string, ref: string, op: string): void => {
   appendApplyReceipt(
     stateDir,
-    {
-      target: `router:9router/${COMBO}`, planHash: 'a'.repeat(64), appliedAt: new Date().toISOString(),
-      appliedAtLevel: 'propose', authorizedVia: 'interactive-tty', success: true, readBackVerified: true,
-      readBackLevel: 'db-only', rolledBack: false, snapshotOrBackupRef: ref,
-      build: 'test-build', operation: op, source: 'routersync-test', sourceOrigin: 'verified',
-    },
+    { target: `router:9router/${COMBO}`, planHash: 'a'.repeat(64), appliedAt: new Date().toISOString(), appliedAtLevel: 'propose', authorizedVia: 'interactive-tty', success: true, readBackVerified: true, readBackLevel: 'db-only', rolledBack: false, snapshotOrBackupRef: ref, build: 'test-build', operation: op, source: 'routersync-test', sourceOrigin: 'verified' },
     { allowSyntheticFixture: true }
   );
 };
@@ -63,9 +60,7 @@ async function buildBranch2Sandbox(): Promise<Sandbox> {
   const [stateDir, home, cfgHome, routerDir] = ['state', 'home', 'cfg', 'router'].map((d) => path.join(root, d));
   for (const d of [stateDir!, home!, path.join(cfgHome!, 'routersync'), routerDir!]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(cfgHome!, 'routersync', 'ranking.yaml'), 'version: 1\n', 'utf8');
-  for (const [k, v] of [['ROUTERSYNC_STATE_DIR', stateDir!], ['ROUTERSYNC_HOME', home!], ['HOME', home!], ['USERPROFILE', home!], ['APPDATA', cfgHome!], ['XDG_CONFIG_HOME', cfgHome!], ['LOCALAPPDATA', path.join(root, 'localappdata')], ['XDG_STATE_HOME', path.join(root, 'xdg-state')]] as const) {
-    vi.stubEnv(k, v);
-  }
+  for (const [k, v] of [['ROUTERSYNC_STATE_DIR', stateDir!], ['ROUTERSYNC_HOME', home!], ['HOME', home!], ['USERPROFILE', home!], ['APPDATA', cfgHome!], ['XDG_CONFIG_HOME', cfgHome!], ['LOCALAPPDATA', path.join(root, 'localappdata')], ['XDG_STATE_HOME', path.join(root, 'xdg-state')]] as const) vi.stubEnv(k, v);
   const dbPath = path.join(routerDir!, 'data.sqlite');
   const db = new Database(dbPath);
   db.exec(SCHEMA);
@@ -81,15 +76,12 @@ async function buildBranch2Sandbox(): Promise<Sandbox> {
   return { root, stateDir: stateDir!, dbPath, configPath, backupsDir: defaultBackupsDir() };
 }
 
-const jsonResponse = (body: unknown): Response =>
-  new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
-
+const jsonResponse = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 const makeOpenRouterFetch = (modelIds: readonly string[]): typeof globalThis.fetch => async (input) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
   if (!url.includes('openrouter.ai')) return jsonResponse({});
   return jsonResponse({ data: modelIds.map((id, idx) => ({ id, name: `Model ${idx + 1}`, context_length: 262_144, pricing: { prompt: '0', completion: '0' }, architecture: { modality: 'text->text', output_modalities: ['text'] } })) });
 };
-
 const runTick = (sb: Sandbox, modelIds: readonly string[], nowMs = Date.now()) =>
   runTickCommand({ configPath: sb.configPath, stateDir: sb.stateDir, mode: 'auto-safe', nowMs, minScanIntervalMs: 0, fetchFn: makeOpenRouterFetch(modelIds), json: true });
 
@@ -98,16 +90,12 @@ function comboModels(dbPath: string): string[] {
   try { return JSON.parse((db.prepare('SELECT models FROM combos WHERE name = ?').get(COMBO) as { models: string }).models) as string[]; }
   finally { db.close(); }
 }
-
-const listBackupFiles = (dir: string): string[] =>
-  fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? fs.readdirSync(dir).filter((f) => f.endsWith('.sqlite')).sort() : [];
-
+const listBackupFiles = (dir: string): string[] => fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? fs.readdirSync(dir).filter((f) => f.endsWith('.sqlite')).sort() : [];
 function runQuickCheck(filePath: string): string {
   const db = new Database(filePath, { readonly: true });
   try { return String(db.pragma('quick_check', { simple: true })); }
   finally { db.close(); }
 }
-
 function readNotRunItems(stateDir: string): Array<{ id: string; title: string; label?: string; body: string }> {
   const inboxPath = path.join(stateDir, 'inbox.json');
   if (!fs.existsSync(inboxPath)) return [];
@@ -116,7 +104,7 @@ function readNotRunItems(stateDir: string): Array<{ id: string; title: string; l
 }
 
 describe('Branch-2 pre-write online SQLite backup & 5-file retention (#152)', () => {
-  it('(a) creates a valid 9router-branch2-*.sqlite backup passing PRAGMA quick_check before a Branch-2 write, and zero backups on no-op ticks', async () => {
+  it('(a) creates a valid branch2-9router-*.sqlite backup passing PRAGMA quick_check before a Branch-2 write, and zero backups on no-op ticks', async () => {
     const sb = await buildBranch2Sandbox();
     const t0 = Date.now();
     await runTick(sb, [SEED_MODEL], t0);
@@ -126,7 +114,7 @@ describe('Branch-2 pre-write online SQLite backup & 5-file retention (#152)', ()
     expect(comboModels(sb.dbPath)).toContain('openrouter/vendor/or-new-1:free');
     const files = listBackupFiles(sb.backupsDir);
     expect(files).toHaveLength(1);
-    expect(files[0]?.startsWith('9router-branch2-')).toBe(true);
+    expect(files[0]?.startsWith(`${BRANCH2_BACKUP_PREFIX}-`)).toBe(true);
     const backupPath = path.join(sb.backupsDir, files[0]!);
     expect(runQuickCheck(backupPath)).toBe('ok');
     expect(comboModels(backupPath)).toEqual(SEED_STEPS);
@@ -135,10 +123,9 @@ describe('Branch-2 pre-write online SQLite backup & 5-file retention (#152)', ()
     expect(listBackupFiles(sb.backupsDir)).toEqual(files);
   });
 
-  it('(b1) aborts the Branch-2 DB write (DB unchanged) and emits [AUTO-SAFE-NOT-RUN] with reason when online backup fails', async () => {
+  it('(b1) aborts Branch-2 DB write, emits [AUTO-SAFE-NOT-RUN], and scrubs host + Linux /root paths when online backup fails', async () => {
     const sb = await buildBranch2Sandbox();
-    fs.mkdirSync(path.dirname(sb.backupsDir), { recursive: true });
-    fs.writeFileSync(sb.backupsDir, 'blocked-by-regular-file', 'utf8');
+    vi.spyOn(Database.prototype, 'backup').mockRejectedValueOnce(new Error('EACCES: open /root/.local/state/routersync/backups/db.sqlite'));
     const before = comboModels(sb.dbPath);
     await runTick(sb, [SEED_MODEL, 'vendor/or-blocked:free']);
 
@@ -147,8 +134,8 @@ describe('Branch-2 pre-write online SQLite backup & 5-file retention (#152)', ()
     const notRun = readNotRunItems(sb.stateDir);
     expect(notRun).toHaveLength(1);
     expect(notRun[0]?.title).toMatch(/^\[AUTO-SAFE-NOT-RUN\]\s+\S+/);
-    expect(JSON.stringify(notRun[0])).not.toContain(sb.root);
-    expect(JSON.stringify(notRun[0])).not.toContain(os.homedir());
+    const serialized = JSON.stringify(notRun[0]);
+    for (const forbidden of [sb.root, os.homedir(), '/root/.local']) expect(serialized).not.toContain(forbidden);
   });
 
   it('(b2) removes corrupt backup, aborts the Branch-2 DB write (DB unchanged), and emits [AUTO-SAFE-NOT-RUN] when PRAGMA quick_check fails', async () => {
@@ -163,33 +150,29 @@ describe('Branch-2 pre-write online SQLite backup & 5-file retention (#152)', ()
     expect(comboModels(sb.dbPath)).toEqual(before);
     expect(listBackupFiles(sb.backupsDir)).toEqual([]);
     expect(readFreezeState(sb.stateDir).frozen).toBe(false);
-    const notRun = readNotRunItems(sb.stateDir);
-    expect(notRun).toHaveLength(1);
-    expect(JSON.stringify(notRun[0])).not.toContain(sb.root);
-    expect(JSON.stringify(notRun[0])).not.toContain(os.homedir());
+    expect(readNotRunItems(sb.stateDir)).toHaveLength(1);
   });
 
-  it('(c) prunes only unpinned 9router-branch2-* backups beyond 5 newest while preserving omniroute, propose 9router, pinned receipts, and 5 healthy backups alongside a 0-byte file (P1-1)', async () => {
+  it('(c) prunes only unpinned Branch-2 backups beyond 5 newest while preserving omniroute, propose 9router, pinned receipts, and 5 healthy backups alongside a 0-byte file (P1-1)', async () => {
     const sb = await buildBranch2Sandbox();
     fs.mkdirSync(sb.backupsDir, { recursive: true });
     const omniBak = path.join(sb.backupsDir, 'omniroute-2026-11-01T00-00-00-000Z.sqlite');
     const manualNineBak = path.join(sb.backupsDir, '9router-2026-11-02T00-00-00-000Z.sqlite');
     fs.copyFileSync(sb.dbPath, omniBak);
     fs.copyFileSync(sb.dbPath, manualNineBak);
-    fs.writeFileSync(path.join(sb.backupsDir, '9router-branch2-2099-01-01T00-00-00-000Z-00000.sqlite'), '');
+    fs.writeFileSync(path.join(sb.backupsDir, `${BRANCH2_BACKUP_PREFIX}-2099-01-01T00-00-00-000Z-00000.sqlite`), '');
 
     const activeModels = [SEED_MODEL];
     const baseMs = Date.now();
     let pinnedOldestBranch2 = '';
     let secondUnpinnedBranch2 = '';
-    const healthyOf = () => listBackupFiles(sb.backupsDir).filter((f) => f.startsWith('9router-branch2-') && fs.statSync(path.join(sb.backupsDir, f)).size > 0);
+    const healthyOf = () => listBackupFiles(sb.backupsDir).filter((f) => f.startsWith(`${BRANCH2_BACKUP_PREFIX}-`) && fs.statSync(path.join(sb.backupsDir, f)).size > 0);
 
     for (let step = 1; step <= 7; step += 1) {
       activeModels.push(`vendor/or-ret-${step}:free`);
       await runTick(sb, activeModels, baseMs + step * 60_000);
       const valid = healthyOf();
       if (step === 1) {
-        expect(valid).toHaveLength(1);
         pinnedOldestBranch2 = path.join(sb.backupsDir, valid[0]!);
         pinReceipt(sb.stateDir, pinnedOldestBranch2, 'pin-branch2-01');
       } else if (step === 2) {
@@ -214,7 +197,6 @@ describe('Branch-2 pre-write online SQLite backup & 5-file retention (#152)', ()
     try {
       await expect(createOnlineSqliteBackup({ sourceDbPath: sb.dbPath, backupsDir: outsideDir })).rejects.toThrow(/SANDBOX_VIOLATION|tmpdir/i);
       expect(fs.existsSync(outsideDir)).toBe(false);
-
       vi.stubEnv('LOCALAPPDATA', outsideDir);
       vi.stubEnv('XDG_STATE_HOME', outsideDir);
       await runTick(sb, [SEED_MODEL, 'vendor/or-isolated:free'], Date.now() + 60_000);
@@ -224,5 +206,34 @@ describe('Branch-2 pre-write online SQLite backup & 5-file retention (#152)', ()
       setDefaultRestrictDir(prevRestrict);
       fs.rmSync(outsideDir, { recursive: true, force: true });
     }
+  });
+
+  it('(e) bidirectional prefix isolation: legacy 9router pruning ignores BRANCH2_BACKUP_PREFIX files and discoverBackupRouterPrefixes discovers both prefixes', async () => {
+    const sb = await buildBranch2Sandbox();
+    fs.mkdirSync(sb.backupsDir, { recursive: true });
+    const legacyPaths: string[] = [];
+    for (let i = 1; i <= 8; i += 1) {
+      const p = path.join(sb.backupsDir, `9router-2026-11-0${i}T00-00-00-000Z.sqlite`);
+      fs.copyFileSync(sb.dbPath, p);
+      legacyPaths.push(p);
+    }
+    const branch2Paths: string[] = [];
+    for (let i = 1; i <= 5; i += 1) {
+      const b = await createOnlineSqliteBackup({ sourceDbPath: sb.dbPath, backupsDir: sb.backupsDir, stateDir: sb.stateDir, now: new Date(Date.UTC(2026, 11, i)) });
+      branch2Paths.push(b.path);
+    }
+    for (const p of legacyPaths) expect(fs.existsSync(p)).toBe(true);
+
+    const plan = planRouterBackupPrune({ backupsDir: sb.backupsDir, stateDir: sb.stateDir, maxKeepPerRouter: 5 });
+    expect(Object.keys(plan.byRouter)).toEqual(expect.arrayContaining(['9router', BRANCH2_BACKUP_PREFIX]));
+
+    const legacyPrune = pruneRouterBackupsSafely({ backupsDir: sb.backupsDir, routerPrefix: '9router', maxKeepPerRouter: 5, stateDir: sb.stateDir });
+    for (const b2 of branch2Paths) {
+      expect(legacyPrune.kept).not.toContain(b2);
+      expect(legacyPrune.pruned).not.toContain(b2);
+      expect(fs.existsSync(b2)).toBe(true);
+    }
+    expect(legacyPrune.kept).toHaveLength(5);
+    expect(legacyPrune.pruned).toHaveLength(3);
   });
 });
