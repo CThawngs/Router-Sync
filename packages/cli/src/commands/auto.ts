@@ -19,12 +19,17 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   MAX_CONSENT_TTL_DAYS,
+  STANDING_CONSENT_FILENAME,
+  atomicWriteFileSync,
   buildDailyDigestReport,
+  canonicalJsonStringify,
   parseTargetScope,
   readApplyHistory,
+  readConsentSigningKeyIfPresent,
   readFreezeState,
   readStandingConsent,
   resolveControlStateDir,
+  verifyHmacSha256Hex,
 } from '@routersync/core';
 import type { ConsentGrantOptions, ConsentRevokeOptions } from './consent.js';
 import type { RunScheduleCommandOptions } from './schedule.js';
@@ -387,6 +392,34 @@ function parseDays(value: number | string | undefined): number | null {
   return days;
 }
 
+function hasValidSignedConsentSnapshot(stateDir: string, snapshot: Buffer): boolean {
+  const signingKey = readConsentSigningKeyIfPresent(stateDir);
+  if (!signingKey) return false;
+  try {
+    const parsed = JSON.parse(snapshot.toString('utf8')) as Record<string, unknown>;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed['version'] !== 1 ||
+      typeof parsed['policyId'] !== 'string' ||
+      typeof parsed['updatedAt'] !== 'string' ||
+      !Array.isArray(parsed['targets']) ||
+      typeof parsed['hmacSha256'] !== 'string'
+    ) {
+      return false;
+    }
+    const canonicalPayload = canonicalJsonStringify({
+      version: 1,
+      policyId: parsed['policyId'],
+      updatedAt: parsed['updatedAt'],
+      targets: parsed['targets'],
+    });
+    return verifyHmacSha256Hex(signingKey, canonicalPayload, parsed['hmacSha256']);
+  } catch {
+    return false;
+  }
+}
+
 export async function runAutoEnableCommand(
   options: AutoEnableOptions = {},
   deps: AutoDeps = {}
@@ -443,6 +476,13 @@ export async function runAutoEnableCommand(
     return 1;
   }
 
+  const consentPath = path.join(stateDir, STANDING_CONSENT_FILENAME);
+  const priorConsent = readStandingConsent(stateDir);
+  const priorSignedSnapshot =
+    priorConsent.present && priorConsent.valid && fs.existsSync(consentPath)
+      ? fs.readFileSync(consentPath)
+      : null;
+
   // Step 1: consent grant (its own TTY gate and typed 'consent' prompt).
   say(`Bước 1/2: cấp consent auto-safe cho ${target} (${days} ngày)`);
   await grant({ target, level: 'auto-safe', days, ...(stateDirArg ? { stateDir: stateDirArg } : {}) });
@@ -463,6 +503,24 @@ export async function runAutoEnableCommand(
   }
 
   if (!installed) {
+    if (priorSignedSnapshot !== null) {
+      complain('Cài lịch thất bại hoặc bị hủy. Đang khôi phục bản ghi consent trước đó.');
+      try {
+        if (!hasValidSignedConsentSnapshot(stateDir, priorSignedSnapshot)) {
+          throw new Error('CONSENT_HMAC_INVALID');
+        }
+        atomicWriteFileSync(consentPath, priorSignedSnapshot, { mode: 0o600 });
+        if (!readStandingConsent(stateDir).valid) {
+          throw new Error('CONSENT_RESTORE_VERIFY_FAILED');
+        }
+        complain('Đã khôi phục bản ghi consent trước đó.');
+      } catch (error) {
+        complain(
+          `KHÔNG khôi phục được bản ghi consent trước đó: ${error instanceof Error ? error.message : String(error)}. Chạy \`routersync auto stop\`.`
+        );
+      }
+      return 1;
+    }
     complain('Cài lịch thất bại hoặc bị hủy. Đang thu hồi (revoke) consent vừa cấp.');
     try {
       await revoke({ target, ...(stateDirArg ? { stateDir: stateDirArg } : {}) });

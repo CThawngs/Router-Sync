@@ -13,7 +13,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { upsertStandingConsentTarget } from '@routersync/core';
+import {
+  STANDING_CONSENT_FILENAME,
+  appendApplyReceipt,
+  readStandingConsent,
+  revokeStandingConsentTarget,
+  upsertStandingConsentTarget,
+} from '@routersync/core';
 import { COMMAND_CLASSES } from '../src/command-classification.js';
 import {
   runAutoEnableCommand,
@@ -391,5 +397,158 @@ describe('auto status: AUTO-SAFE-NOT-RUN transparency (C173)', () => {
     const text = outLines.join('\n');
     expect(text).toContain('AUTO-SAFE-NOT-RUN=0');
     expect(text).not.toContain('Lý do auto-safe chưa chạy');
+  });
+});
+
+describe('auto enable: prior signed standing-consent rollback (#148)', () => {
+  const OTHER_TARGET = 'router:9router/9Router-Dev';
+
+  function seedVerifiedProposeReceipt(target: string): void {
+    appendApplyReceipt(stateDir, {
+      build: 'test@1.0.0',
+      operation: 'test-fixture',
+      source: 'vitest',
+      sourceOrigin: 'verified',
+      target,
+      planHash: `hash-verified-${target.replace(/[^a-zA-Z0-9]/g, '-')}`,
+      appliedAt: '2026-11-24T02:00:00.000Z',
+      appliedAtLevel: 'propose',
+      authorizedVia: 'interactive-tty',
+      success: true,
+      readBackVerified: true,
+      readBackLevel: 'db-only',
+      rolledBack: false,
+      snapshotOrBackupRef: 'snap-ok-148',
+    });
+  }
+
+  it('restores the exact prior signed consent file (signature-valid, newly granted target absent) when schedule install fails', async () => {
+    const priorNowMs = Date.parse('2026-12-01T00:00:00.000Z');
+    upsertStandingConsentTarget(stateDir, {
+      target: OTHER_TARGET,
+      level: 'propose',
+      ttlDays: 30,
+      nowMs: priorNowMs,
+    });
+    seedVerifiedProposeReceipt(TARGET);
+
+    const consentPath = path.join(stateDir, STANDING_CONSENT_FILENAME);
+    const priorRaw = fs.readFileSync(consentPath, 'utf8');
+    let grantedSeenDuringInstall = false;
+
+    const consentGrant = vi.fn(async (opts: { target?: string | undefined; days?: number | string | undefined }) => {
+      upsertStandingConsentTarget(stateDir, {
+        target: opts.target ?? TARGET,
+        level: 'auto-safe',
+        ttlDays: Number(opts.days ?? 7),
+      });
+    });
+    const consentRevoke = vi.fn(async (opts: { target?: string | undefined }) => {
+      revokeStandingConsentTarget(stateDir, opts.target ?? TARGET);
+    });
+    const runSchedule = vi.fn(async (opts: { dryRun?: boolean | undefined }) => {
+      if (opts.dryRun) return true;
+      const mid = readStandingConsent(stateDir);
+      grantedSeenDuringInstall =
+        mid.valid &&
+        mid.targets.some((t) => t.target === TARGET && t.level === 'auto-safe') &&
+        mid.targets.some((t) => t.target === OTHER_TARGET);
+      return false;
+    });
+
+    const code = await runAutoEnableCommand(
+      { target: TARGET, days: 7 },
+      makeDeps({ consentGrant, consentRevoke, runSchedule })
+    );
+
+    expect(code).toBe(1);
+    expect(consentGrant).toHaveBeenCalledTimes(1);
+    expect(grantedSeenDuringInstall).toBe(true);
+    expect(consentRevoke).not.toHaveBeenCalled();
+
+    const restoredRaw = fs.readFileSync(consentPath, 'utf8');
+    expect(restoredRaw).toBe(priorRaw);
+
+    const after = readStandingConsent(stateDir, priorNowMs + 1000);
+    expect(after.present).toBe(true);
+    expect(after.valid).toBe(true);
+    expect(after.targets.map((t) => t.target)).toEqual([OTHER_TARGET]);
+    expect(after.targets.some((t) => t.target === TARGET)).toBe(false);
+  });
+
+  it('restores the exact prior signed consent entry (level and expiry intact) instead of deleting it when upgrading an existing target fails at schedule install', async () => {
+    const priorNowMs = Date.parse('2026-12-01T00:00:00.000Z');
+    seedVerifiedProposeReceipt(TARGET);
+    const priorEntry = upsertStandingConsentTarget(stateDir, {
+      target: TARGET,
+      level: 'propose',
+      ttlDays: 30,
+      nowMs: priorNowMs,
+    });
+
+    const consentPath = path.join(stateDir, STANDING_CONSENT_FILENAME);
+    const priorRaw = fs.readFileSync(consentPath, 'utf8');
+
+    const consentGrant = vi.fn(async (opts: { target?: string | undefined; days?: number | string | undefined }) => {
+      upsertStandingConsentTarget(stateDir, {
+        target: opts.target ?? TARGET,
+        level: 'auto-safe',
+        ttlDays: Number(opts.days ?? 7),
+        nowMs: priorNowMs + 60_000,
+      });
+    });
+    const consentRevoke = vi.fn(async (opts: { target?: string | undefined }) => {
+      revokeStandingConsentTarget(stateDir, opts.target ?? TARGET);
+    });
+    const runSchedule = vi.fn(async (opts: { dryRun?: boolean | undefined }) => Boolean(opts.dryRun));
+
+    const code = await runAutoEnableCommand(
+      { target: TARGET, days: 7 },
+      makeDeps({ consentGrant, consentRevoke, runSchedule })
+    );
+
+    expect(code).toBe(1);
+    expect(consentGrant).toHaveBeenCalledTimes(1);
+    expect(consentRevoke).not.toHaveBeenCalled();
+    expect(fs.readFileSync(consentPath, 'utf8')).toBe(priorRaw);
+
+    const after = readStandingConsent(stateDir, priorNowMs + 1000);
+    expect(after.present).toBe(true);
+    expect(after.valid).toBe(true);
+    expect(after.targets).toHaveLength(1);
+    expect(after.targets[0]?.target).toBe(TARGET);
+    expect(after.targets[0]?.level).toBe('propose');
+    expect(after.targets[0]?.expiresAt).toBe(priorEntry.expiresAt);
+  });
+
+  it('revokes the newly granted consent cleanly when no prior consent existed and schedule install fails', async () => {
+    seedVerifiedProposeReceipt(TARGET);
+
+    const consentGrant = vi.fn(async (opts: { target?: string | undefined; days?: number | string | undefined }) => {
+      upsertStandingConsentTarget(stateDir, {
+        target: opts.target ?? TARGET,
+        level: 'auto-safe',
+        ttlDays: Number(opts.days ?? 7),
+      });
+    });
+    const consentRevoke = vi.fn(async (opts: { target?: string | undefined }) => {
+      revokeStandingConsentTarget(stateDir, opts.target ?? TARGET);
+    });
+    const runSchedule = vi.fn(async (opts: { dryRun?: boolean | undefined }) => Boolean(opts.dryRun));
+
+    const code = await runAutoEnableCommand(
+      { target: TARGET, days: 7 },
+      makeDeps({ consentGrant, consentRevoke, runSchedule })
+    );
+
+    expect(code).toBe(1);
+    expect(consentGrant).toHaveBeenCalledTimes(1);
+    expect(consentRevoke).toHaveBeenCalledTimes(1);
+    expect(consentRevoke).toHaveBeenCalledWith(expect.objectContaining({ target: TARGET }));
+
+    const after = readStandingConsent(stateDir);
+    expect(after.valid).toBe(true);
+    expect(after.targets).toEqual([]);
+    expect(after.activeTargets).toEqual([]);
   });
 });
