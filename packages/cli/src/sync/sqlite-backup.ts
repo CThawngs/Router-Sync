@@ -10,22 +10,16 @@ import { defaultBackupsDir } from './add-plan-generator.js';
 import { pruneRouterBackupsSafely } from './write.js';
 
 export const DEFAULT_SQLITE_BACKUP_RETENTION = 5;
-export const BRANCH2_BACKUP_PREFIX = '9router-branch2';
+export const BRANCH2_BACKUP_PREFIX = 'branch2-9router';
 
 export interface SqliteBackupFileEntry { name: string; path: string; bytes: number; mtimeMs: number; }
-
+export interface CreateOnlineSqliteBackupResult { path: string; bytes: number; quickCheck: 'ok'; prunedPaths: string[]; }
 export interface CreateOnlineSqliteBackupOptions {
-  sourceDbPath: string;
-  backupsDir?: string | undefined;
-  stateDir?: string | undefined;
-  prefix?: string | undefined;
-  maxKeep?: number | undefined;
-  now?: Date | undefined;
+  sourceDbPath: string; backupsDir?: string | undefined; stateDir?: string | undefined;
+  prefix?: string | undefined; maxKeep?: number | undefined; now?: Date | undefined;
   backupImpl?: ((sourceDbPath: string, destPath: string) => Promise<void>) | undefined;
   quickCheckImpl?: ((destPath: string) => { ok: boolean; detail: string }) | undefined;
 }
-
-export interface CreateOnlineSqliteBackupResult { path: string; bytes: number; quickCheck: 'ok'; prunedPaths: string[]; }
 
 function isInsideOsTmpDir(candidatePath: string): boolean {
   const rawTmp = os.tmpdir();
@@ -60,10 +54,7 @@ export function listSqliteBackups(explicitBackupsDir?: string): SqliteBackupFile
     for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!d.isFile() || !d.name.endsWith('.sqlite')) continue;
       const fullPath = path.join(dir, d.name);
-      try {
-        const st = fs.statSync(fullPath);
-        entries.push({ name: d.name, path: fullPath, bytes: st.size, mtimeMs: st.mtimeMs });
-      } catch {}
+      try { const st = fs.statSync(fullPath); entries.push({ name: d.name, path: fullPath, bytes: st.size, mtimeMs: st.mtimeMs }); } catch {}
     }
     return entries.sort((a, b) => b.name.localeCompare(a.name) || b.mtimeMs - a.mtimeMs);
   } catch { return []; }
@@ -78,17 +69,12 @@ export function verifySqliteQuickCheck(filePath: string): { ok: boolean; detail:
     const rows = db.prepare('PRAGMA quick_check').all();
     const values = rows.map((r) => (r && typeof r === 'object' ? String(Object.values(r)[0]) : String(r)));
     return { ok: values.length === 1 && values[0] === 'ok', detail: values.join('; ') || 'unknown' };
-  } catch (err) {
-    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
-  } finally {
-    try { db?.close(); } catch {}
-  }
+  } catch (err) { return { ok: false, detail: err instanceof Error ? err.message : String(err) }; }
+  finally { try { db?.close(); } catch {} }
 }
 
 function cleanupBackupFile(filePath: string): void {
-  for (const candidate of [filePath, `${filePath}-wal`, `${filePath}-shm`]) {
-    try { fs.rmSync(candidate, { force: true }); } catch {}
-  }
+  for (const candidate of [filePath, `${filePath}-wal`, `${filePath}-shm`]) { try { fs.rmSync(candidate, { force: true }); } catch {} }
 }
 
 let monotonicSeq = 0;
@@ -103,25 +89,13 @@ export async function createOnlineSqliteBackup(options: CreateOnlineSqliteBackup
   const prefix = (options.prefix ?? BRANCH2_BACKUP_PREFIX).trim() || BRANCH2_BACKUP_PREFIX;
   const stamp = (options.now ?? new Date()).toISOString().replace(/[:.]/g, '-');
   let destPath: string;
-  do {
-    destPath = path.join(targetDir, `${prefix}-${stamp}-${String(monotonicSeq++ % 100_000).padStart(5, '0')}.sqlite`);
-  } while (fs.existsSync(destPath));
-
+  do { destPath = path.join(targetDir, `${prefix}-${stamp}-${String(monotonicSeq++ % 100_000).padStart(5, '0')}.sqlite`); } while (fs.existsSync(destPath));
   try { await (options.backupImpl ?? backupAsync)(options.sourceDbPath, destPath); }
-  catch (err) {
-    cleanupBackupFile(destPath);
-    throw new Error(`SQLITE_BACKUP_FAILED: ${err instanceof Error ? err.message : String(err)}`);
-  }
+  catch (err) { cleanupBackupFile(destPath); throw new Error(`SQLITE_BACKUP_FAILED: ${err instanceof Error ? err.message : String(err)}`); }
   const qc = (options.quickCheckImpl ?? verifySqliteQuickCheck)(destPath);
-  if (!qc.ok) {
-    cleanupBackupFile(destPath);
-    throw new Error(`SQLITE_BACKUP_QUICK_CHECK_FAILED: ${qc.detail}`);
-  }
+  if (!qc.ok) { cleanupBackupFile(destPath); throw new Error(`SQLITE_BACKUP_QUICK_CHECK_FAILED: ${qc.detail}`); }
   const bytes = fs.statSync(destPath).size;
   const maxKeep = Math.max(1, Math.floor(options.maxKeep ?? DEFAULT_SQLITE_BACKUP_RETENTION));
-  const pruneRes = pruneRouterBackupsSafely({
-    backupsDir: targetDir, routerPrefix: prefix, maxKeepPerRouter: maxKeep,
-    stateDir: options.stateDir, newlyCreatedBackup: { path: destPath, integrity: 'ok', bytes },
-  });
+  const pruneRes = pruneRouterBackupsSafely({ backupsDir: targetDir, routerPrefix: prefix, maxKeepPerRouter: maxKeep, stateDir: options.stateDir, newlyCreatedBackup: { path: destPath, integrity: 'ok', bytes } });
   return { path: destPath, bytes, quickCheck: 'ok', prunedPaths: pruneRes.pruned };
 }

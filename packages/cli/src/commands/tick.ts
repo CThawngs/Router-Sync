@@ -3821,7 +3821,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       return text
         .replace(/<HOME>(?:[\\/][^\s"'<>|)]*)?/g, '<HOME>')
         .replace(/[A-Za-z]:[\\/][^\s"'<>|)]*/g, '<PATH>')
-        .replace(/(?<![A-Za-z0-9_])\/(?:Users|home|var|tmp|private|etc|opt)\/[^\s"'<>|)]*/g, '<PATH>');
+        .replace(/(?<![A-Za-z0-9_])\/(?:Users|home|root|var|tmp|private|etc|opt)\/[^\s"'<>|)]*/g, '<PATH>');
     };
     const pushAutoSafeNotRun = (reasonCode: keyof typeof AUTO_SAFE_NOT_RUN_BODIES, detail?: string): void => {
       newInboxCandidates.push({
