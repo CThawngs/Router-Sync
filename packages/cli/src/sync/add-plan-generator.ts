@@ -20,6 +20,7 @@ import {
   type ValidatedAddPlan,
 } from './add-plan.js';
 import { AddPlanApplyError, applyAddPlanToNineRouterDb } from './add-plan-apply.js';
+import { createOnlineSqliteBackup } from './sqlite-backup.js';
 import { cliBuildIdentifier } from './write.js';
 
 export interface CatalogModel {
@@ -270,6 +271,7 @@ export function generateAvailableInsertions(o: GenerateAddPlanOptions): Placemen
 }
 
 export interface AvailableInsertPassOptions extends GenerateAddPlanOptions {
+  backupsDir?: string | undefined;
   applyCombo: (combo: string, models: string[], planHash: string) => Promise<{ ok: boolean; error?: string | undefined; rolledBack?: boolean | undefined }>;
 }
 
@@ -289,8 +291,17 @@ async function applyPlacements(placements: readonly Placement[], applyCombo: Ava
 }
 
 /** Apply Branch-2 insertions one combo at a time; stops at the first failure (caller trips the circuit). */
-export function runAvailableInsertPass(o: AvailableInsertPassOptions): Promise<AutoSafeAddPassResult> {
-  return applyPlacements(generateAvailableInsertions(o), o.applyCombo);
+export async function runAvailableInsertPass(o: AvailableInsertPassOptions): Promise<AutoSafeAddPassResult> {
+  const placements = generateAvailableInsertions(o);
+  if (placements.length === 0) return { status: 'none' };
+  if (o.backupsDir) {
+    try {
+      await createOnlineSqliteBackup({ sourceDbPath: o.dbPath, backupsDir: o.backupsDir, prefix: '9router' });
+    } catch (e) {
+      return { status: 'blocked', error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  return applyPlacements(placements, o.applyCombo);
 }
 
 /** OmniRoute: apply ranked combo-only insertions one combo at a time (same failure contract as Branch 2). */
