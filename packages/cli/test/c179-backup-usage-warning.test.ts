@@ -37,7 +37,7 @@ let outLines: string[];
 function seedBackupFiles(count: number, bytesEach: number): string[] {
   fs.mkdirSync(backupsDir, { recursive: true });
   const payload = Buffer.alloc(bytesEach, 0x53);
-  const prefixes = ['9router-branch2', '9router', 'omniroute'];
+  const prefixes = ['branch2-9router', '9router', 'omniroute'];
   const created: string[] = [];
   for (let i = 0; i < count; i += 1) {
     const prefix = prefixes[i % prefixes.length]!;
@@ -209,6 +209,37 @@ describe('SQLite backup count & total size usage warning (#145)', () => {
     expect(listBackupsOnDisk()).toEqual(seeded);
     for (const f of seeded) {
       expect(fs.statSync(path.join(backupsDir, f)).size).toBe(2048);
+    }
+  });
+
+  it('(d) ignores non-.sqlite files (.txt, .json, .sqlite-wal, .tmp) in count, bytes, auto status, and tick warnings (kills D8)', async () => {
+    const seeded = seedBackupFiles(9, 256); // 9 files, 2304 bytes (< 10 files and < 4096 bytes)
+    const nonSqliteFiles = [
+      'readme.txt',
+      'metadata.json',
+      'branch2-9router-2026-12-18T00-00-00-000Z-00000.sqlite-wal',
+      'partial-backup.sqlite.tmp',
+    ];
+    const bigPayload = Buffer.alloc(4096, 0x4e);
+    for (const name of nonSqliteFiles) {
+      fs.writeFileSync(path.join(backupsDir, name), bigPayload);
+    }
+
+    const report = sqliteBackupMod.inspectSqliteBackupUsage({ backupsDir, maxFiles: 10, maxBytes: 4096 });
+    expect(report.fileCount).toBe(9);
+    expect(report.totalBytes).toBe(9 * 256);
+    expect(report.exceeded).toBe(false);
+
+    await runAutoStatusCommand({ stateDir, backupWarnMaxFiles: 10, backupWarnMaxBytes: 4096 }, makeAutoDeps());
+    const statusText = outLines.join('\n');
+    expect(statusText).toContain('Sao lưu SQLite: 9 tệp');
+    expect(statusText).not.toContain('[BACKUP-USAGE-WARNING]');
+
+    await runMinimalTick({ backupWarnMaxFiles: 10, backupWarnMaxBytes: 4096 }, Date.now());
+    expect(readBackupInboxWarnings()).toEqual([]);
+    expect(listBackupsOnDisk()).toEqual(seeded);
+    for (const name of nonSqliteFiles) {
+      expect(fs.existsSync(path.join(backupsDir, name))).toBe(true);
     }
   });
 });
