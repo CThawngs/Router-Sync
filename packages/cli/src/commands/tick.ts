@@ -82,6 +82,7 @@ import type { ComboDefinition, HarnessProviderCatalog, Plan, WriteAuditContext }
 import { cliBuildIdentifier } from '../sync/write.js';
 import { OpenRouterCatalogSource } from '@routersync/sources';
 import { defaultBackupsDir, modelsDevCandidates, runAutoSafeAddPass, runAvailableInsertPass, runComboOnlyInsertPass } from '../sync/add-plan-generator.js';
+import { resolveBackupsDirForState } from '../sync/sqlite-backup.js';
 import {
   detectDirectWriteDrift,
   resolveSyncStateDirReadOnly,
@@ -574,6 +575,7 @@ export interface TickCommandOptions {
   json?: boolean | undefined;
   stateDir?: string | undefined;
   plansDir?: string | undefined;
+  backupsDir?: string | undefined;
   homeDir?: string | undefined;
   harnessTargets?: HarnessTickTarget[] | undefined;
   nowMs?: number | undefined;
@@ -3810,10 +3812,17 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       SQLITE_BACKUP_FAILED:
         'Auto-safe Branch-2 additions were skipped before writing: pre-write SQLite online backup or PRAGMA quick_check failed. Router database is unchanged.',
     };
-    const scrubBackupReason = (raw = 'backup check failed'): string =>
-      sanitizeUntrustedString(raw, 180)
+    const scrubBackupReason = (raw = 'backup check failed'): string => {
+      let text = sanitizeUntrustedString(raw, 180);
+      const home = os.homedir();
+      for (const v of new Set([home, home.replace(/\\/g, '/'), home.replace(/\//g, '\\')])) {
+        if (v) text = text.split(v).join('<HOME>');
+      }
+      return text
+        .replace(/<HOME>(?:[\\/][^\s"'<>|)]*)?/g, '<HOME>')
         .replace(/[A-Za-z]:[\\/][^\s"'<>|)]*/g, '<PATH>')
         .replace(/(?<![A-Za-z0-9_])\/(?:Users|home|var|tmp|private|etc|opt)\/[^\s"'<>|)]*/g, '<PATH>');
+    };
     const pushAutoSafeNotRun = (reasonCode: keyof typeof AUTO_SAFE_NOT_RUN_BODIES, detail?: string): void => {
       newInboxCandidates.push({
         id: `auto-safe-not-run-${reasonCode}`,
@@ -4509,7 +4518,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 };
                 const insRes = await runAvailableInsertPass({
                   dbPath: nineDb,
-                  backupsDir: defaultBackupsDir(),
+                  stateDir: sDir,
+                  backupsDir: resolveBackupsDirForState(sDir, options.backupsDir),
                   rankingConfig: addRank.config,
                   combos: addCombos,
                   maxAddsByCombo: branch2CapMap,

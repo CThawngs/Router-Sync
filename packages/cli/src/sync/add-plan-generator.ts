@@ -20,7 +20,7 @@ import {
   type ValidatedAddPlan,
 } from './add-plan.js';
 import { AddPlanApplyError, applyAddPlanToNineRouterDb } from './add-plan-apply.js';
-import { createOnlineSqliteBackup } from './sqlite-backup.js';
+import { BRANCH2_BACKUP_PREFIX, createOnlineSqliteBackup } from './sqlite-backup.js';
 import { cliBuildIdentifier } from './write.js';
 
 export interface CatalogModel {
@@ -272,6 +272,7 @@ export function generateAvailableInsertions(o: GenerateAddPlanOptions): Placemen
 
 export interface AvailableInsertPassOptions extends GenerateAddPlanOptions {
   backupsDir?: string | undefined;
+  stateDir?: string | undefined;
   applyCombo: (combo: string, models: string[], planHash: string) => Promise<{ ok: boolean; error?: string | undefined; rolledBack?: boolean | undefined }>;
 }
 
@@ -296,7 +297,7 @@ export async function runAvailableInsertPass(o: AvailableInsertPassOptions): Pro
   if (placements.length === 0) return { status: 'none' };
   if (o.backupsDir) {
     try {
-      await createOnlineSqliteBackup({ sourceDbPath: o.dbPath, backupsDir: o.backupsDir, prefix: '9router' });
+      await createOnlineSqliteBackup({ sourceDbPath: o.dbPath, backupsDir: o.backupsDir, stateDir: o.stateDir, prefix: BRANCH2_BACKUP_PREFIX });
     } catch (e) {
       return { status: 'blocked', error: e instanceof Error ? e.message : String(e) };
     }
