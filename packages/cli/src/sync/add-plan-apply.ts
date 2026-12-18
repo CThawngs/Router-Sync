@@ -86,6 +86,8 @@ export interface ApplyAddPlanOptions {
   buildAvailableModels?:
     | ((runtimeVersion: string | undefined) => Promise<AddPlanAvailableModels>)
     | undefined;
+  strictZeroPrice?: boolean | undefined;
+  freeTierProviders?: readonly string[] | undefined;
   audit?: WriteAuditContext | undefined;
   approvalToken?: string | undefined;
   sandboxRehearsal?: boolean | undefined;
@@ -387,10 +389,14 @@ export async function applyAddPlanToNineRouterDb(
       ? await previewAddPlanAgainstLiveDbWithRuntimeCatalog(verifiedPlan, {
           dbPath: resolvedDbPath,
           buildAvailableModels: options.buildAvailableModels,
+          strictZeroPrice: options.strictZeroPrice,
+          freeTierProviders: options.freeTierProviders,
         })
       : previewAddPlanAgainstLiveDb(verifiedPlan, {
           dbPath: resolvedDbPath,
           availableModels: options.availableModels,
+          strictZeroPrice: options.strictZeroPrice,
+          freeTierProviders: options.freeTierProviders,
         });
 
   const blockers: AddPlanBlocker[] = [

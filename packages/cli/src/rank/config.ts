@@ -62,6 +62,7 @@ export const rankingConfigSchema = z.preprocess(
   },
   z.object({
     version: z.literal(1).default(1),
+    strictZeroPrice: z.boolean().default(false),
     blacklist: z.array(z.string()).default([
       'space-bunny',
       'union-alpha',

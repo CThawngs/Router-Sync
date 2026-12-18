@@ -30,6 +30,7 @@ export type EvidenceLabel =
 
 export interface RankingConfig {
   version: number;
+  strictZeroPrice?: boolean | undefined;
   blacklist: string[];
   operatorDisabled?: string[] | undefined;
   providerInactive?: string[] | undefined;

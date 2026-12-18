@@ -122,7 +122,7 @@ import {
 import { runL2Scan, PROVIDER_ALIASES } from '../verify/l2-scanner.js';
 import { runL3Scan } from '../verify/l3-scanner.js';
 import { loadRankingConfig } from '../rank/config.js';
-import { isBlacklisted } from '../rank/filters.js';
+import { isBlacklisted, isFreeTierQuotaProvider } from '../rank/filters.js';
 import { isLowResource, applyLowResourcePriority } from '../low-resource.js';
 import { providerHasSingleModelGet } from '../verify/gateways.js';
 import { AGENT_APP_ADAPTERS } from '../apps/inspect.js';
@@ -579,6 +579,7 @@ export interface TickCommandOptions {
   backupsDir?: string | undefined;
   backupWarnMaxFiles?: number | undefined;
   backupWarnMaxBytes?: number | undefined;
+  strictZeroPrice?: boolean | undefined;
   homeDir?: string | undefined;
   harnessTargets?: HarnessTickTarget[] | undefined;
   nowMs?: number | undefined;
@@ -1265,6 +1266,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     const tickConfigDir = loadedConfigFilePath
       ? path.dirname(path.resolve(loadedConfigFilePath))
       : undefined;
+    const cfgStrictZeroPrice = options.strictZeroPrice ?? Boolean(config.strictZeroPrice || config.policy.strictZeroPrice);
     const tickDbPaths: Partial<Record<ComboRouterKind, string>> = {};
     for (const rCfg of config.routers) {
       if (rCfg.adapter === '9router' || rCfg.adapter === 'omniroute') {
@@ -3145,6 +3147,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           ) {
             continue;
           }
+          if (cfgStrictZeroPrice && (lookupTickL2Entry(prefix, addedId)?.price ?? 0) > 0) continue;
           const isFromL2OpenCode = l2OpenCodeFreeIds.includes(addedId) && !l1AddedSet?.has(addedId);
           const tier = resolveModelTier(prefix, addedId, usedSteps, disabledModels, rState);
           if (isFromL2OpenCode) {
@@ -4088,7 +4091,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               .map((a) => a.fullStep)
           );
           const addSteps = group.actions
-            .filter((a) => a.action === 'ADD_MODEL' || a.action === 'ENABLE_MODEL')
+            .filter((a) => (a.action === 'ADD_MODEL' || a.action === 'ENABLE_MODEL') && (!cfgStrictZeroPrice || (lookupTickL2Entry(a.provider, a.modelId)?.price ?? 0) <= 0))
             .map((a) => a.fullStep);
 
           const comboAddKey = `${routerCfg.adapter}/${group.comboName}`;
@@ -4165,10 +4168,10 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               pricing = { promptCostPerToken: 0, completionCostPerToken: 0 };
             } else if (l2Entry && l2Entry.price !== null && l2Entry.price !== undefined) {
               if (l2Entry.price > 0) {
-                pricing = {
-                  promptCostPerToken: l2Entry.price / 1_000_000,
-                  completionCostPerToken: l2Entry.price / 1_000_000,
-                };
+                const exemptFreeTier = isFreeTierQuotaProvider(prov) && (liveCombo.models.includes(step) || !cfgStrictZeroPrice);
+                pricing = exemptFreeTier
+                  ? { promptCostPerToken: 0, completionCostPerToken: 0 }
+                  : { promptCostPerToken: l2Entry.price / 1_000_000, completionCostPerToken: l2Entry.price / 1_000_000 };
               } else if (!l2Entry.isZeroPriceHidden && l2Entry.source === 'both') {
                 pricing = { promptCostPerToken: 0, completionCostPerToken: 0 };
               }
@@ -4383,6 +4386,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         const addCombos = eligibleAddCombos('9router');
         const omniAddCombos = eligibleAddCombos('omniroute');
         const addRank = loadRankingConfig(undefined, { quiet: true });
+        const effectiveStrictZeroPrice = options.strictZeroPrice ?? Boolean(cfgStrictZeroPrice || addRank.config.strictZeroPrice);
         const resolveAddDb = (rCfg: NonNullable<typeof nineCfg>): string => {
           const rawDb = rCfg.db?.path?.trim();
           return rawDb ? resolveSingleConfiguredDbPath(rawDb, configDir) : locateRouterDb(rCfg.adapter === 'omniroute' ? 'omniroute' : '9router');
@@ -4531,9 +4535,16 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 provider: prefix,
                 snapshots: [{ sourceUrl: 'https://models.dev/api.json', retrievedAt: nowIso, models: mdModels }],
                 availableModels: { runtimeVersion: nineVersion, byProvider: new Map([[canon, getNineRouterAvailableModelIds(prefix)]]) },
+                strictZeroPrice: effectiveStrictZeroPrice,
                 issueToken: issueAddToken,
               });
+              if (res1.filteredNonZeroModels?.length) {
+                newInboxCandidates.push({ id: `strict-zero-price-filtered-${canon}`, title: `[STRICT-ZERO-PRICE] Filtered ${res1.filteredNonZeroModels.length} non-zero L2 candidate(s) on ${prefix}`, type: 'warning', timestamp: nowIso, provider: prefix, label: 'STRICT-ZERO-PRICE', body: `Skipped L2 price > 0 candidate(s) under strictZeroPrice=true: ${res1.filteredNonZeroModels.slice(0, 10).join(', ')}`, proposed_by: { kind: 'system', source: 'tick' } });
+              }
               if (res1.status === 'applied') {
+                if (!effectiveStrictZeroPrice && res1.priceWarnings?.length) {
+                  newInboxCandidates.push({ id: `free-tier-price-info-${canon}`, title: `[FREE-TIER-PRICE-INFO] Added free-tier model(s) on ${prefix} with L2 listed price > 0`, type: 'info', timestamp: nowIso, provider: prefix, label: 'FREE-TIER-PRICE-INFO', body: res1.priceWarnings.map((w) => w.message).join(' '), proposed_by: { kind: 'system', source: 'tick' } });
+                }
                 recordAppliedAdds('9router', res1.addedByCombo);
                 refreshLastAppliedCombos({
                   router: '9router',
@@ -4568,6 +4579,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                   maxAddsByCombo: branch2CapMap,
                   snapshots: addSnapshots,
                   availableModels: addAvailable,
+                  strictZeroPrice: effectiveStrictZeroPrice,
                   applyCombo: (comboName, models, insHash) => applyComboInsert(nineCfg, nineAdapter, nineDb, comboName, models, insHash),
                 });
                 if (insRes.status === 'applied') {

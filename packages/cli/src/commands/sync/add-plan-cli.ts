@@ -31,12 +31,14 @@ import {
 } from '../../sync/add-plan.js';
 import { applyAddPlanToNineRouterDb } from '../../sync/add-plan-apply.js';
 import { defaultBackupsDir } from '../../sync/add-plan-generator.js';
+import { loadRankingConfig } from '../../rank/config.js';
 import { mintCliHumanConfirmedToken } from '../../sync/write.js';
 
 export interface AddPlanCommandOptions {
   filePath: string;
   expectedPlanHash: string;
   configPath?: string | undefined;
+  strictZeroPrice?: boolean | undefined;
   json?: boolean | undefined;
   fetchFn?: typeof fetch | undefined;
   apply?: boolean | undefined;
@@ -109,6 +111,9 @@ export async function buildAvailableModelSet(
   }
 
   if (runtimeVersion === '0.6.2') {
+    for (const a of providerActivations) {
+      if (canonicalProviderId(a.provider) !== 'openrouter') mergeAvailableModels(byProvider, a.provider, getNineRouterAvailableModelIds(a.provider));
+    }
     const needsOpenRouter = providerActivations.some(
       (activation) => canonicalProviderId(activation.provider) === 'openrouter'
     );
@@ -149,11 +154,17 @@ export async function runAddPlanCommand(
   const rawPlan = fs.readFileSync(resolvedPlanPath, 'utf8');
   const plan = validateAndVerifyAddPlan(rawPlan, options.expectedPlanHash);
   const dbPath = options.dbPath ?? resolveNineRouterDbPath(options.configPath);
+  const rankCfg = loadRankingConfig(undefined, { quiet: true }).config;
+  let cfgStrict = false;
+  try {
+    const f = options.configPath ?? resolveConfigFilePath();
+    if (fs.existsSync(f)) { const c = loadConfigFile(f).config; cfgStrict = Boolean(c.strictZeroPrice || c.policy.strictZeroPrice); }
+  } catch (e) { if (options.configPath) throw e; }
+  const strictZeroPrice = options.strictZeroPrice ?? Boolean(cfgStrict || rankCfg.strictZeroPrice);
   const buildAvailableModels = (runtimeVersion: string | undefined) =>
     buildAvailableModelSet(runtimeVersion, plan.providerActivations, options.fetchFn ?? globalThis.fetch);
   const preview = await previewAddPlanAgainstLiveDbWithRuntimeCatalog(plan, {
-    dbPath,
-    buildAvailableModels,
+    dbPath, buildAvailableModels, strictZeroPrice, freeTierProviders: rankCfg.zeroPaymentProviders,
   });
 
   if (options.json) {
@@ -177,13 +188,14 @@ export async function runAddPlanCommand(
     if (blockerCodes.length > 0) {
       console.log(`Blockers: ${blockerCodes.join(', ')}`);
     }
+    if (preview.warnings?.length) console.log(`Warnings: ${preview.warnings.map((w) => w.code).join(', ')}`);
   }
 
   if (preview.status !== 'ready') {
     process.exitCode = 1;
     return preview;
   }
-  if (options.apply) await confirmAndApply(options, plan, dbPath, buildAvailableModels);
+  if (options.apply) await confirmAndApply(options, plan, dbPath, buildAvailableModels, { strictZeroPrice, freeTierProviders: rankCfg.zeroPaymentProviders });
   return preview;
 }
 
@@ -191,7 +203,8 @@ async function confirmAndApply(
   options: AddPlanCommandOptions,
   plan: ReturnType<typeof validateAndVerifyAddPlan>,
   dbPath: string,
-  buildAvailableModels: (v: string | undefined) => Promise<AddPlanAvailableModels>
+  buildAvailableModels: (v: string | undefined) => Promise<AddPlanAvailableModels>,
+  policy: { strictZeroPrice: boolean; freeTierProviders: readonly string[] }
 ): Promise<void> {
   const ask =
     options.promptFn ??
@@ -225,6 +238,7 @@ async function confirmAndApply(
     backupsDir: options.backupsDir ?? defaultBackupsDir(stateDir),
     stateDir,
     buildAvailableModels,
+    ...policy,
     approvalToken,
   });
   console.log(`Applied: ${res.insertedCustomModelKeys.length} custom model(s), ${res.updatedCombos.length} combo(s); backup + read-back verified.`);

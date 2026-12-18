@@ -11,6 +11,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { canonicalProviderId } from '@routersync/core';
 import type { PriceStatus } from './types.js';
 
 export interface CatalogMetadata {
@@ -57,6 +58,11 @@ export const DEFAULT_ZERO_PAYMENT_PROVIDERS: readonly string[] = [
   'sambanova',
   'cerebras',
 ];
+
+export function isFreeTierQuotaProvider(provider: string, list: readonly string[] = DEFAULT_ZERO_PAYMENT_PROVIDERS): boolean {
+  const norm = provider.trim().toLowerCase(), canon = norm ? canonicalProviderId(norm) : '';
+  return Boolean(norm) && list.some((p) => { const t = p.trim().toLowerCase(); return Boolean(t) && (t === norm || canonicalProviderId(t) === canon); });
+}
 
 export const DEFAULT_NON_CHAT_PATTERNS: readonly string[] = [
   'embed',

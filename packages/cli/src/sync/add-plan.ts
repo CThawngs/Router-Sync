@@ -20,6 +20,7 @@ import {
   sanitizeUntrustedString,
   type SqliteDriver,
 } from '@routersync/core';
+import { isFreeTierQuotaProvider } from '../rank/filters.js';
 
 export const ADD_PLAN_MIN_CONTEXT_TOKENS = 128_000;
 
@@ -126,6 +127,9 @@ export interface AddPlanBlocker {
   message: string;
 }
 
+export type AddPlanWarningCode = 'free-tier-nonzero-l2-price';
+export interface AddPlanWarning { code: AddPlanWarningCode; provider: string; model: string; message: string }
+
 export interface AddPlanProviderPreview {
   provider: string;
   model: string;
@@ -149,6 +153,7 @@ export interface AddPlanPreview {
   status: 'ready' | 'rejected';
   planHash: string;
   blockers: AddPlanBlocker[];
+  warnings?: AddPlanWarning[] | undefined;
   providerActivations: AddPlanProviderPreview[];
   comboInsertions: AddPlanComboPreview[];
   writes: 0;
@@ -163,6 +168,8 @@ export interface AddPlanAvailableModels {
 export interface AddPlanPreviewOptions {
   dbPath: string;
   availableModels?: AddPlanAvailableModels | undefined;
+  strictZeroPrice?: boolean | undefined;
+  freeTierProviders?: readonly string[] | undefined;
 }
 
 export interface AddPlanRuntimeCatalogPreviewOptions {
@@ -170,6 +177,8 @@ export interface AddPlanRuntimeCatalogPreviewOptions {
   buildAvailableModels: (
     runtimeVersion: string | undefined
   ) => Promise<AddPlanAvailableModels>;
+  strictZeroPrice?: boolean | undefined;
+  freeTierProviders?: readonly string[] | undefined;
 }
 
 const AddPlanSourceSchema = z
@@ -589,8 +598,10 @@ function providerActivationsMatch(
 function previewProviderActivations(
   plan: ValidatedAddPlan,
   liveState: LiveRouterState,
-  availableModels: AddPlanAvailableModels | undefined
-): AddPlanProviderPreview[] {
+  availableModels: AddPlanAvailableModels | undefined,
+  policy?: { strictZeroPrice?: boolean | undefined; freeTierProviders?: readonly string[] | undefined }
+): { activations: AddPlanProviderPreview[]; warnings: AddPlanWarning[] } {
+  const warnings: AddPlanWarning[] = [];
   const duplicateActivation = plan.providerActivations.map((activation, index) =>
     plan.providerActivations.some(
       (candidate, candidateIndex) =>
@@ -598,7 +609,7 @@ function previewProviderActivations(
     )
   );
 
-  return plan.providerActivations.map((activation, activationIndex) => {
+  const activations: AddPlanProviderPreview[] = plan.providerActivations.map((activation, activationIndex) => {
     const blockers: AddPlanBlocker[] = [];
     const customModelKey = `${activation.provider}|${activation.model}|${activation.type}`;
 
@@ -685,9 +696,11 @@ function previewProviderActivations(
       activation.evidence.priceUsd.input !== 0 ||
       activation.evidence.priceUsd.output !== 0
     ) {
-      blockers.push(
-        blocker('price-not-zero', 'Input and output prices must both be exactly zero.')
-      );
+      if (!policy?.strictZeroPrice && isFreeTierQuotaProvider(activation.provider, policy?.freeTierProviders)) {
+        warnings.push({ code: 'free-tier-nonzero-l2-price', provider: activation.provider, model: activation.model, message: `Free-tier quota provider "${activation.provider}" has listed L2 price > 0 (informational only; set strictZeroPrice: true to exclude).` });
+      } else {
+        blockers.push(blocker('price-not-zero', 'Input and output prices must both be exactly zero.'));
+      }
     }
 
     if (
@@ -709,6 +722,7 @@ function previewProviderActivations(
       blockers,
     };
   });
+  return { activations, warnings };
 }
 
 function previewComboInsertions(
@@ -859,7 +873,8 @@ export function openAddPlanReadOnlyDb(dbPath: string): SqliteDriver {
 function previewAddPlanAgainstLiveRead(
   plan: ValidatedAddPlan,
   liveRead: { state: LiveRouterState; blockers: AddPlanBlocker[] },
-  availableModels: AddPlanAvailableModels | undefined
+  availableModels: AddPlanAvailableModels | undefined,
+  policy?: { strictZeroPrice?: boolean | undefined; freeTierProviders?: readonly string[] | undefined }
 ): AddPlanPreview {
   const globalBlockers = [...liveRead.blockers];
 
@@ -877,10 +892,11 @@ function previewAddPlanAgainstLiveRead(
     );
   }
 
-  const providerActivations = previewProviderActivations(
+  const { activations: providerActivations, warnings } = previewProviderActivations(
     plan,
     liveRead.state,
-    availableModels
+    availableModels,
+    policy
   );
   const comboInsertions = previewComboInsertions(plan, liveRead.state);
   const itemBlocked =
@@ -891,6 +907,7 @@ function previewAddPlanAgainstLiveRead(
     status: globalBlockers.length > 0 || itemBlocked ? 'rejected' : 'ready',
     planHash: plan.planHash,
     blockers: globalBlockers,
+    ...(warnings.length > 0 ? { warnings } : {}),
     providerActivations,
     comboInsertions,
     writes: 0,
@@ -936,7 +953,7 @@ export function previewAddPlanAgainstLiveDb(
   try {
     db = openAddPlanReadOnlyDb(options.dbPath);
     const liveRead = readAddPlanLiveStateInSnapshot(db);
-    return previewAddPlanAgainstLiveRead(plan, liveRead, options.availableModels);
+    return previewAddPlanAgainstLiveRead(plan, liveRead, options.availableModels, options);
   } catch {
     return createUnreadableAddPlanPreview(plan);
   } finally {
@@ -971,5 +988,5 @@ export async function previewAddPlanAgainstLiveDbWithRuntimeCatalog(
   const availableModels = await options.buildAvailableModels(
     liveRead.state.appVersion
   );
-  return previewAddPlanAgainstLiveRead(plan, liveRead, availableModels);
+  return previewAddPlanAgainstLiveRead(plan, liveRead, availableModels, options);
 }

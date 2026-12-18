@@ -62,6 +62,7 @@ export const SourcesConfigSchema = z
 export const PolicyConfigSchema = z
   .object({
     mode: z.enum(['manual', 'shadow', 'auto-low-risk', 'auto']).default('manual'),
+    strictZeroPrice: z.boolean().default(false),
     schedule: z
       .object({
         sync: z.string().default('every 1h'),
@@ -82,6 +83,7 @@ export const PolicyConfigSchema = z
   })
   .default({
     mode: 'manual',
+    strictZeroPrice: false,
     schedule: { sync: 'every 1h', health: 'every 2m' },
     quarantine: { consecutive_failures: 3, not_found_confirmations: 2, recheck_after: '30m' },
   });
@@ -156,6 +158,7 @@ export const FieldReportConfigSchema = z.object({
 export const RouterSyncConfigSchema = z
   .object({
     version: z.literal(1),
+    strictZeroPrice: z.boolean().default(false),
     routers: z.array(RouterConfigSchema).min(1),
     sources: SourcesConfigSchema,
     policy: PolicyConfigSchema,

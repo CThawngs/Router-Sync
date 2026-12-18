@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { canonicalProviderId, openBetterSqlite3 } from '@routersync/core';
 import type { WriteAuditContext } from '@routersync/adapter-sdk';
-import { isBlacklisted } from '../rank/filters.js';
+import { isBlacklisted, isFreeTierQuotaProvider } from '../rank/filters.js';
 import { rankComboModels, resolveComboConfig } from '../rank/ranker.js';
 import type { RankingConfig } from '../rank/types.js';
 import {
@@ -17,6 +17,7 @@ import {
   type AddPlanAvailableModels,
   type AddPlanComboInsertion,
   type AddPlanProviderActivation,
+  type AddPlanWarning,
   type ValidatedAddPlan,
 } from './add-plan.js';
 import { AddPlanApplyError, applyAddPlanToNineRouterDb } from './add-plan-apply.js';
@@ -43,6 +44,7 @@ export interface GenerateAddPlanOptions {
   provider?: string | undefined;
   maxAddsPerCombo?: number | undefined;
   maxAddsByCombo?: ReadonlyMap<string, number> | undefined;
+  strictZeroPrice?: boolean | undefined;
 }
 
 export function defaultBackupsDir(stateDir?: string): string {
@@ -61,6 +63,8 @@ interface Collected {
   cfg: RankingConfig;
   combos: ReadonlyMap<string, { models: readonly string[]; modelsAreValid: boolean }>;
   cands: AddPlanProviderActivation[];
+  filteredNonZero: string[];
+  strictZeroPrice: boolean;
   router: '9router' | 'omniroute';
 }
 
@@ -122,8 +126,9 @@ function collect(o: GenerateAddPlanOptions, mode: 'new' | 'available'): Collecte
     [...customModelKeys].map((k) => k.split('|')).filter((p) => canonicalProviderId(p[0] ?? '') === pc).map((p) => p[1])
   );
 
-  const cands = pickFreeCandidates(provider, o.snapshots, cfg, disabled, (id) => (avail.has(id) || custom.has(id)) === (mode === 'available'));
-  return { provider, cfg, combos, cands, router: '9router' };
+  const strictZeroPrice = Boolean(o.strictZeroPrice ?? cfg.strictZeroPrice);
+  const { cands, filteredNonZero } = pickFreeCandidates(provider, o.snapshots, cfg, disabled, (id) => (avail.has(id) || custom.has(id)) === (mode === 'available'), strictZeroPrice);
+  return { provider, cfg, combos, cands, filteredNonZero, strictZeroPrice, router: '9router' };
 }
 
 /** Free (>=128k, text-out, chat-only, enabled) candidates whose "known" state satisfies `wantKnown`. */
@@ -132,20 +137,26 @@ function pickFreeCandidates(
   snapshots: readonly CatalogSnapshot[],
   cfg: RankingConfig,
   disabled: ReadonlySet<string>,
-  wantKnown: (id: string) => boolean
-): AddPlanProviderActivation[] {
+  wantKnown: (id: string) => boolean,
+  strictZeroPrice = false
+): { cands: AddPlanProviderActivation[]; filteredNonZero: string[] } {
   const seen = new Map<string, Array<{ m: CatalogModel; s: CatalogSnapshot }>>();
   for (const s of snapshots) {
     for (const m of s.models) seen.set(m.id, [...(seen.get(m.id) ?? []), { m, s }]);
   }
   const cands: AddPlanProviderActivation[] = [];
+  const filteredNonZero: string[] = [];
+  const isFreeTier = isFreeTierQuotaProvider(provider, cfg.zeroPaymentProviders);
   for (const [id, rows] of seen) {
-    const free = rows.every(({ m }) => m.pricing?.promptCostPerToken === 0 && m.pricing?.completionCostPerToken === 0);
+    const priced = rows.every(({ m }) => {
+      const p = m.pricing?.promptCostPerToken, c = m.pricing?.completionCostPerToken;
+      return typeof p === 'number' && Number.isFinite(p) && p >= 0 && typeof c === 'number' && Number.isFinite(c) && c >= 0;
+    });
     const ctxs = rows.map(({ m }) => m.contextLength);
     const outs = rows.flatMap(({ m }) => m.outputModalities ?? []);
     const everyTextOut = rows.every(({ m }) => m.outputModalities === undefined || m.outputModalities.includes('text'));
     if (
-      !free ||
+      !priced ||
       ctxs.some((c) => c === undefined || c < ADD_PLAN_MIN_CONTEXT_TOKENS) ||
       !outs.includes('text') ||
       !everyTextOut ||
@@ -158,20 +169,23 @@ function pickFreeCandidates(
     ) {
       continue;
     }
+    const maxIn = Math.max(...rows.map(({ m }) => m.pricing!.promptCostPerToken!));
+    const maxOut = Math.max(...rows.map(({ m }) => m.pricing!.completionCostPerToken!));
+    if (maxIn > 0 || maxOut > 0) {
+      if (!isFreeTier) continue;
+      if (strictZeroPrice) { filteredNonZero.push(`${provider}/${id}`); continue; }
+    }
     cands.push({
-      provider,
-      model: id,
-      type: 'llm',
+      provider, model: id, type: 'llm',
       evidence: {
-        priceUsd: { input: 0, output: 0 },
-        contextTokens: Math.min(...(ctxs as number[])),
+        priceUsd: { input: maxIn, output: maxOut }, contextTokens: Math.min(...(ctxs as number[])),
         outputModalities: [...new Set(outs)].sort(byText),
         sources: rows.map(({ s }) => ({ url: s.sourceUrl, retrievedAt: s.retrievedAt })).sort((a, b) => byText(a.url, b.url)),
       },
     });
   }
   cands.sort((a, b) => b.evidence.contextTokens - a.evidence.contextTokens || byText(a.model, b.model));
-  return cands;
+  return { cands, filteredNonZero };
 }
 
 export interface ComboOnlyInsertionOptions {
@@ -182,15 +196,17 @@ export interface ComboOnlyInsertionOptions {
   router: 'omniroute';
   maxAddsPerCombo?: number | undefined;
   maxAddsByCombo?: ReadonlyMap<string, number> | undefined;
+  strictZeroPrice?: boolean | undefined;
   /** Bare model ids the user disabled on the router; never re-inserted. */
   disabled?: ReadonlySet<string> | undefined;
 }
 
 /** Rank-based insertions for routers without a 9Router DB (OmniRoute): same $0/$0, >=128k, text, chat-only gates. */
 export function generateComboOnlyInsertions(o: ComboOnlyInsertionOptions): Placement[] {
-  const cands = pickFreeCandidates(o.provider, o.snapshots, o.rankingConfig, o.disabled ?? new Set(), () => true);
+  const strictZeroPrice = Boolean(o.strictZeroPrice ?? o.rankingConfig.strictZeroPrice);
+  const { cands, filteredNonZero } = pickFreeCandidates(o.provider, o.snapshots, o.rankingConfig, o.disabled ?? new Set(), () => true, strictZeroPrice);
   const combos = new Map([...o.combos].map(([n, m]) => [n, { models: [...m], modelsAreValid: true }]));
-  return place({ combos: [...o.combos.keys()], maxAddsPerCombo: o.maxAddsPerCombo, maxAddsByCombo: o.maxAddsByCombo }, { provider: o.provider, cfg: o.rankingConfig, combos, cands, router: o.router }).placed;
+  return place({ combos: [...o.combos.keys()], maxAddsPerCombo: o.maxAddsPerCombo, maxAddsByCombo: o.maxAddsByCombo }, { provider: o.provider, cfg: o.rankingConfig, combos, cands, filteredNonZero, strictZeroPrice, router: o.router }).placed;
 }
 
 export interface Placement {
@@ -245,8 +261,8 @@ function place(
 }
 
 /** Branch 1: build a hash-locked plan for models not yet Available (custom model + combo insert), or null. */
-export function generateAddPlan(o: GenerateAddPlanOptions): ValidatedAddPlan | null {
-  const c = collect(o, 'new');
+export function generateAddPlan(o: GenerateAddPlanOptions, pre?: Collected, warnOut?: AddPlanWarning[]): ValidatedAddPlan | null {
+  const c = pre ?? collect(o, 'new');
   if (!c) return null;
   const { placed, used } = place(o, c);
   const insertions: AddPlanComboInsertion[] = placed.flatMap((p) =>
@@ -260,7 +276,8 @@ export function generateAddPlan(o: GenerateAddPlanOptions): ValidatedAddPlan | n
     comboInsertions: insertions.sort((a, b) => byText(a.combo, b.combo) || a.position - b.position),
   };
   const plan: ValidatedAddPlan = { ...body, planHash: computeAddPlanHashFromBody(body) };
-  const preview = previewAddPlanAgainstLiveDb(plan, { dbPath: o.dbPath, availableModels: o.availableModels });
+  const preview = previewAddPlanAgainstLiveDb(plan, { dbPath: o.dbPath, availableModels: o.availableModels, strictZeroPrice: c.strictZeroPrice, freeTierProviders: c.cfg.zeroPaymentProviders });
+  if (preview.warnings && warnOut) warnOut.push(...preview.warnings);
   return preview.status === 'ready' ? plan : null;
 }
 
@@ -323,14 +340,18 @@ export interface AutoSafeAddPassResult {
   appliedAtLevel?: 'auto-safe';
   insertedModels?: string[];
   addedByCombo?: Record<string, number> | undefined;
+  priceWarnings?: AddPlanWarning[] | undefined;
+  filteredNonZeroModels?: string[] | undefined;
   error?: string;
   rolledBack?: boolean;
 }
 
 /** Generate and apply one plan under standing consent; any failure is reported, never thrown. */
 export async function runAutoSafeAddPass(o: AutoSafeAddPassOptions): Promise<AutoSafeAddPassResult> {
-  const plan = generateAddPlan(o);
-  if (!plan) return { status: 'none' };
+  const c = collect(o, 'new'), warnings: AddPlanWarning[] = [];
+  const filtered = c?.filteredNonZero.length ? { filteredNonZeroModels: c.filteredNonZero } : {};
+  const plan = c ? generateAddPlan(o, c, warnings) : null;
+  if (!plan) return { status: 'none', ...filtered };
   const targets = [...new Set(plan.comboInsertions.map((c) => `router:9router/${c.combo}`))];
   let approvalToken: string;
   try {
@@ -359,6 +380,8 @@ export async function runAutoSafeAddPass(o: AutoSafeAddPassOptions): Promise<Aut
       backupsDir: o.backupsDir,
       stateDir: o.stateDir,
       availableModels: o.availableModels,
+      strictZeroPrice: c?.strictZeroPrice,
+      freeTierProviders: c?.cfg.zeroPaymentProviders,
       audit,
       sandboxRehearsal: o.sandboxRehearsal,
     });
@@ -366,7 +389,7 @@ export async function runAutoSafeAddPass(o: AutoSafeAddPassOptions): Promise<Aut
     for (const ins of plan.comboInsertions) {
       addedByCombo[ins.combo] = (addedByCombo[ins.combo] ?? 0) + 1;
     }
-    return { status: 'applied', planHash: plan.planHash, appliedAtLevel: 'auto-safe', insertedModels: r.insertedCustomModelKeys, addedByCombo };
+    return { status: 'applied', planHash: plan.planHash, appliedAtLevel: 'auto-safe', insertedModels: r.insertedCustomModelKeys, addedByCombo, ...(warnings?.length ? { priceWarnings: warnings } : {}), ...filtered };
   } catch (e) {
     return {
       status: 'failed',
