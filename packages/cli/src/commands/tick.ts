@@ -82,6 +82,7 @@ import type { ComboDefinition, HarnessProviderCatalog, Plan, WriteAuditContext }
 import { cliBuildIdentifier } from '../sync/write.js';
 import { OpenRouterCatalogSource } from '@routersync/sources';
 import { defaultBackupsDir, modelsDevCandidates, runAutoSafeAddPass, runAvailableInsertPass, runComboOnlyInsertPass } from '../sync/add-plan-generator.js';
+import { resolveBackupsDirForState } from '../sync/sqlite-backup.js';
 import {
   detectDirectWriteDrift,
   resolveSyncStateDirReadOnly,
@@ -574,6 +575,7 @@ export interface TickCommandOptions {
   json?: boolean | undefined;
   stateDir?: string | undefined;
   plansDir?: string | undefined;
+  backupsDir?: string | undefined;
   homeDir?: string | undefined;
   harnessTargets?: HarnessTickTarget[] | undefined;
   nowMs?: number | undefined;
@@ -3797,21 +3799,37 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
     // C173: transparency. When active auto-safe consent exists but a gate silently skips additions,
     // emit ONE deduplicated inbox warning per reason (id has no planHash, so ticks never multiply it).
-    const AUTO_SAFE_NOT_RUN_BODIES: Record<'SANDBOX_OUTSIDE_TMPDIR' | 'MISSING_RANKING_POLICY' | 'DETECTION_HISTORY_CAP_EXCEEDED', string> = {
+    const AUTO_SAFE_NOT_RUN_BODIES: Record<
+      'SANDBOX_OUTSIDE_TMPDIR' | 'MISSING_RANKING_POLICY' | 'DETECTION_HISTORY_CAP_EXCEEDED' | 'SQLITE_BACKUP_FAILED',
+      string
+    > = {
       SANDBOX_OUTSIDE_TMPDIR:
         'Auto-safe additions were skipped: the router database is outside the sandbox and live router writes are not enabled. Gate defaults are unchanged.',
       MISSING_RANKING_POLICY:
         'Auto-safe additions were skipped: no ranking policy file (ranking.yaml) is configured. Gate defaults are unchanged; nothing was created.',
       DETECTION_HISTORY_CAP_EXCEEDED:
         'The whole auto-safe block was skipped: the detection history exceeds its cap. Gate defaults are unchanged.',
+      SQLITE_BACKUP_FAILED:
+        'Auto-safe Branch-2 additions were skipped before writing: pre-write SQLite online backup or PRAGMA quick_check failed. Router database is unchanged.',
     };
-    const pushAutoSafeNotRun = (reasonCode: keyof typeof AUTO_SAFE_NOT_RUN_BODIES): void => {
+    const scrubBackupReason = (raw = 'backup check failed'): string => {
+      let text = sanitizeUntrustedString(raw, 180);
+      const home = os.homedir();
+      for (const v of new Set([home, home.replace(/\\/g, '/'), home.replace(/\//g, '\\')])) {
+        if (v) text = text.split(v).join('<HOME>');
+      }
+      return text
+        .replace(/<HOME>(?:[\\/][^\s"'<>|)]*)?/g, '<HOME>')
+        .replace(/[A-Za-z]:[\\/][^\s"'<>|)]*/g, '<PATH>')
+        .replace(/(?<![A-Za-z0-9_])\/(?:Users|home|root|var|tmp|private|etc|opt)\/[^\s"'<>|)]*/g, '<PATH>');
+    };
+    const pushAutoSafeNotRun = (reasonCode: keyof typeof AUTO_SAFE_NOT_RUN_BODIES, detail?: string): void => {
       newInboxCandidates.push({
         id: `auto-safe-not-run-${reasonCode}`,
         title: `[AUTO-SAFE-NOT-RUN] ${reasonCode}`,
         type: 'warning',
         timestamp: nowIso,
-        body: AUTO_SAFE_NOT_RUN_BODIES[reasonCode],
+        body: detail ? `${AUTO_SAFE_NOT_RUN_BODIES[reasonCode]} (${detail})` : AUTO_SAFE_NOT_RUN_BODIES[reasonCode],
         label: 'AUTO-SAFE-NOT-RUN',
         proposed_by: { kind: 'system', source: 'tick' },
       });
@@ -4500,6 +4518,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 };
                 const insRes = await runAvailableInsertPass({
                   dbPath: nineDb,
+                  stateDir: sDir,
+                  backupsDir: resolveBackupsDirForState(sDir, options.backupsDir),
                   rankingConfig: addRank.config,
                   combos: addCombos,
                   maxAddsByCombo: branch2CapMap,
@@ -4518,6 +4538,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                     syncStateDir: tickSyncStateDir,
                   });
                   pushAddedInbox('auto-safe-inserted', insRes.planHash, insRes.insertedModels?.length ?? 0, 'router:9router (openrouter)');
+                } else if (insRes.status === 'blocked') {
+                  pushAutoSafeNotRun('SQLITE_BACKUP_FAILED', scrubBackupReason(insRes.error));
                 } else if (insRes.status === 'failed') {
                   recordAutoSafeRollbackAndTripFreeze('router:9router/add-available', 'router-add-available', insRes.error, insRes.rolledBack === true);
                 }
