@@ -82,7 +82,7 @@ import type { ComboDefinition, HarnessProviderCatalog, Plan, WriteAuditContext }
 import { cliBuildIdentifier } from '../sync/write.js';
 import { OpenRouterCatalogSource } from '@routersync/sources';
 import { defaultBackupsDir, modelsDevCandidates, runAutoSafeAddPass, runAvailableInsertPass, runComboOnlyInsertPass } from '../sync/add-plan-generator.js';
-import { resolveBackupsDirForState } from '../sync/sqlite-backup.js';
+import { inspectSqliteBackupUsage, resolveBackupsDirForState } from '../sync/sqlite-backup.js';
 import {
   detectDirectWriteDrift,
   resolveSyncStateDirReadOnly,
@@ -576,6 +576,8 @@ export interface TickCommandOptions {
   stateDir?: string | undefined;
   plansDir?: string | undefined;
   backupsDir?: string | undefined;
+  backupWarnMaxFiles?: number | undefined;
+  backupWarnMaxBytes?: number | undefined;
   homeDir?: string | undefined;
   harnessTargets?: HarnessTickTarget[] | undefined;
   nowMs?: number | undefined;
@@ -4773,6 +4775,24 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     }
 
     if (completionChanged) atomicWriteFileSync(catalogPath, JSON.stringify(catalogState, null, 2));
+    if (effectiveMode === 'propose' || effectiveMode === 'auto-safe') {
+      const backupUsage = inspectSqliteBackupUsage({
+        backupsDir: resolveBackupsDirForState(sDir, options.backupsDir),
+        maxFiles: options.backupWarnMaxFiles,
+        maxBytes: options.backupWarnMaxBytes,
+      });
+      if (backupUsage.exceeded) {
+        newInboxCandidates.push({
+          id: 'backup-usage-warning',
+          title: `[BACKUP-USAGE-WARNING] ${backupUsage.reasonCodes.join(',')}`,
+          type: 'warning',
+          timestamp: nowIso,
+          body: backupUsage.warningMessage,
+          label: 'BACKUP-USAGE-WARNING',
+          proposed_by: { kind: 'system', source: 'tick' },
+        });
+      }
+    }
     let inboxAdded = 0;
     const newlyAddedInboxItems: TickInboxItem[] = [];
     if (effectiveMode === 'propose' || effectiveMode === 'auto-safe' || detectionHistoryCapExceeded) {
