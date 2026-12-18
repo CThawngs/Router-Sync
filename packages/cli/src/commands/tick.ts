@@ -63,6 +63,7 @@ import {
   getNineRouterAvailableModelIds,
   locateRouterDb,
   openBetterSqlite3,
+  probeNineRouterDbCompatibility,
   readRouterModelState,
   resolveSingleConfiguredDbPath,
   saveResearchEvidence,
@@ -916,7 +917,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
 
   const sDir = resolveTickStateDir(options.stateDir);
   const freezeState = readFreezeState(sDir);
-  const effectiveMode: EffectiveTickMode = freezeState.frozen ? 'FROZEN' : requestedMode;
+  let effectiveMode: EffectiveTickMode = freezeState.frozen ? 'FROZEN' : requestedMode;
   if (!fs.existsSync(sDir)) fs.mkdirSync(sDir, { recursive: true });
 
   const tickHrStart = process.hrtime.bigint();
@@ -1175,8 +1176,18 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     }
 
     const fieldProviderTelemetry: TickFieldProviderTelemetry[] = [];
-
-    const views = await buildViews(config, 'all');
+    const tickCfgDirEarly = loadedConfigFilePath ? path.dirname(path.resolve(loadedConfigFilePath)) : undefined;
+    const nineCfgEarly = config.routers.find((r) => r.adapter === '9router');
+    const nineDbEarly = nineCfgEarly ? (nineCfgEarly.db?.path?.trim() ? resolveSingleConfiguredDbPath(nineCfgEarly.db.path.trim(), tickCfgDirEarly) : locateRouterDb('9router')) : undefined;
+    const nineCompat = nineCfgEarly ? probeNineRouterDbCompatibility(nineDbEarly, 'write') : undefined;
+    let views: Awaited<ReturnType<typeof buildViews>>;
+    try {
+      views = await buildViews(config, 'all');
+    } catch (err) {
+      if (!nineCompat || nineCompat.compatible) throw err;
+      const otherRouters = config.routers.filter((r) => r.adapter !== '9router');
+      views = otherRouters.length > 0 ? await buildViews({ ...config, routers: otherRouters }, 'all') : [];
+    }
     const targets: Array<ProviderTarget & { router: string }> = [];
     const seen = new Set<string>();
     for (const view of views) {
@@ -1220,6 +1231,27 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     let backoffSkipped = 0;
     const providerSummaries: TickRunSummary['providers'] = [];
     const newInboxCandidates: TickInboxItem[] = [];
+    if (effectiveMode === 'auto-safe' && nineCompat && !nineCompat.compatible) {
+      effectiveMode = 'propose';
+      const isSchema = nineCompat.reason === 'schema-mismatch' || nineCompat.reason === 'db-unreadable';
+      const reasonCode = isSchema ? 'NINE_ROUTER_SCHEMA_MISMATCH' : 'NINE_ROUTER_VERSION_UNVERIFIED';
+      const safeVer = sanitizeUntrustedString(nineCompat.appVersion ?? '<missing>', 40);
+      const detail = isSchema
+        ? `appVersion=${safeVer} missingTables=[${nineCompat.missingTables.join(',')}] missingColumns=[${nineCompat.missingColumns.join(',')}]`
+        : `appVersion=${safeVer}`;
+      const warnBody = `9Router compatibility check failed (${reasonCode}: ${detail}). Tick downgraded to propose-only mode; no router database writes were performed.`;
+      console.warn(`[routersync tick] WARNING: ${warnBody}`);
+      newInboxCandidates.push({
+        id: `auto-safe-not-run-${reasonCode}`,
+        title: `[AUTO-SAFE-NOT-RUN] ${reasonCode}`,
+        type: 'warning',
+        timestamp: nowIso,
+        body: warnBody,
+        provider: '9router',
+        label: 'AUTO-SAFE-NOT-RUN',
+        proposed_by: { kind: 'system', source: 'tick' },
+      });
+    }
     const tickConfigDir = loadedConfigFilePath
       ? path.dirname(path.resolve(loadedConfigFilePath))
       : undefined;
@@ -4426,13 +4458,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           try {
             const nineDb = resolveAddDb(nineCfg);
             assertControlledWriteSandbox(nineDb, 'router-db');
-            const roNine = openBetterSqlite3(nineDb, { readOnly: true, busyTimeoutMs: 2000 });
-            let nineVersion = '';
-            try {
-              nineVersion = String((roNine.prepare("SELECT value FROM _meta WHERE key = 'appVersion'").get() as { value?: unknown } | undefined)?.value ?? '');
-            } finally {
-              roNine.close();
-            }
+            const nineAddCompat = probeNineRouterDbCompatibility(nineDb, 'write');
+            const nineVersion = nineAddCompat.appVersion ?? '';
             const nineAdapter = createAdapterForRouter(nineCfg, sDir);
             const backupsDir = defaultBackupsDir(sDir);
             const issueAddToken = (addPlanHash: string, addTargets: string[]): string =>
@@ -4510,8 +4537,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               }
             }
 
-            // Branch 2 (0.6.2: Available == live OpenRouter catalog): enabled free models missing from the combo.
-            if (orRows && !branch1Failed && !autoSafeCircuitTripped && nineVersion === '0.6.2') {
+            // Branch 2 (0.6.x: Available == live OpenRouter catalog): enabled free models missing from the combo.
+            if (orRows && !branch1Failed && !autoSafeCircuitTripped && nineAddCompat.supportsOpenRouterLiveCatalog) {
               const branch2CapMap = buildRemainingAddCapMap('9router', addCombos);
               if (hasRemainingAddBudget(branch2CapMap)) {
                 const addAvailable = {

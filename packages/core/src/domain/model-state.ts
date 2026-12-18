@@ -23,6 +23,86 @@ import {
 
 export { NINE_ROUTER_EXPECTED_APP_VERSION, NINE_ROUTER_PROVIDER_ALIASES };
 
+export type NineRouterSchemaSpec = Readonly<Record<string, readonly string[]>>;
+export const NINE_ROUTER_EXPECTED_SCHEMA: NineRouterSchemaSpec = {
+  _meta: ['key', 'value'],
+  kv: ['scope', 'key', 'value'],
+  combos: ['id', 'name', 'kind', 'models', 'createdAt', 'updatedAt'],
+  providerConnections: ['id', 'provider', 'name', 'authType', 'isActive', 'data'],
+  providerNodes: ['id', 'data'],
+  settings: ['id', 'data'],
+};
+export interface NineRouterCompatibilityRule {
+  readonly id: string;
+  readonly versionPattern: RegExp;
+  readonly readSchema: NineRouterSchemaSpec;
+  readonly writeSchema: NineRouterSchemaSpec;
+  readonly supportsOpenRouterLiveCatalog: boolean;
+}
+export const NINE_ROUTER_COMPATIBILITY_TABLE: readonly NineRouterCompatibilityRule[] = [
+  { id: '9router-0.5.119', versionPattern: /^0\.5\.119$/, readSchema: { _meta: ['key', 'value'] }, writeSchema: NINE_ROUTER_EXPECTED_SCHEMA, supportsOpenRouterLiveCatalog: false },
+  { id: '9router-0.6.x', versionPattern: /^0\.6\.\d+$/, readSchema: NINE_ROUTER_EXPECTED_SCHEMA, writeSchema: NINE_ROUTER_EXPECTED_SCHEMA, supportsOpenRouterLiveCatalog: true },
+];
+export interface NineRouterCompatibilityResult {
+  readonly compatible: boolean;
+  readonly appVersion: string | undefined;
+  readonly matchedRuleId?: string | undefined;
+  readonly supportsOpenRouterLiveCatalog: boolean;
+  readonly reason: 'ok' | 'version-unverified' | 'schema-mismatch' | 'db-unreadable';
+  readonly missingTables: string[];
+  readonly missingColumns: string[];
+}
+export function evaluateNineRouterCompatibility(input: { appVersion?: string | undefined; db?: SqliteDriver | undefined; mode?: 'read' | 'write' | undefined }): NineRouterCompatibilityResult {
+  const mode = input.mode ?? 'read';
+  let appVersion = input.appVersion?.trim() || undefined;
+  const fail = (reason: NineRouterCompatibilityResult['reason'], missingTables: string[] = [], missingColumns: string[] = []): NineRouterCompatibilityResult => ({
+    compatible: false, appVersion, supportsOpenRouterLiveCatalog: false, reason, missingTables, missingColumns,
+  });
+  if (!input.db) {
+    const rule = appVersion ? NINE_ROUTER_COMPATIBILITY_TABLE.find((r) => r.versionPattern.test(appVersion!)) : undefined;
+    const ok = Boolean(rule && rule.id === '9router-0.5.119' && mode === 'read');
+    return ok ? { compatible: true, appVersion, matchedRuleId: rule?.id, supportsOpenRouterLiveCatalog: false, reason: 'ok', missingTables: [], missingColumns: [] } : fail(appVersion ? 'version-unverified' : 'db-unreadable');
+  }
+  try {
+    const db = input.db;
+    const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name?: unknown }>).map((r) => String(r.name ?? '')));
+    if (!tables.has('_meta')) return fail('schema-mismatch', ['_meta']);
+    const colsOf = (t: string) => new Set((db.prepare(`PRAGMA table_info("${t}")`).all() as Array<{ name?: unknown }>).map((c) => String(c.name ?? '')));
+    const metaCols = colsOf('_meta');
+    const missingMeta = ['key', 'value'].filter((c) => !metaCols.has(c)).map((c) => `_meta.${c}`);
+    if (missingMeta.length > 0) return fail('schema-mismatch', [], missingMeta);
+    const row = db.prepare("SELECT value FROM _meta WHERE key = 'appVersion'").get() as { value?: unknown } | undefined;
+    if (typeof row?.value === 'string' && row.value.trim().length > 0) appVersion = row.value.trim();
+    const rule = appVersion ? NINE_ROUTER_COMPATIBILITY_TABLE.find((r) => r.versionPattern.test(appVersion!)) : undefined;
+    if (!rule) return fail('version-unverified');
+    const missingTables: string[] = [];
+    const missingColumns: string[] = [];
+    for (const [tbl, reqCols] of Object.entries(mode === 'write' ? rule.writeSchema : rule.readSchema)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tbl)) continue;
+      if (!tables.has(tbl)) { missingTables.push(tbl); continue; }
+      const cols = colsOf(tbl);
+      for (const col of reqCols) if (!cols.has(col)) missingColumns.push(`${tbl}.${col}`);
+    }
+    if (missingTables.length > 0 || missingColumns.length > 0) return fail('schema-mismatch', missingTables, missingColumns);
+    return { compatible: true, appVersion, matchedRuleId: rule.id, supportsOpenRouterLiveCatalog: rule.supportsOpenRouterLiveCatalog, reason: 'ok', missingTables, missingColumns };
+  } catch {
+    return fail('db-unreadable');
+  }
+}
+
+export function probeNineRouterDbCompatibility(dbPath: string | undefined, mode: 'read' | 'write' = 'write'): NineRouterCompatibilityResult {
+  if (!dbPath || !fs.existsSync(dbPath)) return evaluateNineRouterCompatibility({ mode });
+  let db: SqliteDriver | undefined;
+  try {
+    db = openBetterSqlite3(dbPath, { readOnly: true, busyTimeoutMs: 2000 });
+    return evaluateNineRouterCompatibility({ db, mode });
+  } catch {
+    return evaluateNineRouterCompatibility({ mode });
+  } finally {
+    db?.close();
+  }
+}
+
 export interface ModelTierClassification {
   tier: ModelTier;
   inCombo: boolean;
@@ -296,22 +376,11 @@ export function readRouterModelState(
 
     if (is9Router) {
       if (db) {
-        try {
-          const metaCheck = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_meta'").get();
-          if (metaCheck) {
-            const row = db.prepare("SELECT value FROM _meta WHERE key = 'appVersion'").get() as { value?: string } | undefined;
-            if (row && typeof row.value === 'string' && row.value.trim().length > 0) {
-              appVersion = row.value.trim();
-            }
-          }
-        } catch {
-          // ignore _meta query error
-        }
-        if (!appVersion || appVersion !== NINE_ROUTER_EXPECTED_APP_VERSION) {
-          versionMismatch = true;
-        }
-      } else if (appVersion && appVersion !== NINE_ROUTER_EXPECTED_APP_VERSION) {
-        versionMismatch = true;
+        const compat = evaluateNineRouterCompatibility({ appVersion, db, mode: 'read' });
+        appVersion = compat.appVersion;
+        versionMismatch = !compat.compatible;
+      } else if (appVersion) {
+        versionMismatch = !evaluateNineRouterCompatibility({ appVersion, mode: 'read' }).compatible;
       }
     }
 

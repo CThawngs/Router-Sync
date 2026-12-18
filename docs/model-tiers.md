@@ -67,10 +67,12 @@ Available = (built-in 9Router provider registry ∪ customModels ∪ modelAliase
 (chỉ tính loại model `llm`).
 Ví dụ với Gemini thực tế ngày 2026-11-16: built-in (2) + custom (3) − disabled (1 model giao thoa: `gemini-3.7-flash`) = 4 model khả dụng trên giao diện (`gemini-flash-latest`, `gemini-4-argon`, `gemini-3.8-flash`, `gemma-4-31b-it`). Các kết luận suy diễn cũ về số lượng 44 model bị loại bỏ do không khớp giao diện thực tế.
 
-### 2.3. Kiểm Tra Phiên Bản 9Router Bundle (0.5.119) và Xử Lý Lệch Phiên Bản
-- **Kiểm tra phiên bản bundle 9Router (`_meta.appVersion = 0.5.119`):** Snapshot danh mục tĩnh của 9Router trong `domain/9router-provider-models.ts` được trích xuất từ webpack bundle của 9Router phiên bản `0.5.119`.
-- **Xử lý khi lệch phiên bản hoặc thiếu bảng `_meta`:** Khi `readRouterModelState` phát hiện `_meta.appVersion` khác `0.5.119`, hoặc bảng `_meta` thiếu khóa `appVersion` hay không đọc được (coi là không xác minh được), hệ thống đặt `versionMismatch = true`.
-- **Phân loại tầng khi lệch phiên bản:**
+### 2.3. Kiểm Tra Tương Thích Phiên Bản & Lược Đồ 9Router (`0.5.119` / `0.6.x`) và Hạ Cấp An Toàn
+- **Bảng tương thích hướng dữ liệu (`NINE_ROUTER_COMPATIBILITY_TABLE`):** Thay vì khóa cứng một chuỗi `0.5.119` duy nhất, `domain/model-state.ts` đối chiếu `_meta.appVersion` kết hợp dò lược đồ SQLite chỉ đọc (`PRAGMA table_info` trên `_meta`, `kv`, `combos`, `providerConnections`, `providerNodes`, `settings`):
+  + Chấp nhận `0.5.119` và dòng `0.6.x` (`0.6.0`, `0.6.2`, ...) khi lược đồ khớp đầy đủ bảng và cột bắt buộc (`versionMismatch = false`).
+  + Khi gặp phiên bản chưa xác minh (ví dụ `0.7.0`, `0.5.120`), thiếu `_meta.appVersion`, hoặc dò lược đồ thất bại (thiếu bảng/cột mong đợi), hệ thống đặt `versionMismatch = true`.
+- **Hạ cấp an toàn trong `tick`:** Khi `tick` chạy ở chế độ `auto-safe` trên cấu hình có 9Router nhưng kiểm tra phiên bản hoặc dò lược đồ thất bại, `tick` tự động hạ cấp `effectiveMode` xuống `propose` (chỉ đề xuất), phát cảnh báo chống trùng lặp vào stderr và `inbox.json` (`[AUTO-SAFE-NOT-RUN] NINE_ROUTER_VERSION_UNVERIFIED` hoặc `NINE_ROUTER_SCHEMA_MISMATCH`), và **tuyệt đối không ghi** vào cơ sở dữ liệu router.
+- **Phân loại tầng khi `versionMismatch = true`:**
   + Model bị vô hiệu hóa trong bảng `kv` (`scope = 'disabledModels'`) giữ nguyên **Tầng B** (`reason: 'Disabled in router kv'`).
   + Model được thêm thủ công trong `customModels` hoặc `modelAliases` giữ nguyên **Tầng A**.
   + Mọi model khác (không nằm trong `kv` disabled, customModels hay aliases) được phân loại là **`UNKNOWN`** với lý do `snapshot-version-mismatch`.
