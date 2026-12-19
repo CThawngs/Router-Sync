@@ -1437,6 +1437,15 @@ describe('C46-F3: Full End-to-End os.tmpdir() Live Pilot Rehearsal (Router SQLit
     }
 
     const tickNowMs = nowMs + 20 * 60_000;
+    fs.writeFileSync(
+      path.join(stateDir, 'l2-cache.json'),
+      JSON.stringify({
+        version: 1,
+        updatedAt: new Date(tickNowMs - 30_000).toISOString(),
+        models: { 'openai/gpt-5.2-codex': { id: 'gpt-5.2-codex', provider: 'openai', price: 0, isZeroPriceHidden: false, source: 'both' } },
+      }),
+      'utf8'
+    );
     const mockFetch: typeof globalThis.fetch = async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('api.openai.com')) {
