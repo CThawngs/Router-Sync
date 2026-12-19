@@ -2434,6 +2434,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         bare &&
         (!bare.provider ||
           canonicalProviderId(bare.provider) === canonicalProviderId(prefix) ||
+          (canonicalProviderId(prefix) === 'openrouter' && modelId.includes('/')) ||
           bare.source === 'openrouter' ||
           bare.source === 'both')
       ) {
@@ -3129,6 +3130,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         const rState = getRouterStateFor(combo.router);
 
         for (const addedId of mergedAdded) {
+          if (addedId.startsWith('~') || addedId.includes('/~')) continue;
           const fullStep = `${prefix}/${addedId}`;
           if (combo.models.includes(fullStep)) continue;
           if (
@@ -4027,6 +4029,19 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         // 1. Router combo auto-safe execution
         const MAX_AUTO_SAFE_ADDS_PER_COMBO_PER_TICK = 3;
         const autoSafeAddedCountByCombo = new Map<string, number>();
+        const skippedPriceUnprovenSteps = new Set<string>();
+        const hasPositiveFreePriceProof = (prov: string, modId: string): boolean => {
+          const ev = findEvidenceForModel(prov, modId);
+          if (
+            ev.official?.verdict === 'pricing_confirmed' &&
+            ev.official.pricingTier !== 'paid' &&
+            ev.official.pricingTier !== 'unknown'
+          ) {
+            return true;
+          }
+          const l2 = lookupTickL2Entry(prov, modId);
+          return Boolean(l2 && l2.price === 0 && !l2.isZeroPriceHidden && l2.source === 'both');
+        };
         const groupedRouterActions = new Map<
           string,
           { routerKey: string; comboName: string; actions: TickRouterPlanAction[] }
@@ -4087,9 +4102,32 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               .filter((a) => a.action === 'REMOVE_MODEL' && !skippedRemovalActions.has(a))
               .map((a) => a.fullStep)
           );
-          const addSteps = group.actions
-            .filter((a) => a.action === 'ADD_MODEL' || a.action === 'ENABLE_MODEL')
-            .map((a) => a.fullStep);
+          const existingStepSet = new Set(liveCombo.models);
+          const addSteps: string[] = [];
+          for (const a of group.actions) {
+            if (a.action !== 'ADD_MODEL' && a.action !== 'ENABLE_MODEL') continue;
+            if (a.modelId.startsWith('~') || a.modelId.includes('/~') || a.fullStep.includes('/~')) continue;
+            if (existingStepSet.has(a.fullStep)) continue;
+            if (!hasPositiveFreePriceProof(a.provider, a.modelId)) {
+              const safeStep = sanitizeUntrustedString(a.fullStep, 200);
+              if (!skippedPriceUnprovenSteps.has(safeStep)) {
+                skippedPriceUnprovenSteps.add(safeStep);
+                newInboxCandidates.push({
+                  id: `auto-safe-skipped-price-unproven-${safeStep}`,
+                  title: `[AUTO-SAFE-SKIPPED] PRICE_UNPROVEN ${safeStep}`,
+                  type: 'warning',
+                  timestamp: nowIso,
+                  provider: a.provider,
+                  modelId: a.modelId,
+                  label: 'AUTO-SAFE-SKIPPED',
+                  body: `Skipped auto-safe addition of ${safeStep} (PRICE_UNPROVEN: positive free-price proof required; other valid actions continue).`,
+                  proposed_by: { kind: 'system', source: 'tick' },
+                });
+              }
+              continue;
+            }
+            addSteps.push(a.fullStep);
+          }
 
           const comboAddKey = `${routerCfg.adapter}/${group.comboName}`;
           const remainingAddBudget = Math.max(
@@ -4151,17 +4189,20 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             for (const m of c.models) allReferencedSteps.add(m);
           }
 
+          const newlyAddedStepSet = new Set(nextModels.filter((m) => !existingStepSet.has(m)));
           const catalog: ModelInfo[] = [...allReferencedSteps].map((step) => {
             const slash = step.indexOf('/');
             const prov = slash > 0 ? step.slice(0, slash) : 'unknown';
             const modId = slash > 0 ? step.slice(slash + 1) : step;
-            const l2Entry =
-              l2Res.state.models[step] ??
-              l2Res.state.models[`${PROVIDER_ALIASES[prov.toLowerCase()] ?? prov}/${modId}`];
+            const l2Entry = lookupTickL2Entry(prov, modId);
             const ev = findEvidenceForModel(prov, modId);
 
             let pricing: ModelInfo['pricing'] = undefined;
-            if (ev.official?.verdict === 'pricing_confirmed') {
+            if (
+              ev.official?.verdict === 'pricing_confirmed' &&
+              ev.official.pricingTier !== 'paid' &&
+              ev.official.pricingTier !== 'unknown'
+            ) {
               pricing = { promptCostPerToken: 0, completionCostPerToken: 0 };
             } else if (l2Entry && l2Entry.price !== null && l2Entry.price !== undefined) {
               if (l2Entry.price > 0) {
@@ -4172,7 +4213,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
               } else if (!l2Entry.isZeroPriceHidden && l2Entry.source === 'both') {
                 pricing = { promptCostPerToken: 0, completionCostPerToken: 0 };
               }
-            } else if (!freeOnly) {
+            } else if (!newlyAddedStepSet.has(step) && !freeOnly) {
               pricing = { promptCostPerToken: 0, completionCostPerToken: 0 };
             }
 
