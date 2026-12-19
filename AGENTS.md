@@ -2,6 +2,9 @@ If you are an AI agent, read this file completely before running any command.
 
 # RouterSync — AI Agent Setup & Operating Guide
 
+> **End-to-end onboarding:** For the complete step-by-step AI agent setup workflow
+> (prepare, inspect, ask, configure, plan, and user-confirmed live apply), read [`.agent/SETUP.md`](.agent/SETUP.md).
+
 ## 1. What this is
 
 RouterSync is a local command-line tool and read-only MCP server that keeps LLM

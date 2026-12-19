@@ -118,6 +118,8 @@ Only claims that the test suite proves are listed here.
 
 #### Install & Read-Only Quickstart
 
+Using an AI Agent: clone this repository, paste the link to your agent, and ask it to read [`.agent/SETUP.md`](.agent/SETUP.md).
+
 Requirements on every platform: **Node.js >= 22.12.0** and **pnpm >= 10.0.0**
 (see [`docs/SETUP.md`](docs/SETUP.md) for the full step-by-step onboarding guide).
 The SQLite driver (`better-sqlite3`) ships a prebuilt binary for macOS
@@ -423,6 +425,8 @@ Chỉ nêu những điều mà bộ kiểm thử chứng minh được.
 - **`tick` chạy nền & sao lưu SQLite:** `tick` tốn `0` token (`~20s–2m` trên máy ít RAM, cổng giãn cách tối thiểu `15` phút, xoay vòng `5 x 5 MiB` tệp log), và sao lưu SQLite trước khi ghi mặc định giữ nguyên toàn bộ các bản sao lưu trên đĩa (`0` xóa tự động cho tới khi chủ dự án bật cắt tỉa tường minh qua `pruneBackups: true`, kèm `planRouterBackupPrune` xem trước chỉ đọc và ghim `apply-history.json`).
 
 #### Cài đặt & Dùng thử chỉ đọc (Quickstart)
+
+Dùng AI Agent: clone repo, dán link cho agent và bảo nó đọc [`.agent/SETUP.md`](.agent/SETUP.md).
 
 Yêu cầu giống nhau trên mọi nền tảng: **Node.js >= 22.12.0** và **pnpm >= 10.0.0**
 (xem hướng dẫn từng bước đầy đủ trong [`docs/SETUP.md`](docs/SETUP.md)).
