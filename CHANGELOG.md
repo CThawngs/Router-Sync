@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - Public Beta
+
+Public Beta, not production. This release is documentation, release metadata and the version number only; the code fixes listed below are already on `main` since `v1.2.0` and are collected here from `git log v1.2.0..main`.
+
+### Important fix
+- **Auto-safe additions could add paid OpenRouter models when price data was missing (#159):** the auto-safe L1 additions branch accepted a model without positive proof that both input and output prices are `$0`. It now requires positive free-price proof (`PRICE_UNPROVEN` otherwise). The additions branch itself (#127) landed after the `v1.2.0` tag, so the affected code is on `main` builds between #127 and #159, not in the tagged `v1.2.0`. If you enabled `auto-safe` on such a build, upgrade to `1.2.1` and check your combos for steps whose price is not `$0`.
+
+### Fixed
+- Restore the previous signed consent when the schedule install step of `auto enable` fails (#153).
+- Read back combos after a rollback in the 9Router adapter (#132).
+- Keep auto-safe additions running when a removal proof is invalid (#135); share the 3-per-combo auto-safe add cap across blocks and append unprofiled providers (#136); refresh the auto-safe baseline, dedupe skipped warnings, guard `SKIPPED` self-heal and clear L2 `firstAbsentAt` (#137); skip tilde alias ids (#133).
+- Fail closed on unknown model tiers (#122), on an empty add-plan catalog (#125), and block ADD/ENABLE for unverified 9Router and unsupported router kinds (#123).
+- Emit `AUTO-SAFE-NOT-RUN` for silently skipped auto-safe additions (#149).
+
+### Added
+- `routersync auto status|enable|stop` (#147).
+- Online SQLite backup with retention before every Branch-2 write (#154) and a read-only backup count and size warning (#155).
+- 9Router `0.6.x` compatibility through a schema-probe check instead of a hardcoded `0.5.119` version, with a tick downgrade when the schema is not recognised (#156).
+- Preview-only 9Router `add-plan` (#124), its guarded apply layer (#126), the auto add-plan generator with `add-plan --apply` and auto-safe free-model additions in `tick` (#127).
+- Agent intent combo optimizer and a read-only daily digest in `@routersync/core` and `@routersync/mcp-server` (#128).
+- Process-scoped live router write flag in the Windows auto-safe tick wrapper (#151).
+
+### Changed
+- OmniRoute auto-safe additions are gated behind an opt-in flag (#131).
+- Pin `semver >=6.3.2` for GHSA-rfgr-cjwv-66j6 (#129).
+- CI: raise vitest project timeouts to 60s for Windows SQLite suites (#134), fix the flaky T2d timeout (#120) and the T-FENCE job on `windows-latest`.
+- Docs: Beta notice (#119), operations runbook, agent rules and macOS CI queue note (#138), `PROJECT_PURPOSE` with the free-tier and quota policy (#150), CLI add-plan and 31 MCP tools sync (#130); known limitations added to `docs/known-issues.md`.
+
 ## [1.2.0] - Pre-release (Pending Post-Soak Cutover)
 
 Release preparation over the `v1.1.0` (`3ad5b023`) 72-hour zero-token soak baseline (`2026-12-06 15:57:57 UTC+7 -> 2026-12-09 16:00:00 UTC+7`) and `PR-A` (`#117`, `c4cc476c`). Full operational details and measured boundaries are documented in [`docs/RELEASE-NOTES-v1.2.0.md`](docs/RELEASE-NOTES-v1.2.0.md).

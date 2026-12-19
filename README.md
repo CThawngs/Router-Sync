@@ -7,13 +7,13 @@
 [![CI](https://github.com/CThawngs/Router-Sync/actions/workflows/ci.yml/badge.svg)](https://github.com/CThawngs/Router-Sync/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node: >=22.12](https://img.shields.io/badge/Node-%3E%3D22.12-3fa66f.svg)](https://nodejs.org)
-[![Version: 1.2.0](https://img.shields.io/badge/Version-1.2.0-brightgreen.svg)](CHANGELOG.md)
+[![Version: 1.2.1](https://img.shields.io/badge/Version-1.2.1-brightgreen.svg)](CHANGELOG.md)
 
 > Keeps model lists and combos in sync across LLM routers, agent harnesses and
 > providers. Local-first, human-approved, zero inference tokens.
 
 > [!NOTE]
-> **`1.2.0`.** Every routine discovery, verification, planning, ranking, syncing,
+> **`1.2.1`.** Every routine discovery, verification, planning, ranking, syncing,
 > scheduled `tick`, `daemon`, `doctor`, `status`, `field-report`, `live-check`, and all 31 MCP tools
 > spend **0 inference tokens** (enforced by `@routersync/core` outbound guard; only explicit opt-in
 > `routersync combos probe --yes-spend-tokens` or `routersync router watch --combo <name>` sends live probes).
@@ -22,9 +22,19 @@
 > or a single-use `planHash`-bound `ApprovalToken`, enforcing `backup -> atomic write -> read-back -> auto-rollback`
 > plus an instant `freeze` kill-switch.
 
-> **Beta — v1.2.0 pre-release.** `apply-plan` is new and has not yet been applied to real routers; there is no post-apply observation yet. Install by cloning from Git; there is no npm package. Back up your router config before any write. The tool does not verify prices: confirm that a model is free yourself before using it.
+> [!WARNING]
+> **Public Beta — v1.2.1, not production.** Install by cloning from Git; there is no npm package. Back up your router config before any write.
+> - **Run on real systems:** 9Router 0.6.x on Windows; proposal mode, adding free models (`auto-safe`) and removing unsupported models with evidence; no LLM calls, no tokens.
+> - **Not yet verified on real systems:** OmniRoute, LiteLLM, writing to harnesses (Claude Code, Codex, Hermes Agent, OpenClaw, DeepSeek Harness, OpenCode and other BYOK agents), macOS and Linux.
+> - **Defaults:** proposal-only mode. `auto-safe` is opt-in and needs a consent you type yourself; harness writes are off by default. Start in proposal mode.
+> - **What counts as free:** input and output price must both be `$0`; no public price means not free. Providers that grant a free quota until a card is attached (Gemini, Groq, Cohere) only get a warning: check your billing card yourself (see `docs/PROJECT_PURPOSE.md`).
 
-> **Beta — bản pre-release v1.2.0.** `apply-plan` là tính năng mới, chưa được áp trên router thật và chưa có quan sát sau khi áp. Cài bằng cách clone từ Git; chưa có gói npm. Hãy sao lưu cấu hình router trước khi ghi. Công cụ không xác minh giá: bạn tự xác nhận mô hình miễn phí trước khi dùng.
+> [!WARNING]
+> **Beta công khai — v1.2.1, chưa phải production.** Cài bằng cách clone từ Git; chưa có gói npm. Hãy sao lưu cấu hình router trước khi ghi.
+> - **Đã chạy thật:** 9Router 0.6.x trên Windows; chế độ đề xuất, thêm model miễn phí (`auto-safe`) và gỡ model không còn hỗ trợ có bằng chứng; không dùng LLM, không tốn token.
+> - **Chưa kiểm chứng trên hệ thống thật:** OmniRoute, LiteLLM, ghi vào harness (Claude Code, Codex, Hermes Agent, OpenClaw, DeepSeek Harness, OpenCode và các agent BYOK khác), macOS và Linux.
+> - **Mặc định:** chế độ chỉ đề xuất. `auto-safe` là tùy chọn tự bật, cần consent do chính bạn gõ; ghi vào harness tắt mặc định. Nên bắt đầu ở chế độ đề xuất.
+> - **Định nghĩa miễn phí:** giá vào và giá ra đều bằng `$0` mới tính là miễn phí; không có giá công khai thì không tính. Nhà cung cấp cho hạn mức miễn phí khi chưa gắn thẻ (Gemini, Groq, Cohere) chỉ bị cảnh báo: bạn tự kiểm tra thẻ thanh toán (xem `docs/PROJECT_PURPOSE.md`).
 
 ---
 

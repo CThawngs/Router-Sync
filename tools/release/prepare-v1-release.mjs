@@ -17,7 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const ALLOWED_TARGETS = ['1.0.0', '1.0.0-rc.1', '1.1.0', '1.2.0-rc.1', '1.2.0'];
+export const ALLOWED_TARGETS = ['1.0.0', '1.0.0-rc.1', '1.1.0', '1.2.0-rc.1', '1.2.0', '1.2.1'];
 
 export const WORKSPACE_MANIFESTS = [
   { relPath: 'package.json', publishable: false },
