@@ -1266,7 +1266,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     const tickConfigDir = loadedConfigFilePath
       ? path.dirname(path.resolve(loadedConfigFilePath))
       : undefined;
-    const cfgStrictZeroPrice = options.strictZeroPrice ?? Boolean(config.strictZeroPrice || config.policy.strictZeroPrice);
+    const cfgStrictZeroPrice = options.strictZeroPrice ?? Boolean(config?.strictZeroPrice || config?.policy?.strictZeroPrice);
     const tickDbPaths: Partial<Record<ComboRouterKind, string>> = {};
     for (const rCfg of config.routers) {
       if (rCfg.adapter === '9router' || rCfg.adapter === 'omniroute') {
@@ -4386,7 +4386,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         const addCombos = eligibleAddCombos('9router');
         const omniAddCombos = eligibleAddCombos('omniroute');
         const addRank = loadRankingConfig(undefined, { quiet: true });
-        const effectiveStrictZeroPrice = options.strictZeroPrice ?? Boolean(cfgStrictZeroPrice || addRank.config.strictZeroPrice);
+        const effectiveStrictZeroPrice = options.strictZeroPrice ?? Boolean(cfgStrictZeroPrice || addRank.config?.strictZeroPrice);
         const resolveAddDb = (rCfg: NonNullable<typeof nineCfg>): string => {
           const rawDb = rCfg.db?.path?.trim();
           return rawDb ? resolveSingleConfiguredDbPath(rawDb, configDir) : locateRouterDb(rCfg.adapter === 'omniroute' ? 'omniroute' : '9router');

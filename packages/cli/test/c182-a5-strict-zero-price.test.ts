@@ -69,7 +69,7 @@ async function buildSandbox(strictZeroPriceYaml?: boolean) {
   const conn = db.prepare('INSERT INTO providerConnections VALUES (?,?,?,?,?,?,?,?,?,?)');
   for (const [idx, prov] of (['groq', 'gemini', 'cohere', 'openrouter'] as const).entries()) {
     const base = prov === 'groq' ? '{"baseUrl":"https://api.groq.com/openai/v1","apiKey":"gsk_dummy"}' : '{}';
-    conn.run(`pc-${prov}`, prov, 'api_key', prov.toUpperCase(), `${prov}@example.invalid`, idx + 1, 1, base, T0, T0);
+    conn.run(`pc-${prov}`, prov, 'apikey', prov.toUpperCase(), `${prov}@example.invalid`, idx + 1, 1, base, T0, T0);
   }
   const initialModels = [EXISTING_GROQ, ...Array.from({ length: 9 }, (_, i) => `openrouter/keep-${i + 1}:free`)];
   db.prepare('INSERT INTO combos VALUES (?,?,?,?,?,?)').run('c1', COMBO, 'free', JSON.stringify(initialModels), T0, T0);
@@ -77,7 +77,7 @@ async function buildSandbox(strictZeroPriceYaml?: boolean) {
 
   const strictLine = strictZeroPriceYaml === undefined ? '' : `strictZeroPrice: ${strictZeroPriceYaml}\n`;
   const configPath = path.join(routerDir, 'routersync.yaml');
-  fs.writeFileSync(configPath, `version: 1\n${strictLine}routers:\n  - id: nine\n    adapter: 9router\n    isolated: true\n    baseUrl: http://127.0.0.1:9\n    db:\n      path: ${JSON.stringify(dbPath)}\n    reload:\n      type: none\n`, 'utf8');
+  fs.writeFileSync(configPath, `version: 1\n${strictLine}adopt:\n  - router: 9router\n    name: ${COMBO}\n    mode: guard\nrouters:\n  - id: nine\n    adapter: 9router\n    isolated: true\n    baseUrl: http://127.0.0.1:9\n    db:\n      path: ${JSON.stringify(dbPath)}\n    reload:\n      type: none\n`, 'utf8');
   const target = `router:9router/${COMBO}`;
   appendApplyReceipt(stateDir, {
     target, planHash: 'a'.repeat(64), appliedAt: T0, appliedAtLevel: 'propose', authorizedVia: 'interactive-tty',
@@ -218,11 +218,7 @@ describe('C182 A5 (#139): opt-in strictZeroPrice policy & HTTP 429 non-removal',
       for (let cycle = 0; cycle < 4; cycle += 1) {
         const sum = await runTickCommand({ configPath: sb.configPath, stateDir: sb.stateDir, mode: 'auto-safe', nowMs: NOW_MS + cycle * 24 * 3600 * 1000, minScanIntervalMs: 0, graceCycles: 2, fetchFn: fetch429, json: true });
         const groqSummary = sum.providers.find((p) => p.prefix === 'groq');
-        if (groqSummary && groqSummary.label !== 'BACKOFF') {
-          expect(groqSummary.status).toBe(429);
-          expect(groqSummary.label).toBe('QUOTA');
-          expect(groqSummary.deadConfirmed).toEqual([]);
-        }
+        expect(groqSummary).toMatchObject({ status: 429, label: 'QUOTA', deadConfirmed: [], graceAbsent: [] });
       }
       expect(readComboModels(sb.dbPath)).toContain(EXISTING_GROQ);
       expect(readInbox(sb.stateDir).filter((i) => i.action === 'REMOVE_MODEL')).toEqual([]);

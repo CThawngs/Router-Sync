@@ -158,9 +158,9 @@ export async function runAddPlanCommand(
   let cfgStrict = false;
   try {
     const f = options.configPath ?? resolveConfigFilePath();
-    if (fs.existsSync(f)) { const c = loadConfigFile(f).config; cfgStrict = Boolean(c.strictZeroPrice || c.policy.strictZeroPrice); }
+    if (fs.existsSync(f)) { const c = loadConfigFile(f).config; cfgStrict = Boolean(c?.strictZeroPrice || c?.policy?.strictZeroPrice); }
   } catch (e) { if (options.configPath) throw e; }
-  const strictZeroPrice = options.strictZeroPrice ?? Boolean(cfgStrict || rankCfg.strictZeroPrice);
+  const strictZeroPrice = options.strictZeroPrice ?? Boolean(cfgStrict || rankCfg?.strictZeroPrice);
   const buildAvailableModels = (runtimeVersion: string | undefined) =>
     buildAvailableModelSet(runtimeVersion, plan.providerActivations, options.fetchFn ?? globalThis.fetch);
   const preview = await previewAddPlanAgainstLiveDbWithRuntimeCatalog(plan, {
