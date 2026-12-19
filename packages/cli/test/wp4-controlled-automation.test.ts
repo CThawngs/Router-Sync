@@ -555,6 +555,17 @@ describe('C45-WP4 Controlled Automation CLI Lifecycle', () => {
       submittedVia: 'cli',
     });
 
+    appendResearchEvidence(stateDir, {
+      provider: 'openai',
+      modelId: 'gpt-5.5-codex',
+      verdict: 'pricing_confirmed',
+      pricingTier: 'free',
+      url: 'https://platform.openai.com/docs/pricing',
+      quote: 'gpt-5.5-codex confirmed $0/$0 in test fixture.',
+      submittedAt: '2026-11-24T11:30:00.000Z',
+      submittedVia: 'cli',
+    });
+
     const mockFetch: typeof globalThis.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url.includes('api.openai.com')) {
@@ -997,6 +1008,17 @@ describe('C45-WP4 Controlled Automation CLI Lifecycle', () => {
       }),
       'utf8'
     );
+
+    appendResearchEvidence(stateDir, {
+      provider: 'openai',
+      modelId: 'gpt-5.5-codex',
+      verdict: 'pricing_confirmed',
+      pricingTier: 'free',
+      url: 'https://platform.openai.com/docs/pricing',
+      quote: 'gpt-5.5-codex confirmed $0/$0 in F5 rollback fixture.',
+      submittedAt: '2026-11-24T13:30:00.000Z',
+      submittedVia: 'cli',
+    });
 
     // Install SQLite AFTER UPDATE trigger that corrupts writes containing 'gpt-5.5-codex',
     // forcing post-write read-back mismatch and real snapshot rollback in tick auto-safe!
