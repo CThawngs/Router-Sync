@@ -89,3 +89,14 @@ RouterSync's unified write gate (`WriteAuditContext` + single-use HMAC `Approval
 100% of routine discovery, verification, planning, ranking, syncing, scheduled `tick`, loopback `daemon`, and all 29 MCP tools spend **`0` inference tokens** — calling only `GET /models`, local SQLite/config reads, and allowlisted public catalog/deprecation pages, enforced at runtime by `packages/core/src/cost/outbound-guard.ts`. The sole opt-in live diagnostic exceptions are `routersync combos probe` (which defaults to dry-run and sends bounded `max_tokens: 8` probes **only** when `--yes-spend-tokens` is explicitly passed by a human) and `routersync router watch` **only** when `--combo <name>` is explicitly supplied.
 
 **Verified in:** `packages/cli/test/c74-cost-and-mutations.test.ts`, `packages/cli/test/combos-probe-r1.test.ts`.
+
+## 10. Public Beta (`1.2.1`) scope limits — **Known Limitations (Documented)**
+
+**Status:** Known Limitations (Documented)
+
+- **Nvidia catalog shrink guard (`30%`):** when the Nvidia scan returns a much shorter list than the stored catalog (for example `84 -> 33`), `tick` labels the provider `SHRINK-GUARD-BLOCKED` and keeps the old catalog. There is no one-time "accept the new list" command yet; the block repeats on later ticks while the provider keeps returning the short list.
+- **`10%` removal cap on small lists:** the per-target removal cap blocks removals on small lists, for example a 5-step harness cannot lose 2 steps (`40%`). Such removals stay in `blockedRemovals` until you approve them by hand.
+- **Harness writes are off by default.** Writing to harnesses (Claude Code, Codex, Hermes Agent, OpenClaw, DeepSeek Harness, OpenCode and other BYOK agents) has not been verified on real systems.
+- **Time-sensitive macOS tests:** `omniroute M2-03-T3` and `c86-sustainability-retention` can fail at random on macOS CI runners.
+- **Backups are never cleaned up automatically:** the backup folder only produces a size and count warning (#155); delete old backups yourself.
+- **`auto status` receipt line:** if `apply-history.json` is not valid (for example after a hand edit), the line `Biên nhận apply gần nhất` shows `chưa có`. Never edit `apply-history.json` by hand; write manual operations to `manual-ops.log` instead.

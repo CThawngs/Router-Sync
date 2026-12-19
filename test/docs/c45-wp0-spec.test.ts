@@ -184,7 +184,7 @@ describe('C45-WP0: docs/RELEASE-CANDIDATE.md, CHANGELOG.md & tools/release/prepa
     expect(report.entries.every((e) => e.written === false)).toBe(true);
 
     const cliPkg = JSON.parse(readRel('packages', 'cli', 'package.json')) as { version: string };
-    expect(cliPkg.version).toBe('1.2.0');
+    expect(cliPkg.version).toBe('1.2.1');
   });
 
   it('applies 1.0.0-rc.1 version bump cleanly on an isolated os.tmpdir() copy and rejects invalid targets', () => {

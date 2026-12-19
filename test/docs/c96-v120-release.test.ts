@@ -109,6 +109,7 @@ describe('C96 Wave 2: v1.2.0 Release Preparation, Dynamic MCP Version & Honest R
       '1.1.0',
       '1.2.0-rc.1',
       '1.2.0',
+      '1.2.1',
     ]);
     expect(mod.WORKSPACE_MANIFESTS).toHaveLength(10);
 
@@ -221,7 +222,7 @@ describe('C96 Wave 2: v1.2.0 Release Preparation, Dynamic MCP Version & Honest R
     }
   });
 
-  it('T-V120-2: aligns all 10 workspace package.json manifests, CLI version, CLI build identifier, and daemon version uniformly to 1.2.0', async () => {
+  it('T-V120-2: aligns all 10 workspace package.json manifests, CLI version, CLI build identifier, and daemon version uniformly to 1.2.1', async () => {
     const mod = await loadReleaseScript();
     let publishable = 0;
     let priv = 0;
@@ -232,7 +233,7 @@ describe('C96 Wave 2: v1.2.0 Release Preparation, Dynamic MCP Version & Honest R
         version?: string;
         private?: boolean;
       };
-      expect(pkg.version, `Expected ${spec.relPath} version to be 1.2.0`).toBe('1.2.0');
+      expect(pkg.version, `Expected ${spec.relPath} version to be 1.2.1`).toBe('1.2.1');
       if (pkg.private === true) {
         priv += 1;
       } else {
@@ -243,20 +244,20 @@ describe('C96 Wave 2: v1.2.0 Release Preparation, Dynamic MCP Version & Honest R
     expect(publishable).toBe(8);
     expect(priv).toBe(2);
 
-    expect(cliBuildIdentifier()).toBe('@routersync/cli@1.2.0');
-    expect(createCliProgram().version()).toBe('1.2.0');
+    expect(cliBuildIdentifier()).toBe('@routersync/cli@1.2.1');
+    expect(createCliProgram().version()).toBe('1.2.1');
 
     resetDaemonVersionCache();
-    expect(getDaemonVersion()).toBe('1.2.0');
+    expect(getDaemonVersion()).toBe('1.2.1');
   });
 
   it('T-V120-3: binds dynamic MCP server initialize version and apply_plan receipt build provenance to packages/mcp-server/package.json', async () => {
     const mcpServerPkg = JSON.parse(readRel('packages', 'mcp-server', 'package.json')) as {
       version: string;
     };
-    expect(mcpServerPkg.version).toBe('1.2.0');
+    expect(mcpServerPkg.version).toBe('1.2.1');
 
-    // 1. Live MCP initialize handshake reports dynamic version 1.2.0 (kills V120-M06)
+    // 1. Live MCP initialize handshake reports dynamic version 1.2.1 (kills V120-M06)
     const server = createRouterSyncMcpServer({ mockCombos: [], mockCatalog: [] });
     const client = new Client({ name: 'c96-v120-handshake-check', version: '1.0.0' });
     const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -264,7 +265,7 @@ describe('C96 Wave 2: v1.2.0 Release Preparation, Dynamic MCP Version & Honest R
     try {
       expect(client.getServerVersion()).toEqual({
         name: 'routersync-mcp',
-        version: '1.2.0',
+        version: '1.2.1',
       });
     } finally {
       await client.close();
@@ -290,8 +291,8 @@ describe('C96 Wave 2: v1.2.0 Release Preparation, Dynamic MCP Version & Honest R
     ) => string;
     const buildId = mcpMod['mcpServerBuildIdentifier'] as (manifestUrl?: string | URL) => string;
 
-    expect(readVer()).toBe('1.2.0');
-    expect(buildId()).toBe('@routersync/mcp-server@1.2.0');
+    expect(readVer()).toBe('1.2.1');
+    expect(buildId()).toBe('@routersync/mcp-server@1.2.1');
 
     const tmpManifestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c96-mcp-ver-'));
     try {
@@ -457,7 +458,7 @@ describe('C96 Wave 2: v1.2.0 Release Preparation, Dynamic MCP Version & Honest R
       const hist = readApplyHistory(stateDir);
       expect(hist.valid).toBe(true);
       expect(hist.receipts.length).toBeGreaterThanOrEqual(1);
-      expect(hist.receipts[0]?.build).toBe('@routersync/mcp-server@1.2.0');
+      expect(hist.receipts[0]?.build).toBe('@routersync/mcp-server@1.2.1');
     } finally {
       resetTokenRegistry();
       for (const k of Object.keys(process.env)) {
