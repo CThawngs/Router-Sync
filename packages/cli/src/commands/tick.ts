@@ -2434,6 +2434,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         bare &&
         (!bare.provider ||
           canonicalProviderId(bare.provider) === canonicalProviderId(prefix) ||
+          (canonicalProviderId(prefix) === 'openrouter' && modelId.includes('/')) ||
           bare.source === 'openrouter' ||
           bare.source === 'both')
       ) {
@@ -3848,7 +3849,11 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     // C173: transparency. When active auto-safe consent exists but a gate silently skips additions,
     // emit ONE deduplicated inbox warning per reason (id has no planHash, so ticks never multiply it).
     const AUTO_SAFE_NOT_RUN_BODIES: Record<
-      'SANDBOX_OUTSIDE_TMPDIR' | 'MISSING_RANKING_POLICY' | 'DETECTION_HISTORY_CAP_EXCEEDED' | 'SQLITE_BACKUP_FAILED',
+      | 'SANDBOX_OUTSIDE_TMPDIR'
+      | 'MISSING_RANKING_POLICY'
+      | 'DETECTION_HISTORY_CAP_EXCEEDED'
+      | 'SQLITE_BACKUP_FAILED'
+      | 'PAID_STEP_PRESENT',
       string
     > = {
       SANDBOX_OUTSIDE_TMPDIR:
@@ -3859,6 +3864,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         'The whole auto-safe block was skipped: the detection history exceeds its cap. Gate defaults are unchanged.',
       SQLITE_BACKUP_FAILED:
         'Auto-safe Branch-2 additions were skipped before writing: pre-write SQLite online backup or PRAGMA quick_check failed. Router database is unchanged.',
+      PAID_STEP_PRESENT:
+        'Auto-safe router writes were skipped: one or more managed combos contain a known paid model step. Review [PAID-STEP-DETECTED] items; no steps were auto-removed.',
     };
     const scrubBackupReason = (raw = 'backup check failed'): string => {
       let text = sanitizeUntrustedString(raw, 180);
@@ -3940,6 +3947,88 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
             .filter((entry) => entry.level === 'auto-safe')
             .map((entry) => entry.target)
         );
+        const FREE_TIER_QUOTA_CANONICAL_PROVIDERS = new Set(['gemini', 'groq', 'cohere']);
+        const hasKnownPositiveL2Price = (
+          entry: ReturnType<typeof lookupTickL2Entry>
+        ): number | null => {
+          if (!entry) return null;
+          if (typeof entry.price === 'number' && Number.isFinite(entry.price) && entry.price > 0) {
+            return entry.price;
+          }
+          const inP =
+            typeof entry.inputPrice === 'number' && Number.isFinite(entry.inputPrice) && entry.inputPrice > 0
+              ? entry.inputPrice
+              : 0;
+          const outP =
+            typeof entry.outputPrice === 'number' && Number.isFinite(entry.outputPrice) && entry.outputPrice > 0
+              ? entry.outputPrice
+              : 0;
+          return inP + outP > 0 ? inP + outP : null;
+        };
+        const hasEligibleRouterAutoSafe = [...autoSafeTargets].some((t) => {
+          if (!t.startsWith('router:')) return false;
+          try {
+            assertEligibleForAutoSafe(sDir, t);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        let routerPaidStepPresent = false;
+        if (hasEligibleRouterAutoSafe) {
+          const seenPaidStepIds = new Set<string>();
+          for (const rCfg of config.routers) {
+            let liveRouterCombos: ComboDefinition[] = [];
+            try {
+              liveRouterCombos = await createAdapterForRouter(rCfg, sDir).readCombos();
+            } catch {
+              continue;
+            }
+            for (const c of liveRouterCombos) {
+              const isManagedCombo =
+                autoSafeTargets.has(`router:${rCfg.id}/${c.name}`) ||
+                autoSafeTargets.has(`router:${rCfg.adapter}/${c.name}`) ||
+                (config.combos ?? []).some(
+                  (cs) => cs.name === c.name && (cs.routers.includes(rCfg.id) || cs.routers.includes(rCfg.adapter))
+                ) ||
+                (config.adopt ?? []).some(
+                  (a) => a.name === c.name && (a.router === rCfg.id || a.router === rCfg.adapter)
+                );
+              if (!isManagedCombo) continue;
+              const safeCombo = sanitizeUntrustedString(c.name, 120);
+              for (const step of c.models) {
+                const slash = step.indexOf('/');
+                if (slash <= 0 || slash >= step.length - 1) continue;
+                const prov = step.slice(0, slash).trim();
+                const modId = step.slice(slash + 1).trim();
+                if (!prov || !modId) continue;
+                if (FREE_TIER_QUOTA_CANONICAL_PROVIDERS.has(canonicalProviderId(prov))) continue;
+                const paidPrice = hasKnownPositiveL2Price(lookupTickL2Entry(prov, modId));
+                if (paidPrice === null) continue;
+                routerPaidStepPresent = true;
+                const safeStep = sanitizeUntrustedString(step, 200);
+                const paidItemId = `paid-step-detected-${safeCombo}-${safeStep}`;
+                if (!seenPaidStepIds.has(paidItemId)) {
+                  seenPaidStepIds.add(paidItemId);
+                  newInboxCandidates.push({
+                    id: paidItemId,
+                    title: `[PAID-STEP-DETECTED] ${safeCombo}: ${safeStep}`,
+                    type: 'warning',
+                    timestamp: nowIso,
+                    provider: prov,
+                    modelId: modId,
+                    label: 'PAID-STEP-DETECTED',
+                    body: `Managed combo ${safeCombo} contains paid step ${safeStep} (L2 price=${paidPrice}). Auto-safe router writes were skipped; step was not auto-removed.`,
+                    proposed_by: { kind: 'system', source: 'tick' },
+                  });
+                }
+              }
+            }
+          }
+          if (routerPaidStepPresent) {
+            pushAutoSafeNotRun('PAID_STEP_PRESENT');
+          }
+        }
         const isActionInAutoSafeTargets = (
           action: TickRouterPlanAction | TickHarnessPlanAction
         ): boolean => {
@@ -3955,7 +4044,10 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           }
           return autoSafeTargets.has(`harness:${action.harnessId}`);
         };
-        const pendingRemovals = [...routerActions, ...harnessActions].filter(
+        const pendingRemovals = [
+          ...(routerPaidStepPresent ? [] : routerActions),
+          ...harnessActions,
+        ].filter(
           (action) => action.action === 'REMOVE_MODEL' && isActionInAutoSafeTargets(action)
         );
         const removalProofs = new Map<
@@ -4046,7 +4138,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         }
 
         for (const group of groupedRouterActions.values()) {
-          if (autoSafeCircuitTripped) break;
+          if (autoSafeCircuitTripped || routerPaidStepPresent) break;
           const routerCfg = config.routers.find(
             (r) => r.id === group.routerKey || r.adapter === group.routerKey
           );
@@ -4391,8 +4483,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         const wantsAdds = (nineCfg && addCombos.length > 0) || (omniCfg && omniAddCombos.length > 0);
         const wantsRankedAdds =
           (nineCfg && addCombos.length > 0) || (omniCfg && omniCfg.allowAutoSafeAdditions === true && omniAddCombos.length > 0);
-        if (!autoSafeCircuitTripped && wantsRankedAdds && addRank.isDefault) pushAutoSafeNotRun('MISSING_RANKING_POLICY');
-        if (!autoSafeCircuitTripped && wantsAdds && !addRank.isDefault) {
+        if (!autoSafeCircuitTripped && !routerPaidStepPresent && wantsRankedAdds && addRank.isDefault) pushAutoSafeNotRun('MISSING_RANKING_POLICY');
+        if (!autoSafeCircuitTripped && !routerPaidStepPresent && wantsAdds && !addRank.isDefault) {
           try {
             orRows = await new OpenRouterCatalogSource({ fetchFn: strictAccounting.fetchFn }).fetchCatalog();
           } catch {
@@ -4468,7 +4560,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
           });
         };
 
-        if (!autoSafeCircuitTripped && nineCfg && addCombos.length > 0 && !addRank.isDefault) {
+        if (!autoSafeCircuitTripped && !routerPaidStepPresent && nineCfg && addCombos.length > 0 && !addRank.isDefault) {
           try {
             const nineDb = resolveAddDb(nineCfg);
             assertControlledWriteSandbox(nineDb, 'router-db');
@@ -4595,7 +4687,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         }
 
         // OmniRoute: same $0/$0, >=128k, text-output, chat-only, <=3/combo gates; only combos already routing via OpenRouter.
-        if (!autoSafeCircuitTripped && omniCfg && omniCfg.allowAutoSafeAdditions === true && omniAddCombos.length > 0 && !addRank.isDefault && orRows) {
+        if (!autoSafeCircuitTripped && !routerPaidStepPresent && omniCfg && omniCfg.allowAutoSafeAdditions === true && omniAddCombos.length > 0 && !addRank.isDefault && orRows) {
           try {
             const omniDb = resolveAddDb(omniCfg);
             assertControlledWriteSandbox(omniDb, 'router-db');
