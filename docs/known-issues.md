@@ -99,4 +99,4 @@ RouterSync's unified write gate (`WriteAuditContext` + single-use HMAC `Approval
 - **Harness writes are off by default.** Writing to harnesses (Claude Code, Codex, Hermes Agent, OpenClaw, DeepSeek Harness, OpenCode and other BYOK agents) has not been verified on real systems.
 - **Time-sensitive macOS tests:** `omniroute M2-03-T3` and `c86-sustainability-retention` can fail at random on macOS CI runners.
 - **Backups are never cleaned up automatically:** the backup folder only produces a size and count warning (#155); delete old backups yourself.
-- **`auto status` receipt line:** "Latest apply receipt" may not show a receipt that was written by hand; manual operations belong in `manual-ops.log`, not in the signed `apply-history.json`.
+- **`auto status` receipt line:** if `apply-history.json` is not valid (for example after a hand edit), the line `Biên nhận apply gần nhất` shows `chưa có`. Never edit `apply-history.json` by hand; write manual operations to `manual-ops.log` instead.
