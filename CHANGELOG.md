@@ -20,6 +20,7 @@ Public Beta, not production. This release is documentation, release metadata and
 - Emit `AUTO-SAFE-NOT-RUN` for silently skipped auto-safe additions (#149).
 
 ### Added
+- AI agent setup guide `.agent/SETUP.md`, linked from `AGENTS.md` and `README.md`.
 - `routersync auto status|enable|stop` (#147).
 - Online SQLite backup with retention before every Branch-2 write (#154) and a read-only backup count and size warning (#155).
 - 9Router `0.6.x` compatibility through a schema-probe check instead of a hardcoded `0.5.119` version, with a tick downgrade when the schema is not recognised (#156).
