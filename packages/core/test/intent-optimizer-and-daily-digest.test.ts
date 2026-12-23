@@ -318,6 +318,32 @@ describe('WS-3 Core: Intent Combo Optimizer & Automated Daily Digest', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
+    it('counts retained rotations inside the inclusive window without changing logs or losing costs', () => {
+      const nowMs = Date.parse('2026-12-23T00:00:00Z');
+      const tick = (offset: number) => JSON.stringify({
+        timestamp: new Date(nowMs + offset).toISOString(), requests: 2, llmCalls: 3, tokens: 4, paidRequests: 1,
+      });
+      const start = -720 * 3600000;
+      const files = [
+        [tick(0), tick(1)], [tick(-1)], [tick(-2)], [tick(-3)],
+        ['2026-12-01T00:00:00Z requests=1 llm-calls=2 tokens=3 paid-requests=1'],
+        [tick(start - 1), tick(start)], [tick(-6)],
+      ].map((lines, i) => ({
+        file: path.join(tmpDir, i ? 'tick.log.' + i : 'tick.log'), text: lines.join('\n'),
+      }));
+      for (const { file, text } of files) fs.writeFileSync(file, text);
+      expect(buildDailyDigestReport({ stateDir: tmpDir, windowHours: 720, nowMs })).toMatchObject({
+        totalTicks: 6, requests: 11, llmCalls: 17, tokens: 23, paidRequests: 6,
+      });
+      for (const { file, text } of files) expect(fs.readFileSync(file, 'utf8')).toBe(text);
+    });
+
+    it('reads an older archive even when the current log and intermediate files are absent', () => {
+      const nowMs = Date.parse('2026-12-23T00:00:00Z');
+      fs.writeFileSync(path.join(tmpDir, 'tick.log.3'), '2026-12-22T23:00:00Z requests=1');
+      expect(buildDailyDigestReport({ stateDir: tmpDir, windowHours: 1, nowMs }).totalTicks).toBe(1);
+    });
+
     it('creates zero files or directories when stateDir does not exist', () => {
       const missingDir = path.join(tmpDir, 'non-existent-state');
       const report = buildDailyDigestReport({
