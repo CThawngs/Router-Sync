@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   NINE_ROUTER_EXPECTED_APP_VERSION,
+  appendApplyReceipt,
   clearConfiguredRouterDbPaths,
   openBetterSqlite3,
   setConfiguredRouterDbPaths,
@@ -31,6 +32,7 @@ import {
   computeRouterCombosDigest,
   detectDirectWriteDrift,
 } from '../src/sync/combo-content-hash.js';
+import { computeAddPlanHashFromBody } from '../src/sync/add-plan.js';
 import { canonicalPrefix } from '../src/sync/providers.js';
 import { PROVIDER_ALIASES as L2_PROVIDER_ALIASES } from '../src/verify/l2-scanner.js';
 
@@ -723,6 +725,70 @@ describe('C75 §4.2 — Canonical Combo Content Hash, Direct-Write Drift Detecti
 
     expect(fs.readFileSync(legacyPath, 'utf8')).toBe(legacyContent);
   });
+
+  it.each(['match', 'different plan', 'absent', 'other combo', 'superseded', 'rolled back', 'unverified', 'invalid ledger'])(
+    'interrupted insert: %s', async scenario => {
+      const combo = '9Router-Agent';
+      const target = 'router:9router/' + combo;
+      const models = ['openrouter/test/a:free', 'openrouter/test/b:free'];
+      const appliedAt = '2026-12-22T14:23:30.513Z';
+      const db = createTempNineRouterDb(tmpDir, [{ id: 'c1', name: combo, models, updatedAt: appliedAt }]);
+      setConfiguredRouterDbPaths({ '9router': db, omniroute: createTempOmniRouteDb(tmpDir, []) });
+      const configPath = path.join(tmpDir, 'test.yaml');
+      fs.writeFileSync(configPath, JSON.stringify({
+        version: 1, routers: [{ id: 'nine', adapter: '9router', isolated: true, db: { path: db } }],
+        policy: { mode: 'manual' },
+      }));
+      const stateDir = path.join(tmpDir, 'state');
+      fs.mkdirSync(stateDir);
+      fs.mkdirSync(syncStateDir);
+      const baseline = path.join(syncStateDir, 'last-applied.json');
+      const history = path.join(stateDir, 'apply-history.json');
+      const original = JSON.stringify({ version: 2, router: 'all', combos: {
+        ['9router/' + combo]: JSON.stringify(models.slice(0, 1)), '9router/untouched': '["keep"]',
+      } });
+      fs.writeFileSync(baseline, original);
+      const planHash = computeAddPlanHashFromBody({ combo, models });
+      const receipt = {
+        target: scenario === 'other combo' ? 'router:9router/Dev' : target,
+        planHash: scenario === 'different plan' ? planHash.slice(0, 60) + 'ffff' : planHash,
+        appliedAt, appliedAtLevel: 'auto-safe', authorizedVia: 'standing-consent', success: false,
+        readBackVerified: false, readBackLevel: 'db-only', rolledBack: scenario === 'rolled back',
+        snapshotOrBackupRef: 'fixture', build: 'test', operation: 'tick-auto-safe', source: 'routersync-tick',
+        sourceOrigin: scenario === 'unverified' ? 'unverified' : 'verified',
+      } as const;
+      const fixture = { allowSyntheticFixture: true };
+      if (scenario !== 'absent') appendApplyReceipt(stateDir, receipt, fixture);
+      if (scenario === 'superseded') appendApplyReceipt(stateDir, {
+        ...receipt, success: true, readBackVerified: true,
+      }, fixture); // Same timestamp, later ledger position.
+      if (scenario === 'invalid ledger') fs.writeFileSync(history, '{}');
+      const historyBytes = () => fs.existsSync(history) ? fs.readFileSync(history, 'utf8') : null;
+      const before = historyBytes();
+      const dbBefore = fs.readFileSync(db);
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const tick = (offset: number) => runTickCommand({
+        configPath, stateDir, homeDir: path.join(tmpDir, 'home'), mode: 'propose',
+        nowMs: Date.parse(appliedAt) + offset, fetchFn: async () => new Response('{}'),
+      });
+      await tick(600000);
+      const recovered = scenario === 'match';
+      const plan = JSON.parse(fs.readFileSync(path.join(stateDir, 'plans', 'tick-plan.json'), 'utf8'));
+      expect(plan.directWriteDrift.drifted).toBe(!recovered);
+      expect(plan.directWriteDrift.findings).toHaveLength(recovered ? 0 : 1);
+      const after = fs.readFileSync(baseline, 'utf8');
+      if (recovered) {
+        expect(JSON.parse(after).combos).toEqual({ ['9router/' + combo]: JSON.stringify(models), '9router/untouched': '["keep"]' });
+        await tick(1200000);
+        expect(fs.readFileSync(baseline, 'utf8')).toBe(after);
+      } else expect(after).toBe(original);
+      const log = fs.readFileSync(path.join(stateDir, 'tick.log'), 'utf8');
+      expect(log.includes('DIRECT_WRITE_DETECTED')).toBe(!recovered);
+      expect(log.split('[APPLY-INTERRUPTED-RECOVERED]').length - 1).toBe(recovered ? 1 : 0);
+      expect(historyBytes()).toBe(before);
+      expect(fs.readFileSync(db).equals(dbBefore)).toBe(true);
+    }
+  );
 
   it('RF-4.2-04: preserves AT-157 zero-write invariant on status/sync-status/diff and surfaces DIRECT_WRITE_DETECTED across status, diff, and tick', async () => {
     const fixedTs = '2026-12-04T18:00:00.000Z';
