@@ -25,6 +25,7 @@ import {
   compensateRouterWriteAfterFailure,
   issueStandingConsentApprovalToken,
   readApplyHistory,
+  selectLatestApplyHistoryReceipts,
   COMPLETED_DETECTION_RETENTION_MS,
   MAX_DETECTION_RECORDS,
   deriveRemovalSettlementMs,
@@ -80,6 +81,7 @@ import {
   type WebhookDeliveryResult,
 } from '@routersync/core';
 import type { ComboDefinition, HarnessProviderCatalog, Plan, WriteAuditContext } from '@routersync/adapter-sdk';
+import { computeAddPlanHashFromBody } from '../sync/add-plan.js';
 import { cliBuildIdentifier } from '../sync/write.js';
 import { OpenRouterCatalogSource } from '@routersync/sources';
 import { defaultBackupsDir, modelsDevCandidates, runAutoSafeAddPass, runAvailableInsertPass, runComboOnlyInsertPass } from '../sync/add-plan-generator.js';
@@ -1284,6 +1286,35 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
       controlStateDir: sDir,
       dbPaths: tickDbPaths,
     });
+    const priorApplyHistory = readApplyHistory(sDir);
+    const recovered: string[] = [];
+    if (directWriteDrift.drifted && priorApplyHistory.valid) {
+      const latest = selectLatestApplyHistoryReceipts(priorApplyHistory.receipts);
+      directWriteDrift.findings = directWriteDrift.findings.filter(item => {
+        const { router, comboName } = item;
+        const target = `router:${router}/${comboName}`;
+        // Pick the latest receipt BEFORE checking its state. Never revive a superseded intent.
+        const receipt = latest.find(entry => entry.receipt.target === target)?.receipt;
+        if (!receipt || receipt.success || receipt.readBackVerified || receipt.rolledBack ||
+            receipt.sourceOrigin !== 'verified' || receipt.operation !== 'tick-auto-safe' ||
+            receipt.source !== 'routersync-tick' || receipt.appliedAtLevel !== 'auto-safe' ||
+            receipt.authorizedVia !== 'standing-consent') return true;
+        try {
+          const refreshed = refreshLastAppliedCombos({
+            router, dbPath: tickDbPaths[router], comboNames: [comboName], syncStateDir: tickSyncStateDir,
+            // Validate the same snapshot used for the baseline, including the original drift hash.
+            acceptSnapshot: (models, hash) => hash === item.actualHash &&
+              computeAddPlanHashFromBody({ combo: comboName, models }) === receipt.planHash,
+          });
+          if (!refreshed) return true;
+        } catch {
+          return true; // A failed baseline refresh must not silence a drift warning.
+        }
+        recovered.push(target);
+        return false;
+      });
+      directWriteDrift.drifted = directWriteDrift.findings.length > 0;
+    }
     for (const item of directWriteDrift.findings) {
       newInboxCandidates.push({
         id: `direct-write-detected-${item.router}-${item.comboName}-${item.actualHash.slice(0, 12)}`,
@@ -1510,7 +1541,6 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     };
     // A signed receipt can survive an interrupted catalog write, while rolled-back or incomplete
     // multi-target receipts keep their affected episodes open until every target is settled.
-    const priorApplyHistory = readApplyHistory(sDir);
     if (priorApplyHistory.present && priorApplyHistory.valid) {
       for (const receipt of priorApplyHistory.receipts) {
         if (receipt.success && receipt.readBackVerified && !receipt.rolledBack && receipt.removedModels?.length) {
@@ -5025,7 +5055,8 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
         : '';
     const logLine = `${nowIso} mode=${effectiveMode} requests=${totalRequests} changed=${changedProviders} unchanged=${unchangedProviders} backoff=${backoffSkipped} inbox_added=${inboxAdded} paid-requests=0 tokens=0 llm-calls=0 shrink_blocks=${JSON.stringify(Object.fromEntries(shrinkBlockReasons))} research_queue=${researchQueueCount} detection_latency_ms=${latencyLogToken}${directDriftLogPart} field_telemetry=${JSON.stringify(fieldTelemetry)}\n`;
     rotateTickLogIfNeeded(tickLogPath);
-    fs.appendFileSync(tickLogPath, logLine, 'utf8');
+    const recoveryLog = recovered.map(target => `[APPLY-INTERRUPTED-RECOVERED] ${nowIso} ${JSON.stringify(target)}\n`).join('');
+    fs.appendFileSync(tickLogPath, recoveryLog + logLine, 'utf8');
 
     if (options.json) {
       console.log(JSON.stringify(summary, null, 2));
