@@ -650,7 +650,7 @@ describe('C53 RS-FIELD-04: Leading ^models/ namespace normalization', () => {
     fs.mkdirSync(routerDir, { recursive: true });
     fs.mkdirSync(path.join(synthGwDir, 'registry'), { recursive: true });
 
-    const baseMs = Date.parse('2026-11-26T00:00:00.000Z');
+    const baseMs = Date.now();
     const freshCacheIso = new Date(baseMs + 96 * 3600 * 1000).toISOString();
 
     fs.writeFileSync(

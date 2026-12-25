@@ -43,8 +43,8 @@ const FULL_SCHEMA = `
   CREATE TABLE providerNodes (id TEXT PRIMARY KEY, type TEXT, name TEXT, data TEXT NOT NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
   CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
 `;
-const T0 = '2026-12-01T00:00:00.000Z';
-const NOW_MS = Date.parse('2026-12-10T12:00:00.000Z');
+const NOW_MS = Date.now();
+const T0 = new Date(NOW_MS - 228 * 3_600_000).toISOString();
 const COMBO = '9Router-Agent';
 const OR_NEW_MODEL = 'vendor/brand-new-free:free';
 const DIRS: string[] = [];
@@ -133,8 +133,8 @@ async function createSandbox(opts: FixtureOpts = {}) {
   if (opts.seedCustomRetired) {
     appendResearchEvidence(stateDir, {
       provider: 'openai', modelId: 'gpt-custom-retired', url: 'https://platform.openai.com/docs/deprecations',
-      verdict: 'deprecated', quote: 'Retired custom model notice.', publishedAt: '2026-12-01T00:00:00.000Z',
-      shutdownDate: '2026-12-05T00:00:00.000Z', submittedAt: '2026-12-06T00:00:00.000Z', submittedVia: 'cli',
+      verdict: 'deprecated', quote: 'Retired custom model notice.', publishedAt: T0,
+      shutdownDate: new Date(NOW_MS - 132 * 3_600_000).toISOString(), submittedAt: new Date(NOW_MS - 108 * 3_600_000).toISOString(), submittedVia: 'cli',
     });
   }
   return { root, stateDir, dbPath, configPath };

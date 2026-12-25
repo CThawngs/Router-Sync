@@ -117,7 +117,7 @@ function createIsolatedTenModelPilotFixture(prefix: string): PilotFixtureHarness
   vi.stubEnv('XDG_CONFIG_HOME', path.join(fakeHome, '.config'));
   vi.stubEnv('HERMES_HOME', hermesDir);
 
-  const baseMs = Date.parse('2026-11-26T08:00:00.000Z');
+  const baseMs = Date.now() - 5 * 86_400_000;
   const initialIso = new Date(baseMs - 5 * 60_000).toISOString();
   const routerDbPath = path.join(routerDir, 'nine-c48-pilot.sqlite');
 
@@ -1126,7 +1126,7 @@ describe('CTO official-notice clock', () => {
     const fx = createIsolatedTenModelPilotFixture('rs-c48-cto-clock-');
     const withoutPublication = name.includes('QA_S2_A');
     const l3Url = 'https://platform.openai.com/docs/deprecations';
-    const effectiveDate = '2026-11-01';
+    const effectiveDate = new Date(fx.baseMs - 25 * 86_400_000).toISOString().slice(0, 10);
     let activeModels = INITIAL_TEN_MODELS;
     let clockMs = fx.baseMs;
     const mockFetch: typeof fetch = async (input) => {
