@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Retained logs may cover less than the requested window. Recovery requires the latest verified RouterSync intent for the same target and an exact match against the live ordered steps. It refreshes only that baseline and leaves the receipt incomplete.
 
+### Changed
+
+- Development dependency only: parse5 pinned to 8.1.1 under jsdom to clear an audit advisory (#167).
+
 ## [1.2.1] - Public Beta
 
 Public Beta, not production. This release is documentation, release metadata and the version number only; the code fixes listed below are already on `main` since `v1.2.0` and are collected here from `git log v1.2.0..main`.
