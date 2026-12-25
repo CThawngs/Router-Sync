@@ -104,3 +104,4 @@ Give the user both emergency stop commands:
 - **Verified on real systems:** `9Router 0.6.x` on Windows (proposal mode, `auto-safe` free-model additions, evidence-gated removals, zero LLM / zero tokens).
 - **Not yet verified on real systems:** `OmniRoute`, `LiteLLM`, macOS, Linux, and writing to AI agent apps (harness writes stay off by default).
 - Never claim an unverified router, OS, or harness write path is verified.
+Ask whether the user wants [ranking reviews](RANKING.md) and obtain explicit approval before scheduling an external agent or allowing limited ranking file edits.
