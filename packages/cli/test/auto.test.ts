@@ -423,7 +423,7 @@ describe('auto enable: prior signed standing-consent rollback (#148)', () => {
   }
 
   it('restores the exact prior signed consent file (signature-valid, newly granted target absent) when schedule install fails', async () => {
-    const priorNowMs = Date.parse('2026-12-01T00:00:00.000Z');
+    const priorNowMs = Date.now() - 60_000;
     upsertStandingConsentTarget(stateDir, {
       target: OTHER_TARGET,
       level: 'propose',
@@ -477,7 +477,7 @@ describe('auto enable: prior signed standing-consent rollback (#148)', () => {
   });
 
   it('restores the exact prior signed consent entry (level and expiry intact) instead of deleting it when upgrading an existing target fails at schedule install', async () => {
-    const priorNowMs = Date.parse('2026-12-01T00:00:00.000Z');
+    const priorNowMs = Date.now() - 60_000;
     seedVerifiedProposeReceipt(TARGET);
     const priorEntry = upsertStandingConsentTarget(stateDir, {
       target: TARGET,
