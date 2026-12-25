@@ -27,8 +27,10 @@ export function buildDailyDigestReport(opt: DailyDigestOptions = {}) {
     ticks++; reqs += rq; llm += lm; tok += tk; paid += pd; boW += bo;
     if (typeof nt === 'string' && nt.trim() && notes.length < 10) notes.push(cl(nt));
   };
-  const lp = path.join(dir, 'tick.log'), hasL = fs.existsSync(lp);
-  if (hasL) try {
+  // Mirror tick's five retained archives. A rotation can leave gaps between files.
+  const log = path.join(dir, 'tick.log');
+  const logs = [log, ...[1, 2, 3, 4, 5].map(i => log + '.' + i)].filter(p => fs.existsSync(p));
+  for (const lp of logs) try {
     for (const raw of fs.readFileSync(lp, 'utf8').split(/\r?\n/)) {
       const l = raw.trim();
       if (!l) continue;
@@ -56,7 +58,7 @@ export function buildDailyDigestReport(opt: DailyDigestOptions = {}) {
 
   const sp = path.join(dir, 'status.json'), stObj = fs.existsSync(sp) ? rj((() => { try { return fs.readFileSync(sp, 'utf8'); } catch { return ''; } })()) : null;
   if (stObj) {
-    if (!hasL && inW(Date.parse(String(stObj['timestamp'] ?? '')))) add(num(stObj['requests']), num(stObj['llmCalls']), num(stObj['tokens']), num(stObj['paidRequests']), 0, null);
+    if (!logs.length && inW(Date.parse(String(stObj['timestamp'] ?? '')))) add(num(stObj['requests']), num(stObj['llmCalls']), num(stObj['tokens']), num(stObj['paidRequests']), 0, null);
     for (const rp of Array.isArray(stObj['providers']) ? stObj['providers'] : []) if (rp && typeof rp === 'object') {
       const p = rp as Record<string, unknown>, st = num(p['status']), bs = num(p['backoffSec']), lb = cl(p['label'] ?? 'UNKNOWN', 40), pf = cl(p['prefix'] ?? 'unknown', 64);
       const rr = typeof p['skipReason'] === 'string' ? p['skipReason'] : undefined, is429 = st === 429 || Boolean(rr && /429|rate[_ -]?limit/i.test(rr)), isBo = bs > 0 || lb === 'BACKOFF';
