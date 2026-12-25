@@ -90,7 +90,7 @@ RouterSync's unified write gate (`WriteAuditContext` + single-use HMAC `Approval
 
 **Verified in:** `packages/cli/test/c74-cost-and-mutations.test.ts`, `packages/cli/test/combos-probe-r1.test.ts`.
 
-## 10. Public Beta (`1.2.1`) scope limits — **Known Limitations (Documented)**
+## 10. Public Beta (`1.2.2`) scope limits — **Known Limitations (Documented)**
 
 **Status:** Known Limitations (Documented)
 
