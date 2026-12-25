@@ -222,6 +222,7 @@ export interface RefreshLastAppliedCombosOptions {
   router: RouterName;
   dbPath?: string | undefined;
   comboNames: readonly string[];
+  acceptSnapshot?: (models: string[], hash: string) => boolean;
   syncStateDir?: string | undefined;
 }
 
@@ -276,6 +277,7 @@ export function refreshLastAppliedCombos(options: RefreshLastAppliedCombosOption
       models: detail.rawPayload,
       updatedAt: detail.updatedAt,
     });
+    if (options.acceptSnapshot && !options.acceptSnapshot(detail.models, comboContentHashes[key]!)) return false;
     comboUpdatedAt[key] = detail.updatedAt;
     updated = true;
   }
