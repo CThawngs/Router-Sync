@@ -28,7 +28,7 @@ import {
   type PilotRemovalProvenanceEntry,
 } from '../src/commands/pilot-report-provenance.js';
 
-const NOW_MS = Date.parse('2026-11-25T10:00:00.000Z');
+const NOW_MS = Date.now();
 const TARGET = 'router:omniroute/rs-pilot';
 const PROVIDER = 'openai';
 const MODEL_ID = 'gpt-4o-legacy';

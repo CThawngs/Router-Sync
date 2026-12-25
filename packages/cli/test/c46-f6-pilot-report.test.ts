@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NINE_ROUTER_EXPECTED_APP_VERSION,
+  getUtcIsoWeek,
   activateFreeze,
   appendApplyReceipt,
   appendResearchEvidence,
@@ -143,9 +144,14 @@ function writeArchivedPlan(
   return planHash;
 }
 
+// Keep even the last seeded receipt in the past for readers using wall time.
+const reportTime = Date.now();
+const pilotStart = reportTime - 60_000;
+const pilotWeek = getUtcIsoWeek(reportTime);
+
 function seedPassingPilotState(
   stateDir: string,
-  nowMs = Date.parse('2026-11-25T10:00:00.000Z'),
+  nowMs = pilotStart,
   recordRollback = true,
   opts: { includeSettledRemoval?: boolean; includeUncoveredRemoval?: boolean } = {}
 ): void {
@@ -343,7 +349,7 @@ function seedPassingPilotState(
             kind: 'tier0_tick',
             id: 'tick-1',
             timestamp: new Date(nowMs + 5000).toISOString(),
-            isoWeek: '2026-W48',
+            isoWeek: pilotWeek,
             mode: 'auto-safe',
             tokens: 0,
             llmCalls: 0,
@@ -476,7 +482,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
     ['QA_B2', false],
   ] as const)('%s: vacuous detection cannot sign off on a settled removal', async (_probe, legacyAmbiguous) => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c48-waiver-'));
-    const fixtureNow = Date.parse('2026-11-25T10:00:00.000Z');
+    const fixtureNow = pilotStart;
     try {
       seedPassingPilotState(stateDir, fixtureNow);
       fs.rmSync(path.join(stateDir, 'tick-catalog.json'));
@@ -517,7 +523,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
 
   it('N4: detection evidence for one removal cannot cover another model', async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c48-coverage-'));
-    const fixtureNow = Date.parse('2026-11-25T10:00:00.000Z');
+    const fixtureNow = pilotStart;
     try {
       seedPassingPilotState(stateDir, fixtureNow, true, { includeUncoveredRemoval: true });
       const report = await runPilotReportCommand({
@@ -537,7 +543,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
 
   it('M8: a same-model sample from another target cannot cover a removal', async () => {
     const stateDir = makeTmpDir('rs-c48-m8-');
-    const now = Date.parse('2026-11-25T10:00:00.000Z');
+    const now = pilotStart;
     seedPassingPilotState(stateDir, now);
     const catalogPath = path.join(stateDir, 'tick-catalog.json');
     const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
@@ -553,7 +559,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
 
   it('M14: an unplanned official notice independently makes the report incomplete', async () => {
     const stateDir = makeTmpDir('rs-c48-m14-');
-    const now = Date.parse('2026-11-25T10:00:00.000Z');
+    const now = pilotStart;
     seedPassingPilotState(stateDir, now);
     const catalogPath = path.join(stateDir, 'tick-catalog.json');
     const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
@@ -577,7 +583,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
   it('C47: a model the provider still lists counts as a derived false removal', async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c47-report-'));
     try {
-      const now = Date.parse('2026-11-25T10:00:00.000Z');
+      const now = pilotStart;
       seedPassingPilotState(stateDir, now, true, { includeSettledRemoval: false });
       appendApplyReceipt(stateDir, {
       build: 'test@1.0.0',
@@ -656,7 +662,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       routerTarget: 'router:omniroute/rs-pilot',
       harnessTarget: 'harness:hermes',
       out: outPath,
-      nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+      nowMs: reportTime,
       writeStdout: (text) => lines.push(text),
     });
 
@@ -699,7 +705,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         path.join(stateDir, 'status.json'),
         JSON.stringify(
           {
-            timestamp: '2026-11-25T10:00:05.000Z',
+            timestamp: new Date(pilotStart + 5_000).toISOString(),
             tokens: 0,
             llmCalls: 0,
             paidRequests: 0,
@@ -720,7 +726,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         path.join(stateDir, 'plans', 'tick-plan.json'),
         JSON.stringify(
           {
-            planCreatedAt: '2026-11-25T10:00:05.000Z',
+            planCreatedAt: new Date(pilotStart + 5_000).toISOString(),
             routerActions: [],
             harnessActions: [],
             detectionLatency: {
@@ -747,7 +753,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         servingReflectionMs: 28500,
         json: true,
         silent: true,
-        nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+        nowMs: reportTime,
       });
 
       expect(process.exitCode).toBe(1);
@@ -1342,7 +1348,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       seedPassingPilotState(stateDir);
       fs.writeFileSync(
         path.join(stateDir, 'inbox.json'),
-        JSON.stringify({ updatedAt: '2026-11-25T10:00:06.000Z', items: [inboxItem] }),
+        JSON.stringify({ updatedAt: new Date(pilotStart + 6_000).toISOString(), items: [inboxItem] }),
         'utf8'
       );
       process.exitCode = 0;
@@ -1368,7 +1374,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         appliedAtLevel: 'auto-safe',
         authorizedVia: 'standing-consent',
         planHash: 'c'.repeat(64),
-        appliedAt: '2026-11-25T10:00:07.000Z',
+        appliedAt: new Date(pilotStart + 7_000).toISOString(),
         snapshotOrBackupRef: 'snap_auto',
         success,
         readBackVerified,
@@ -1404,7 +1410,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         appliedAtLevel: 'propose',
         authorizedVia: 'interactive-tty',
         planHash: 'd'.repeat(64),
-        appliedAt: '2026-11-25T10:00:07.000Z',
+        appliedAt: new Date(pilotStart + 7_000).toISOString(),
         snapshotOrBackupRef: 'bak',
         success,
         readBackVerified,
@@ -1478,7 +1484,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         appliedAtLevel: 'propose',
         authorizedVia: 'interactive-tty',
         planHash: 'e'.repeat(64),
-        appliedAt: '2026-11-25T10:00:08.000Z',
+        appliedAt: new Date(pilotStart + 8_000).toISOString(),
         snapshotOrBackupRef: 'bak2',
         success: true,
         readBackVerified: true,
@@ -1511,13 +1517,13 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
           : { detectionLatency: { measuredCount: 1, minMs: badLatency, maxMs: badLatency } };
       fs.writeFileSync(
         path.join(stateDir, 'status.json'),
-        JSON.stringify({ timestamp: '2026-11-25T10:00:05.000Z', providers: [], ...latencyObj }),
+        JSON.stringify({ timestamp: new Date(pilotStart + 5_000).toISOString(), providers: [], ...latencyObj }),
         'utf8'
       );
       fs.writeFileSync(
         path.join(stateDir, 'plans', 'tick-plan.json'),
         JSON.stringify({
-          planCreatedAt: '2026-11-25T10:00:05.000Z',
+          planCreatedAt: new Date(pilotStart + 5_000).toISOString(),
           routerActions: [],
           harnessActions: [],
           ...latencyObj,
@@ -1546,7 +1552,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       fs.writeFileSync(
         path.join(stateDir, 'status.json'),
         JSON.stringify({
-          timestamp: '2026-11-25T10:00:05.000Z',
+          timestamp: new Date(pilotStart + 5_000).toISOString(),
           providers: [],
           detectionLatency: {
             measuredCount: 1,
@@ -1560,7 +1566,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       fs.writeFileSync(
         path.join(stateDir, 'plans', 'tick-plan.json'),
         JSON.stringify({
-          planCreatedAt: '2026-11-25T10:00:05.000Z',
+          planCreatedAt: new Date(pilotStart + 5_000).toISOString(),
           routerActions: [],
           harnessActions: [],
           detectionLatency: {
@@ -1589,7 +1595,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       fs.writeFileSync(
         path.join(stateDir, 'status.json'),
         JSON.stringify({
-          timestamp: '2026-11-25T10:00:05.000Z',
+          timestamp: new Date(pilotStart + 5_000).toISOString(),
           providers: [{ provider: 'openai', ok: true }],
           detectionLatency: steadyLatency,
         }),
@@ -1598,7 +1604,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       fs.writeFileSync(
         path.join(stateDir, 'plans', 'tick-plan.json'),
         JSON.stringify({
-          planCreatedAt: '2026-11-25T10:00:05.000Z',
+          planCreatedAt: new Date(pilotStart + 5_000).toISOString(),
           routerActions: [],
           harnessActions: [],
           detectionLatency: steadyLatency,
@@ -1617,7 +1623,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       fs.writeFileSync(
         path.join(stateDir, 'status.json'),
         JSON.stringify({
-          timestamp: '2026-11-25T10:00:05.000Z',
+          timestamp: new Date(pilotStart + 5_000).toISOString(),
           providers: [],
           durationMs: 315,
           detectionLatency: steadyLatency,
@@ -1634,7 +1640,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       fs.writeFileSync(
         path.join(stateDir, 'plans', 'tick-plan.json'),
         JSON.stringify({
-          planCreatedAt: '2026-11-25T10:00:05.000Z',
+          planCreatedAt: new Date(pilotStart + 5_000).toISOString(),
           routerActions: [{ combo: 'rs-pilot', action: 'add' }],
           harnessActions: [],
           detectionLatency: steadyLatency,
@@ -1652,7 +1658,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       fs.writeFileSync(
         path.join(stateDir, 'plans', 'tick-plan.json'),
         JSON.stringify({
-          planCreatedAt: '2026-11-25T10:00:05.000Z',
+          planCreatedAt: new Date(pilotStart + 5_000).toISOString(),
           routerActions: [],
           harnessActions: [],
           detectionLatency: { measuredCount: 1, minMs: null, maxMs: null, p50Ms: null },
@@ -1671,7 +1677,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         fs.writeFileSync(
           path.join(stateDir, 'status.json'),
           JSON.stringify({
-            timestamp: '2026-11-25T10:00:05.000Z',
+            timestamp: new Date(pilotStart + 5_000).toISOString(),
             providers: [],
             detectionLatency: { measuredCount: badMc, minMs: null, maxMs: null },
           }),
@@ -1693,13 +1699,13 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         path.join(stateDir, 'cost-ledger.json'),
         JSON.stringify({
           schemaVersion: 1,
-          updatedAt: '2026-11-25T10:00:05.000Z',
+          updatedAt: new Date(pilotStart + 5_000).toISOString(),
           ticks: [
             {
               kind: 'tier0_tick',
               id: 't-1',
-              timestamp: '2026-11-25T10:00:05.000Z',
-              isoWeek: '2026-W48',
+              timestamp: new Date(pilotStart + 5_000).toISOString(),
+              isoWeek: pilotWeek,
               mode: 'auto-safe',
               tokens: field === 'tokens' ? 1 : 0,
               llmCalls: field === 'llmCalls' ? 1 : 0,
@@ -1717,7 +1723,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         falseRemovals: 0,
         unplannedInterventions: 0,
         stateDir,
-        nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+        nowMs: reportTime,
         silent: true,
       });
       expect(rep.status).toBe('FAIL');
@@ -1736,7 +1742,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       fs.writeFileSync(
         path.join(stateDir, 'status.json'),
         JSON.stringify({
-          timestamp: '2026-11-25T10:00:05.000Z',
+          timestamp: new Date(pilotStart + 5_000).toISOString(),
           providers: [],
           tokens: field === 'tokens' ? 1 : 0,
           llmCalls: field === 'llmCalls' ? 1 : 0,
@@ -1748,7 +1754,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       process.exitCode = 0;
       const rep = await runPilotReportCommand({
         stateDir,
-        nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+        nowMs: reportTime,
         silent: true,
       });
       expect(rep.status).toBe('FAIL');
@@ -1763,7 +1769,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       fs.writeFileSync(
         path.join(stateDir, 'plans', 'tick-plan.json'),
         JSON.stringify({
-          planCreatedAt: '2026-11-25T10:00:05.000Z',
+          planCreatedAt: new Date(pilotStart + 5_000).toISOString(),
           routerActions: [],
           harnessActions: [],
           detectionLatency: { measuredCount: 1, minMs: 100, maxMs: 100, p50Ms: 100 },
@@ -1778,7 +1784,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       process.exitCode = 0;
       const rep = await runPilotReportCommand({
         stateDir,
-        nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+        nowMs: reportTime,
         silent: true,
       });
       expect(rep.status).toBe('FAIL');
@@ -1790,12 +1796,12 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
     {
       const stateDir = path.join(makeTmpDir('rs-c46-f6-c4-sessions-'), 'state');
       seedPassingPilotState(stateDir);
-      const makeSessions = (n: number, isoWeek = '2026-W48') =>
+      const makeSessions = (n: number, isoWeek = pilotWeek) =>
         Array.from({ length: n }, (_, idx) => ({
           kind: 'tier1_research_session',
           sessionId: `sess-${isoWeek}-${idx + 1}`,
-          startedAt: '2026-11-25T10:00:00.000Z',
-          updatedAt: '2026-11-25T10:00:00.000Z',
+          startedAt: new Date(pilotStart).toISOString(),
+          updatedAt: new Date(pilotStart).toISOString(),
           isoWeek,
           source: 'cli',
           toolCallsCount: 1,
@@ -1810,7 +1816,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         path.join(stateDir, 'cost-ledger.json'),
         JSON.stringify({
           schemaVersion: 1,
-          updatedAt: '2026-11-25T10:00:05.000Z',
+          updatedAt: new Date(pilotStart + 5_000).toISOString(),
           ticks: [],
           researchSessions: makeSessions(5),
         }),
@@ -1821,7 +1827,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         falseRemovals: 0,
         unplannedInterventions: 0,
         stateDir,
-        nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+        nowMs: reportTime,
         silent: true,
       });
       expect(passAt5.status).toBe('PASS');
@@ -1832,7 +1838,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         path.join(stateDir, 'cost-ledger.json'),
         JSON.stringify({
           schemaVersion: 1,
-          updatedAt: '2026-11-25T10:00:05.000Z',
+          updatedAt: new Date(pilotStart + 5_000).toISOString(),
           ticks: [],
           researchSessions: makeSessions(6),
         }),
@@ -1841,7 +1847,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       process.exitCode = 0;
       const failAt6 = await runPilotReportCommand({
         stateDir,
-        nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+        nowMs: reportTime,
         silent: true,
       });
       expect(failAt6.status).toBe('FAIL');
@@ -1849,21 +1855,21 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       expect(failAt6.criteria.cost.budgetExceeded).toBe(true);
       expect(process.exitCode).toBe(1);
 
-      // Q5: 6 sessions in prior ISO week `2026-W47` while nowMs is in `2026-W48` (0 current-week sessions) -> FAIL!
+      // Q5: Six sessions in the previous ISO week cannot satisfy this week.
       fs.writeFileSync(
         path.join(stateDir, 'cost-ledger.json'),
         JSON.stringify({
           schemaVersion: 1,
-          updatedAt: '2026-11-25T10:00:05.000Z',
+          updatedAt: new Date(pilotStart + 5_000).toISOString(),
           ticks: [],
-          researchSessions: makeSessions(6, '2026-W47'),
+          researchSessions: makeSessions(6, getUtcIsoWeek(reportTime - 7 * 86_400_000)),
         }),
         'utf8'
       );
       process.exitCode = 0;
       const failPriorWeek = await runPilotReportCommand({
         stateDir,
-        nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+        nowMs: reportTime,
         silent: true,
       });
       expect(failPriorWeek.status).toBe('FAIL');
@@ -1877,9 +1883,9 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         path.join(stateDir, 'cost-ledger.json'),
         JSON.stringify({
           schemaVersion: 1,
-          updatedAt: '2026-11-25T10:00:05.000Z',
+          updatedAt: new Date(pilotStart + 5_000).toISOString(),
           ticks: [],
-          researchSessions: makeSessions(3, '2026-W48'),
+          researchSessions: makeSessions(3, pilotWeek),
         }),
         'utf8'
       );
@@ -1887,7 +1893,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       process.exitCode = 0;
       const failEnvCap = await runPilotReportCommand({
         stateDir,
-        nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+        nowMs: reportTime,
         silent: true,
       });
       vi.unstubAllEnvs();
@@ -1921,7 +1927,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         config: cfgPath,
         routerTarget: 'router:omni/rs-pilot',
         harnessTarget: 'harness:hermes',
-        nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+        nowMs: reportTime,
         silent: true,
       });
       expect(failConfigCap.status).toBe('FAIL');
@@ -1935,7 +1941,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
         path.join(stateDir, 'cost-ledger.json'),
         JSON.stringify({
           schemaVersion: 1,
-          updatedAt: '2026-11-25T10:00:05.000Z',
+          updatedAt: new Date(pilotStart + 5_000).toISOString(),
           budgetExceeded: true,
           ticks: [],
           researchSessions: [],
@@ -1945,7 +1951,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       process.exitCode = 0;
       const failExplicitFlag = await runPilotReportCommand({
         stateDir,
-        nowMs: Date.parse('2026-11-25T10:01:00.000Z'),
+        nowMs: reportTime,
         silent: true,
       });
       expect(failExplicitFlag.status).toBe('FAIL');
@@ -1994,7 +2000,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
     vi.stubEnv('XDG_CONFIG_HOME', path.join(fakeHome, '.config'));
     vi.stubEnv('HERMES_HOME', hermesDir);
 
-    const nowMs = Date.parse('2026-11-25T10:00:00.000Z');
+    const nowMs = Date.now();
     const initialIso = new Date(nowMs - 5 * 60_000).toISOString();
 
     const routerDbPath = path.join(routerDir, 'nine-rehearsal.sqlite');
@@ -2273,7 +2279,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       });
     };
 
-    const t1Ms = Date.parse('2026-11-25T10:15:00.000Z');
+    const t1Ms = nowMs + 15 * 60_000;
     for (const tickAt of [t1Ms, t1Ms + 15 * 60_000, t1Ms + 24 * 60 * 60_000]) {
       await runTickCommand({
         configPath,
@@ -2386,7 +2392,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
     vi.stubEnv('XDG_CONFIG_HOME', path.join(fakeHome, '.config'));
     vi.stubEnv('HERMES_HOME', hermesDir);
 
-    const nowMs = Date.parse('2026-11-25T11:00:00.000Z');
+    const nowMs = Date.now();
     const initialIso = new Date(nowMs - 5 * 60_000).toISOString();
 
     const routerDbPath = path.join(routerDir, 'nine-steady.sqlite');
@@ -2641,7 +2647,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
       configPath,
       stateDir,
       mode: 'auto-safe',
-      nowMs: Date.parse('2026-11-25T11:10:00.000Z'),
+      nowMs: nowMs + 10 * 60_000,
       minScanIntervalMs: 0,
       fetchFn: steadyFetch,
       json: true,
@@ -2794,7 +2800,7 @@ describe('C46-F6: routersync pilot-report Read-Only Sign-Off Aggregator', () => 
   it('P2-Lineage-BackwardsCompat-And-Forgery-Guard: accepts legacy/additive official lineage and rejects forged previousRecordKeys or mismatched E1/K2 receipts', async () => {
     const stateDir = makeTmpDir('rs-c46-f6-lineage-guard-');
     fs.mkdirSync(path.join(stateDir, 'plans'), { recursive: true });
-    const nowMs = Date.parse('2026-11-26T12:00:00.000Z');
+    const nowMs = Date.now();
     const scanMs = nowMs - 30 * 60_000;
     const planMs = scanMs + 50;
     const pub1Iso = new Date(scanMs - 120_000).toISOString();
