@@ -88,7 +88,7 @@ function createSyntheticPilotAt(rootDir: string): SyntheticPilotEnv {
   fs.mkdirSync(routerDir, { recursive: true });
   fs.mkdirSync(harnessDir, { recursive: true });
 
-  const nowMs = Date.parse('2026-11-25T08:00:00.000Z');
+  const nowMs = Date.now();
   const nowIso = new Date(nowMs - 5 * 60_000).toISOString();
   const routerDbPath = path.join(routerDir, 'nine-pilot.sqlite');
 

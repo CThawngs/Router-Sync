@@ -28,8 +28,8 @@ const SCHEMA = `
   CREATE TABLE providerNodes (id TEXT PRIMARY KEY, type TEXT, name TEXT, data TEXT NOT NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
   CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
 `;
-const T0 = '2026-12-01T00:00:00.000Z';
-const NOW_MS = Date.parse('2026-12-19T00:00:00.000Z');
+const NOW_MS = Date.now();
+const T0 = new Date(NOW_MS - 432 * 3_600_000).toISOString();
 const COMBO_NULL = '9Router-Agent';
 const COMBO_FREE = '9Router-Free';
 const PAID_REGULAR = 'google/gemini-helium';

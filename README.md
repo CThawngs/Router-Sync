@@ -117,6 +117,7 @@ Only claims that the test suite proves are listed here.
 - **Background `tick` & SQLite backups:** Scheduled `tick` spends `0` tokens (`~20s–2m` wall time on low-RAM hosts, `15m` minimum interval gate, `5 x 5 MiB` log rotation), and pre-write full SQLite backups preserve all verified copies on disk by default (`0` automatic deletions unless explicit pruning is opted in by the project owner via `pruneBackups: true`, with read-only `planRouterBackupPrune` preview and `apply-history.json` pinning).
 
 #### Install & Read-Only Quickstart
+See [supported environments and scheduling](docs/ENVIRONMENTS.md) for platform-specific setup.
 
 Using an AI Agent: clone this repository, paste the link to your agent, and ask it to read [`.agent/SETUP.md`](.agent/SETUP.md).
 
