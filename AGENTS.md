@@ -210,3 +210,4 @@ Setup is complete when:
 - A read-only scan has run successfully
 - All human questions have been answered and saved
 - The user knows how to run write commands (they type the confirmation word)
+See [the ranking guide](.agent/RANKING.md) for evidence-based model placement and strategy recommendations.
