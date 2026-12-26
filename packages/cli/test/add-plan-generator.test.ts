@@ -479,10 +479,10 @@ describe('candidate gates (mutation-hardening) and Branch 1 / OmniRoute wiring',
     expect(omniInsertions[0]!.added).toEqual([`openrouter/${pinnedModel}`]);
   });
 
-  it('places unprofiled provider candidates strictly at the end of the combo while keeping ranked placement for profiled providers', () => {
+  it('places unmatched unprofiled provider candidates strictly at the end of the combo while keeping ranked placement for profiled providers', () => {
     const unprofiledCfg = rankingConfigSchema.parse({
       providerPriority: ['groq'],
-      tierRules: { tier1: ['mega-strong'] },
+      tierRules: { tier1: ['different-model'] },
     });
     const profiledCfg = rankingConfigSchema.parse({
       providerPriority: ['openrouter', 'groq'],

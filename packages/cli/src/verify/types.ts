@@ -17,6 +17,7 @@ export type VerificationLabel =
   | 'QUOTA-NO-LIST';
 
 export interface L2ModelEntry {
+  firstSeenAt?: string;
   id: string;
   provider?: string | undefined;
   status?: string | undefined;

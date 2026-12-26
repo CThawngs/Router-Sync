@@ -198,7 +198,7 @@ describe('C4s S2: Tier-Aware Proposal Generation and Error Suppression in tick',
       expect(tierAItems).toHaveLength(0);
 
       // 2. Tier B model: MUST propose ENABLE_MODEL
-      const tierBItems = items.filter((it) => it.body.includes('tier-b-model'));
+      const tierBItems = items.filter((it) => it.type === 'proposal' && it.body.includes('tier-b-model'));
       expect(tierBItems.length).toBeGreaterThan(0);
       for (const item of tierBItems) {
         expect(item.action).toBe('ENABLE_MODEL');
@@ -206,7 +206,7 @@ describe('C4s S2: Tier-Aware Proposal Generation and Error Suppression in tick',
       }
 
       // 3. Tier C model: MUST propose ADD_MODEL
-      const tierCItems = items.filter((it) => it.body.includes('tier-c-model'));
+      const tierCItems = items.filter((it) => it.type === 'proposal' && it.body.includes('tier-c-model'));
       expect(tierCItems.length).toBeGreaterThan(0);
       for (const item of tierCItems) {
         expect(item.action).toBe('ADD_MODEL');
