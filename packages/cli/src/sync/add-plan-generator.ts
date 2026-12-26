@@ -2,9 +2,12 @@
  * Deterministic add-plan generator (0 LLM calls) and its auto-safe apply pass.
  * Only $0/$0, >=128k-context, text-output, chat-capable models are proposed.
  */
+import * as fs from 'node:fs';
+import { assignTier } from '../rank/comparator.js';
+import type { TickInboxItem } from '../commands/tick.js';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { canonicalProviderId, openBetterSqlite3 } from '@routersync/core';
+import { atomicWriteFileSync, canonicalProviderId, openBetterSqlite3 } from '@routersync/core';
 import type { WriteAuditContext } from '@routersync/adapter-sdk';
 import { isBlacklisted } from '../rank/filters.js';
 import { rankComboModels, resolveComboConfig } from '../rank/ranker.js';
@@ -34,7 +37,12 @@ export interface CatalogSnapshot {
   retrievedAt: string;
   models: CatalogModel[];
 }
-export interface GenerateAddPlanOptions {
+interface RankingNotices {
+  stateDir?: string | undefined;
+  rankingInbox?: TickInboxItem[] | undefined;
+}
+
+export interface GenerateAddPlanOptions extends RankingNotices {
   dbPath: string;
   availableModels: AddPlanAvailableModels;
   rankingConfig: RankingConfig;
@@ -174,7 +182,7 @@ function pickFreeCandidates(
   return cands;
 }
 
-export interface ComboOnlyInsertionOptions {
+export interface ComboOnlyInsertionOptions extends RankingNotices {
   provider: string;
   combos: ReadonlyMap<string, readonly string[]>;
   snapshots: readonly CatalogSnapshot[];
@@ -190,7 +198,7 @@ export interface ComboOnlyInsertionOptions {
 export function generateComboOnlyInsertions(o: ComboOnlyInsertionOptions): Placement[] {
   const cands = pickFreeCandidates(o.provider, o.snapshots, o.rankingConfig, o.disabled ?? new Set(), () => true);
   const combos = new Map([...o.combos].map(([n, m]) => [n, { models: [...m], modelsAreValid: true }]));
-  return place({ combos: [...o.combos.keys()], maxAddsPerCombo: o.maxAddsPerCombo, maxAddsByCombo: o.maxAddsByCombo }, { provider: o.provider, cfg: o.rankingConfig, combos, cands, router: o.router }).placed;
+  return place({ stateDir: o.stateDir, rankingInbox: o.rankingInbox, combos: [...o.combos.keys()], maxAddsPerCombo: o.maxAddsPerCombo, maxAddsByCombo: o.maxAddsByCombo }, { provider: o.provider, cfg: o.rankingConfig, combos, cands, router: o.router }).placed;
 }
 
 export interface Placement {
@@ -199,14 +207,54 @@ export interface Placement {
   added: string[];
 }
 
+function needsRanking(o: RankingNotices, combo: string, step: string): void {
+  const id = `needs-ranking-${combo}-${step}`;
+  const item: TickInboxItem = {
+    id, type: 'info', timestamp: new Date().toISOString(), label: 'NEEDS-RANKING',
+    title: `Review ranking for ${step}`, body: `No ranking rule matched ${step} in ${combo}.`,
+    proposed_by: { kind: 'system', source: 'tick' },
+  };
+  if (o.rankingInbox) {
+    if (!o.rankingInbox.some(x => x.id === id)) o.rankingInbox.push(item);
+  } else if (o.stateDir) {
+    const file = path.join(o.stateDir, 'inbox.json');
+    const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { items: [] };
+    const items: TickInboxItem[] = Array.isArray(data) ? data : data.items;
+    if (items.some(x => x.id === id)) return;
+    items.unshift(item);
+    fs.mkdirSync(o.stateDir, { recursive: true });
+    atomicWriteFileSync(file, JSON.stringify(data, null, 2));
+  }
+}
+
+export function insertionIndex(
+  name: string, router: string, current: string[], step: string, provider: string,
+  cfg: RankingConfig, notices: RankingNotices
+): number {
+  const policy = resolveComboConfig(name, cfg);
+  const profiled = policy.providerPriority.some(p => p.trim() && (
+    p.trim().toLowerCase() === provider.toLowerCase() ||
+    canonicalProviderId(p.trim()) === canonicalProviderId(provider)
+  ));
+  const ranked = rankComboModels(name, router, [...current, step], cfg).rankedModels.map(r => r.id);
+  const idx = ranked.indexOf(step);
+  if (idx < 0) return -1;
+  const matched = assignTier(step, policy.tierRules) !== 99 ||
+    policy.modelScores.some(s => step.toLowerCase().includes(s.idPattern.toLowerCase()));
+  if (!profiled && !matched) {
+    needsRanking(notices, name, step);
+    return current.length;
+  }
+  const before = new Set(ranked.slice(0, idx));
+  return current.filter(x => before.has(x)).length;
+}
+
 /** Rank-based insertion (cap per combo) for every target combo. */
 function place(
-  o: { combos?: readonly string[] | undefined; maxAddsPerCombo?: number | undefined; maxAddsByCombo?: ReadonlyMap<string, number> | undefined },
+  o: RankingNotices & { combos?: readonly string[] | undefined; maxAddsPerCombo?: number | undefined; maxAddsByCombo?: ReadonlyMap<string, number> | undefined },
   c: Collected
 ): { placed: Placement[]; used: Set<string> } {
   const baseCap = o.maxAddsPerCombo ?? 3;
-  const providerCanon = canonicalProviderId(c.provider);
-  const providerLower = c.provider.toLowerCase();
   const placed: Placement[] = [];
   const used = new Set<string>();
   for (const name of [...(o.combos ?? ['9Router-Agent', '9Router-Dev'])].sort(byText)) {
@@ -215,27 +263,15 @@ function place(
     if (cap <= 0) continue;
     const combo = c.combos.get(name);
     if (!combo?.modelsAreValid) continue;
-    const effectiveCfg = resolveComboConfig(name, c.cfg);
-    const isProviderProfiled = effectiveCfg.providerPriority.some((p) => {
-      const trimmed = p.trim();
-      if (!trimmed) return false;
-      return trimmed.toLowerCase() === providerLower || canonicalProviderId(trimmed) === providerCanon;
-    });
     const current = [...combo.models];
     const added: string[] = [];
     for (const cand of c.cands) {
       const step = `${c.provider}/${cand.model}`;
       if (added.length >= cap) break;
       if (current.some((x) => x.toLowerCase() === step.toLowerCase())) continue;
-      const ranked = rankComboModels(name, c.router, [...current, step], c.cfg).rankedModels.map((r) => r.id);
-      const idx = ranked.indexOf(step);
-      if (idx < 0) continue;
-      if (!isProviderProfiled) {
-        current.push(step);
-      } else {
-        const before = new Set(ranked.slice(0, idx));
-        current.splice(current.filter((x) => before.has(x)).length, 0, step);
-      }
+      const index = insertionIndex(name, c.router, current, step, c.provider, c.cfg, o);
+      if (index < 0) continue;
+      current.splice(index, 0, step);
       added.push(step);
       used.add(cand.model);
     }

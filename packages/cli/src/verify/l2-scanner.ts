@@ -114,6 +114,7 @@ export async function runL2Scan(options: L2ScannerOptions = {}): Promise<{
 
   const fetchFn = createGuardedFetch(options.fetchFn ?? globalThis.fetch);
   let requests = 0;
+  const seen = (key: string) => cached.models[key]?.firstSeenAt ?? new Date(nowMs).toISOString();
   const modelMap: Record<string, L2ModelEntry> = { ...cached.models };
 
   let nextOrEtag = cached.etagOpenRouter ?? null;
@@ -149,6 +150,7 @@ export async function runL2Scan(options: L2ScannerOptions = {}): Promise<{
           const zeroHidden = isZeroPriceHidden(id, price);
           const expirationDate = typeof raw['expiration_date'] === 'string' ? raw['expiration_date'] : undefined;
           modelMap[id] = {
+            firstSeenAt: seen(id),
             id,
             price,
             isZeroPriceHidden: zeroHidden,
@@ -221,6 +223,7 @@ export async function runL2Scan(options: L2ScannerOptions = {}): Promise<{
               const existingBare = modelMap[modelKey];
 
               const entry: L2ModelEntry = {
+                firstSeenAt: seen(fullKey),
                 id: modelKey,
                 provider: providerKey,
                 ...(status ? { status } : {}),
@@ -241,7 +244,7 @@ export async function runL2Scan(options: L2ScannerOptions = {}): Promise<{
                 existingBare.provider === providerKey ||
                 status !== 'deprecated'
               ) {
-                modelMap[modelKey] = entry;
+                modelMap[modelKey] = { ...entry, firstSeenAt: seen(modelKey) };
               }
             }
           }

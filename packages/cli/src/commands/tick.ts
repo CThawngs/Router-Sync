@@ -84,7 +84,7 @@ import type { ComboDefinition, HarnessProviderCatalog, Plan, WriteAuditContext }
 import { computeAddPlanHashFromBody } from '../sync/add-plan.js';
 import { cliBuildIdentifier } from '../sync/write.js';
 import { OpenRouterCatalogSource } from '@routersync/sources';
-import { defaultBackupsDir, modelsDevCandidates, runAutoSafeAddPass, runAvailableInsertPass, runComboOnlyInsertPass } from '../sync/add-plan-generator.js';
+import { insertionIndex, defaultBackupsDir, modelsDevCandidates, runAutoSafeAddPass, runAvailableInsertPass, runComboOnlyInsertPass } from '../sync/add-plan-generator.js';
 import { inspectSqliteBackupUsage, resolveBackupsDirForState } from '../sync/sqlite-backup.js';
 import {
   detectDirectWriteDrift,
@@ -1613,10 +1613,17 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
     const shrinkBlockReasons = new Map<string, string[]>();
     const absentNotInCombo = new Map<string, string[]>();
 
+    let proposalPolicy: ReturnType<typeof loadRankingConfig>['config'] | undefined;
+    function proposalPosition(combo: { name: string; router: string; models: string[] }, step: string, provider: string): number {
+      if (!proposalPolicy) return combo.models.length + 1;
+      const index = insertionIndex(combo.name, combo.router, combo.models, step, provider, proposalPolicy, { rankingInbox: newInboxCandidates });
+      return (index < 0 ? combo.models.length : index) + 1;
+    }
     let blacklistPatterns: string[] = [];
     let blacklistEmptyLogged = false;
     try {
       const { config: rankCfg } = loadRankingConfig(undefined, { quiet: true });
+      proposalPolicy = rankCfg;
       blacklistPatterns = rankCfg.blacklist ?? [];
     } catch {
       blacklistPatterns = [];
@@ -2285,7 +2292,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 title: `[${label}] ${isTierB ? 'Kích hoạt' : 'Thêm'} ${fullStep} vào combo ${combo.name}`,
                 type: 'proposal',
                 timestamp: nowIso,
-                body: `Model ${fullStep} (${isTierB ? 'Tier B' : 'Tier C'}) từ L1 scan; đề xuất ${action} cho combo ${combo.name} ở vị trí ${combo.models.length + 1}.`,
+                body: `Model ${fullStep} (${isTierB ? 'Tier B' : 'Tier C'}) từ L1 scan; đề xuất ${action} cho combo ${combo.name} ở vị trí ${proposalPosition(combo, fullStep, t.prefix)}.`,
                 provider: t.prefix,
                 modelId: addedId,
                 action,
@@ -3221,7 +3228,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 title: `[${label}] ${tier === 'B' ? 'Kích hoạt' : 'Thêm'} ${fullStep} vào combo ${combo.name}`,
                 type: 'proposal',
                 timestamp: nowIso,
-                body: `Model $0 miễn phí ${fullStep} từ L2 models.dev; đề xuất ${actionKind} cho combo ${combo.name} ở vị trí ${combo.models.length + 1}.`,
+                body: `Model $0 miễn phí ${fullStep} từ L2 models.dev; đề xuất ${actionKind} cho combo ${combo.name} ở vị trí ${proposalPosition(combo, fullStep, prefix)}.`,
                 provider: prefix,
                 modelId: addedId,
                 action: actionKind,
@@ -4596,7 +4603,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 dbPath: nineDb,
                 stateDir: sDir,
                 backupsDir,
-                rankingConfig: addRank.config,
+                rankingConfig: addRank.config, rankingInbox: newInboxCandidates,
                 combos: addCombos,
                 maxAddsByCombo: branch1CapMap,
                 provider: prefix,
@@ -4634,7 +4641,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                   dbPath: nineDb,
                   stateDir: sDir,
                   backupsDir: resolveBackupsDirForState(sDir, options.backupsDir),
-                  rankingConfig: addRank.config,
+                  rankingConfig: addRank.config, rankingInbox: newInboxCandidates,
                   combos: addCombos,
                   maxAddsByCombo: branch2CapMap,
                   snapshots: addSnapshots,
@@ -4692,7 +4699,7 @@ export async function runTickCommand(options: TickCommandOptions = {}): Promise<
                 combos: omniCombos,
                 maxAddsByCombo: omniCapMap,
                 snapshots: addSnapshots,
-                rankingConfig: addRank.config,
+                rankingConfig: addRank.config, rankingInbox: newInboxCandidates,
                 disabled: omniDisabledBareIds,
                 applyCombo: (comboName, models, insHash) => applyComboInsert(omniCfg, omniAdapter, omniDb, comboName, models, insHash),
               });
