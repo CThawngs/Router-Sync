@@ -99,9 +99,9 @@ Give the user both emergency stop commands:
 - Administrator terminal (Windows): `pnpm routersync auto stop` (revokes all consents and uninstalls the schedule).
 - Normal terminal: `pnpm routersync consent revoke --all` (immediately revokes all standing consents).
 
-## 9. Public Beta Scope Reminder (tell the user honestly)
+## 9. Verified Scope Reminder (tell the user honestly)
 
 - **Verified on real systems:** `9Router 0.6.x` on Windows (proposal mode, `auto-safe` free-model additions, evidence-gated removals, zero LLM / zero tokens).
-- **Not yet verified on real systems:** `OmniRoute`, `LiteLLM`, macOS, Linux, and writing to AI agent apps (harness writes stay off by default).
+- **Not yet verified on real systems:** `OmniRoute`, `LiteLLM`, macOS and Linux (CI only), and writing to AI agent apps (harness writes stay off by default).
 - Never claim an unverified router, OS, or harness write path is verified.
 Ask whether the user wants [ranking reviews](RANKING.md) and obtain explicit approval before scheduling an external agent or allowing limited ranking file edits.

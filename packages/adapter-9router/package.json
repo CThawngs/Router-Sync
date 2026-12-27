@@ -1,6 +1,6 @@
 {
   "name": "@routersync/adapter-9router",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "Tier 3 SQLite and Health Adapter for 9Router",
   "license": "MIT",
   "author": "CThawngs",
