@@ -24,7 +24,7 @@ routersync init
 routersync scan
 ```
 
-Diagnose harness configuration, active 4-tier schedule ladder, circular dependencies, and owner live-pilot readiness (see [docs/schedule-ladder.md](docs/schedule-ladder.md) and [docs/runbook/LIVE-E2E-v2.md](docs/runbook/LIVE-E2E-v2.md)):
+Diagnose harness configuration, active 4-tier schedule ladder, circular dependencies, and owner live-pilot readiness (see [docs/schedule-ladder.md](schedule-ladder.md) and [docs/runbook/LIVE-E2E-v2.md](runbook/LIVE-E2E-v2.md)):
 ```bash
 routersync doctor
 routersync schedule install --dry-run --json
