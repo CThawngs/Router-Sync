@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - Stable
+
+Released 2026-12-27.
+
+### Added
+
+- Harness write specification for a controlled single-model OpenCode pilot, including the disposable-file rehearsal and target-specific owner authorization required before any live edit (#166).
+- Environment documentation distinguishing CI coverage from verified real systems, including platform, database discovery, scheduling, persistent-state and headless-deployment gaps (#168).
+- User-side model ranking and strategy review guide, including optional bounded reviews by an external agent while existing order and strategy changes remain outside unattended review (#169).
+
+### Fixed
+
+- Preserve L2 `firstSeenAt` on refreshed entries and rank unlisted-provider models by `tierRules` or `modelScores`; append unmatched additions and emit a deduplicated `needs-ranking` inbox item (#171).
+
+### Changed
+
+- Anchor standing-consent CLI test fixtures to `Date.now()` so fixed timestamps do not expire past the 30-day TTL and break tests (#170).
+
 ## [1.2.2] - Public Beta
 
 ### Fixed

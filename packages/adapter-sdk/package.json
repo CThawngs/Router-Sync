@@ -1,6 +1,6 @@
 {
   "name": "@routersync/adapter-sdk",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "Standardized contracts and interfaces for RouterSync adapters",
   "license": "MIT",
   "author": "CThawngs",

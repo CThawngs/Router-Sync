@@ -1,6 +1,6 @@
 {
   "name": "@routersync/core",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "Core domain logic, planner, invariants, and safe applier for RouterSync",
   "license": "MIT",
   "author": "CThawngs",
