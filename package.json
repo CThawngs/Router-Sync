@@ -42,13 +42,13 @@
   },
   "packageManager": "pnpm@10.20.0",
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@routersync/adapter-sdk": "workspace:*",
     "@routersync/core": "workspace:*",
     "@routersync/daemon": "workspace:*",
     "@types/node": "^26.6.5",
     "better-sqlite3": "13.2.0",
-    "playwright-core": "^1.65.1",
+    "playwright-core": "^1.66.1",
     "typescript": "5.6.3",
     "vitest": "5.1.2"
   }
